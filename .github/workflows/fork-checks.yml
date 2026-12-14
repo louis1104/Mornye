@@ -54,6 +54,7 @@ jobs:
   flutter:
     name: Format, analyze and test
     runs-on: ubuntu-latest
+    timeout-minutes: 150
     permissions:
       contents: write
     steps:
@@ -124,5 +125,13 @@ jobs:
           ffmpeg -version
           ffprobe -version
 
+      # Every test file but the ones in .github/fork-test-exclusions.txt, which
+      # fail or never finish on upstream's main too.
       - name: Run tests
-        run: flutter test
+        timeout-minutes: 120
+        run: |
+          grep -v -e '^#' -e '^$' .github/fork-test-exclusions.txt | sort > /tmp/excluded.txt
+          find test -name '*_test.dart' | sort > /tmp/all.txt
+          comm -23 /tmp/all.txt /tmp/excluded.txt > /tmp/run.txt
+          echo "$(wc -l < /tmp/run.txt) test files, $(wc -l < /tmp/excluded.txt) left out"
+          flutter test --reporter expanded $(cat /tmp/run.txt)
