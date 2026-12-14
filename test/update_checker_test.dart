@@ -107,6 +107,27 @@ void main() {
     });
   }
 
+  test('a fork build counts up after the upstream version', () async {
+    Future<String?> latestFor(String installed, String latest) async {
+      final checker = UpdateChecker(
+        installedVersion: installed,
+        isAndroid: true,
+        supportedAbis: ['arm64-v8a'],
+        client: MockClient(
+          (request) async => http.Response(jsonEncode([release(latest)]), 200),
+        ),
+      );
+      return (await checker.checkForUpdate())?.version;
+    }
+
+    expect(await latestFor('5.5.1-fork.36', '5.5.1-fork.37'), '5.5.1-fork.37');
+    expect(await latestFor('5.5.1-fork.99', '5.5.1-fork.100'), '5.5.1-fork.100');
+    expect(await latestFor('5.5.1-fork.37', '5.5.1-fork.37'), isNull);
+    expect(await latestFor('5.5.1-fork.100', '5.5.1-fork.99'), isNull);
+    // A newer upstream version wins over any fork number.
+    expect(await latestFor('5.5.1-fork.100', '5.5.2-fork.1'), '5.5.2-fork.1');
+  });
+
   test('discovers Mornye release assets after the app rename', () async {
     final renamedRelease = release('5.2.1')
       ..['assets'] = [

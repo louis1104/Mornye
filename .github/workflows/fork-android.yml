@@ -15,7 +15,8 @@ on:
   workflow_dispatch:
 
 permissions:
-  contents: read
+  # Writes the release the app updates itself from.
+  contents: write
 
 concurrency:
   group: fork-android-${{ github.ref }}
@@ -40,6 +41,41 @@ jobs:
 
       - name: Checkout repository
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          # The number of commits is this build's number: the Windows build of
+          # the same commit counts the same, so both land in one release.
+          fetch-depth: 0
+
+      - name: Number this build
+        run: |
+          echo "FORK_BUILD=$(git rev-list --count HEAD)" >> "$GITHUB_ENV"
+          VERSION=$(sed -n "s/.*static const String version = '\(.*\)';/\1/p" lib/constants/app_info.dart)
+          echo "FORK_VERSION=$VERSION" >> "$GITHUB_ENV"
+
+      # A phone only installs an update signed with the same key as the app it
+      # replaces. With the repository secrets FORK_KEYSTORE_BASE64 and
+      # FORK_KEYSTORE_PASSWORD (key alias mornyefork) every build is signed
+      # with one key and the app can update itself; without them the build is
+      # signed with a throwaway key and is not published as an update.
+      - name: Sign with the fork key, when it is set
+        env:
+          KEYSTORE_BASE64: ${{ secrets.FORK_KEYSTORE_BASE64 }}
+          KEYSTORE_PASSWORD: ${{ secrets.FORK_KEYSTORE_PASSWORD }}
+        run: |
+          if [ -n "$KEYSTORE_BASE64" ] && [ -n "$KEYSTORE_PASSWORD" ]; then
+            echo "$KEYSTORE_BASE64" | base64 -d > "$RUNNER_TEMP/fork.jks"
+            {
+              echo "storeFile=$RUNNER_TEMP/fork.jks"
+              echo "storePassword=$KEYSTORE_PASSWORD"
+              echo "keyAlias=mornyefork"
+              echo "keyPassword=$KEYSTORE_PASSWORD"
+            } > android/key.properties
+            echo "FORK_SIGNED=true" >> "$GITHUB_ENV"
+            echo "Signing with the fork key"
+          else
+            echo "FORK_SIGNED=false" >> "$GITHUB_ENV"
+            echo "No fork key set: the APK is signed with a throwaway key"
+          fi
 
       - name: Install side by side with the stable app
         run: |
@@ -135,7 +171,12 @@ jobs:
           LASTFM_API_KEY: ${{ secrets.LASTFM_API_KEY }}
           LASTFM_API_SECRET: ${{ secrets.LASTFM_API_SECRET }}
         run: |
+          # The app looks for updates in this repository's releases, and the
+          # version code counts up with every build so a phone accepts it.
           bash scripts/build_android.sh --lite --target lib/main.dart \
+            --build-number="$((100000 + FORK_BUILD))" \
+            --dart-define="FORK_REPO=$GITHUB_REPOSITORY" \
+            --dart-define="FORK_BUILD=$FORK_BUILD" \
             --dart-define="LASTFM_API_KEY=$LASTFM_API_KEY" \
             --dart-define="LASTFM_API_SECRET=$LASTFM_API_SECRET"
           ls -la build/app/outputs/flutter-apk/
@@ -146,3 +187,34 @@ jobs:
           name: mornye-fork-apk
           if-no-files-found: error
           path: build/app/outputs/flutter-apk/*.apk
+
+      # The app reads this release: "Update available" in the app, then one
+      # tap installs it. Only a build signed with the fork key is published,
+      # as a phone refuses an update signed with another one.
+      - name: Publish the update
+        if: env.FORK_SIGNED == 'true'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          TAG="v${FORK_VERSION}-fork.${FORK_BUILD}"
+          NOTES=$(git log -n 8 --pretty='- %s' | head -c 3000)
+          gh release view "$TAG" >/dev/null 2>&1 || \
+            gh release create "$TAG" --target "$GITHUB_SHA" \
+              --title "Mornye Fork ${FORK_VERSION} build ${FORK_BUILD}" --notes "$NOTES" || \
+            gh release view "$TAG" >/dev/null
+          APK="build/app/outputs/flutter-apk/app-arm64-v8a-release.apk"
+          cp "$APK" "Mornye-Fork-${TAG}-arm64.apk"
+          gh release upload "$TAG" "Mornye-Fork-${TAG}-arm64.apk" --clobber
+
+      # Keeps the newest six releases; older ones and their tags are removed.
+      - name: Remove old releases
+        if: env.FORK_SIGNED == 'true'
+        continue-on-error: true
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release list --limit 100 --json tagName,createdAt \
+            --jq 'sort_by(.createdAt) | reverse | .[6:] | .[].tagName' |
+          while read -r old; do
+            gh release delete "$old" --cleanup-tag --yes || true
+          done

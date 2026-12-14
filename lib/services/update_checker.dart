@@ -220,7 +220,7 @@ class UpdateChecker {
   /// tests: true for Android, false for a platform without updates.
   UpdateChecker({
     http.Client? client,
-    String installedVersion = AppInfo.version,
+    String installedVersion = AppInfo.updateVersion,
     bool? isAndroid,
     List<String>? supportedAbis,
     UpdateHost? host,
@@ -236,8 +236,10 @@ class UpdateChecker {
        _supportedAbis = supportedAbis;
 
   /// Android updates come from the main repository; desktop packages are
-  /// released in their own.
-  String get _releaseRepo => _host.os == UpdateHost.android.os
+  /// released in their own. A fork's build takes both from the fork.
+  String get _releaseRepo => AppInfo.isForkBuild
+      ? AppInfo.forkRepo
+      : _host.os == UpdateHost.android.os
       ? AppInfo.githubRepo
       : AppInfo.desktopGithubRepo;
 
@@ -381,6 +383,10 @@ class UpdateChecker {
         }
       }
 
+      // A fork publishes a release with every build: being several behind is
+      // no reason to stop the app.
+      if (AppInfo.isForkBuild) releasesBehind = 0;
+
       if (!_isNewerVersion(latestVersion, _installedVersion)) {
         if (snapshot.verified) {
           _log.i(
@@ -474,6 +480,13 @@ class UpdateChecker {
         if (latestParts[i] < currentParts[i]) return false;
       }
 
+      // A fork's builds share the upstream version and count up after it.
+      final latestFork = _forkBuildOf(latest);
+      final currentFork = _forkBuildOf(current);
+      if (latestFork != null && currentFork != null) {
+        return latestFork > currentFork;
+      }
+
       final latestHasSuffix = latest.contains('-');
       final currentHasSuffix = current.contains('-');
 
@@ -484,6 +497,13 @@ class UpdateChecker {
       _log.e('Error comparing versions: $e');
       return false;
     }
+  }
+
+  static final _forkSuffix = RegExp(r'-fork\.(\d+)$');
+
+  static int? _forkBuildOf(String version) {
+    final match = _forkSuffix.firstMatch(version);
+    return match == null ? null : int.tryParse(match.group(1)!);
   }
 
   static List<ReleaseAsset> _collectReleaseAssets(List<dynamic> assets) {

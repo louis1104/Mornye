@@ -21,6 +21,18 @@ class AppInfo {
 
   static const String mobileAuthor = 'zarzet';
 
+  /// Set by a fork's own build (`--dart-define=FORK_REPO=owner/name` and
+  /// `FORK_BUILD=<number>`): the app then looks for updates in that repository's
+  /// releases, and each build counts as newer than the one before it.
+  static const String forkRepo = String.fromEnvironment('FORK_REPO');
+  static const String forkBuild = String.fromEnvironment('FORK_BUILD');
+  static bool get isForkBuild => forkRepo.isNotEmpty && forkBuild.isNotEmpty;
+
+  /// The version the update check compares: a fork build names its own
+  /// number after the upstream version, as `5.5.1-fork.37`.
+  static String get updateVersion =>
+      isForkBuild ? '$version-fork.$forkBuild' : version;
+
   static const String githubRepo = 'mornyeapp/Mornye';
   static const String githubUrl = 'https://github.com/$githubRepo';
 
