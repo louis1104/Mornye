@@ -13012,6 +13012,18 @@
   "@homeSectionAboutNewReleases": {
     "description": "Edit Home: what the new releases section shows"
   },
+  "homeSectionExtensionFeeds": "From your extensions",
+  "@homeSectionExtensionFeeds": {
+    "description": "Home section title: shelves from the extensions that offer a home feed"
+  },
+  "homeSectionAboutExtensionFeeds": "Shelves from the extensions you installed, such as charts or editors' picks. Turn each extension on or off below.",
+  "@homeSectionAboutExtensionFeeds": {
+    "description": "Edit Home: what the extension feeds section shows"
+  },
+  "homeFeedSources": "Extension feeds",
+  "@homeFeedSources": {
+    "description": "Edit Home: heading of the list that turns each extension's feed on or off"
+  },
   "homeSectionAboutOnRepeat": "Your most played songs, or Library albums while listening is not recorded",
   "@homeSectionAboutOnRepeat": {
     "description": "Edit Home: what the On repeat section shows"

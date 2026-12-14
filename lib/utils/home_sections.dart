@@ -22,6 +22,7 @@ String homeSectionName(AppLocalizations l10n, HomeSection section) =>
       HomeSection.unfinished => l10n.homeUnfinishedTitle,
       HomeSection.recommended => l10n.homeRecommendedForYou,
       HomeSection.newReleases => l10n.weeklyReleases,
+      HomeSection.extensionFeeds => l10n.homeSectionExtensionFeeds,
       HomeSection.onRepeat => l10n.homeOnRepeat,
     };
 
@@ -52,6 +53,7 @@ String homeSectionAbout(
   HomeSection.unfinished => l10n.homeSectionAboutUnfinished,
   HomeSection.recommended => l10n.appearanceRecommendationsSubtitle,
   HomeSection.newReleases => l10n.homeSectionAboutNewReleases,
+  HomeSection.extensionFeeds => l10n.homeSectionAboutExtensionFeeds,
   HomeSection.onRepeat => l10n.homeSectionAboutOnRepeat,
 };
 
@@ -73,5 +75,6 @@ IconData homeSectionIcon(HomeSection section) => switch (section) {
   HomeSection.unfinished => Icons.checklist,
   HomeSection.recommended => Icons.auto_awesome_outlined,
   HomeSection.newReleases => Icons.new_releases_outlined,
+  HomeSection.extensionFeeds => Icons.dynamic_feed_outlined,
   HomeSection.onRepeat => Icons.repeat,
 };

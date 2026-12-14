@@ -545,6 +545,14 @@ class _HomeSections extends ConsumerWidget {
       final recommended = reads(HomeSection.recommended)
           ? shelf(loads, homeRecommendationsProvider) ?? const <Track>[]
           : const <Track>[];
+      // Read only while the section shows, so a Home that hides it asks no
+      // extension for its feed, also when every shelf is read to tell an
+      // empty Library from a Home the person emptied.
+      final extensionFeeds =
+          layout.shows(HomeSection.extensionFeeds) &&
+              reads(HomeSection.extensionFeeds)
+          ? ref.watch(homeExtensionFeedsProvider)
+          : const <ExtensionFeedShelf>[];
 
       // Shown or not, played albums keep the Continue listening card away.
       final readsRecentlyPlayed =
@@ -743,6 +751,12 @@ class _HomeSections extends ConsumerWidget {
               inset: mornye ? inset + 8 : inset,
             ),
           ),
+        if (extensionFeeds.isNotEmpty && !offline)
+          HomeSection.extensionFeeds: _HomeExtensionFeeds(
+            shelves: extensionFeeds,
+            inset: inset,
+            shelfInset: mornye ? inset + 8 : inset,
+          ),
         if (onRepeat.isNotEmpty)
           HomeSection.onRepeat: _HomeSection(
             title: l10n.homeOnRepeat,
@@ -911,6 +925,8 @@ const _homeStandingSections = {
   HomeSection.link,
   // Episodes, books and stations are no songs in the Library.
   HomeSection.spokenContinue,
+  // Extension feeds do not depend on the Library either.
+  HomeSection.extensionFeeds,
   HomeSection.newEpisodes,
   HomeSection.stations,
 };

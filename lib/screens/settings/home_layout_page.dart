@@ -3,6 +3,7 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:mornye/l10n/l10n.dart';
 import 'package:mornye/models/home_layout.dart';
+import 'package:mornye/providers/extension_feeds_provider.dart';
 import 'package:mornye/providers/music_player_provider.dart';
 import 'package:mornye/providers/settings_provider.dart';
 import 'package:mornye/theme/mornye_theme.dart';
@@ -168,6 +169,7 @@ class HomeLayoutPage extends ConsumerWidget {
             ),
           ],
           const SliverToBoxAdapter(child: SizedBox(height: 16)),
+          const SliverToBoxAdapter(child: _FeedSources()),
           SliverToBoxAdapter(
             child: SettingsGroup(
               children: [
@@ -188,6 +190,62 @@ class HomeLayoutPage extends ConsumerWidget {
           const NavBarSliverSpacer(),
         ],
       ),
+    );
+  }
+}
+
+/// One switch for each extension that has a home feed: whether its shelves
+/// show in the extension feeds section. Nothing shows without such an
+/// extension.
+class _FeedSources extends ConsumerWidget {
+  const _FeedSources();
+
+  @override
+  Widget build(BuildContext context, WidgetRef ref) {
+    final extensions = ref.watch(homeFeedExtensionsProvider);
+    if (extensions.isEmpty) return const SizedBox.shrink();
+    final theme = Theme.of(context);
+    final layout = ref.watch(settingsProvider.select((s) => s.homeLayout));
+    void setShown(String extensionId, bool shown) {
+      final current = ref.read(settingsProvider).homeLayout;
+      ref
+          .read(settingsProvider.notifier)
+          .setHomeLayout(current.withFeedVisible(extensionId, shown));
+    }
+
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        Padding(
+          padding: const EdgeInsetsDirectional.fromSTEB(32, 8, 32, 8),
+          child: Text(
+            context.l10n.homeFeedSources,
+            style: theme.textTheme.titleSmall?.copyWith(
+              color: theme.colorScheme.primary,
+            ),
+          ),
+        ),
+        SettingsGroup(
+          children: [
+            for (final (index, extension) in extensions.indexed)
+              SettingsItem(
+                icon: Icons.dynamic_feed_outlined,
+                title: extension.displayName,
+                showDivider: index < extensions.length - 1,
+                onTap: () => setShown(
+                  extension.id,
+                  !layout.showsFeed(extension.id),
+                ),
+                trailing: AppSwitch(
+                  value: layout.showsFeed(extension.id),
+                  semanticLabel: extension.displayName,
+                  onChanged: (shown) => setShown(extension.id, shown),
+                ),
+              ),
+          ],
+        ),
+        const SizedBox(height: 16),
+      ],
     );
   }
 }

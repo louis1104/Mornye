@@ -44,6 +44,10 @@ enum HomeSection {
   recommended,
   newReleases,
 
+  /// Shelves from every extension that offers a home feed, one shelf for
+  /// each section of the feed. Each extension is turned on or off on its own.
+  extensionFeeds,
+
   /// The most played songs, or Library albums without a listening record.
   onRepeat;
 
@@ -83,7 +87,11 @@ class HomeLayout {
   });
 
   /// Sections that ship turned off; Edit Home turns them on.
-  static const offByDefault = {HomeSection.unfinished, HomeSection.onRepeat};
+  static const offByDefault = {
+    HomeSection.unfinished,
+    HomeSection.onRepeat,
+    HomeSection.extensionFeeds,
+  };
 
   /// Section names in the person's order. Sections missing from it keep
   /// their shipped place; see [sections].
@@ -94,6 +102,24 @@ class HomeLayout {
 
   /// Names of the [offByDefault] sections the person turned on.
   final Set<String> shown;
+
+  /// The name [hidden] holds for the feeds of [extensionId]. Feeds are not
+  /// sections, so they share the set without being a [HomeSection].
+  static String feedName(String extensionId) => 'feed:$extensionId';
+
+  /// Whether the feeds of [extensionId] show in the extension feeds section.
+  /// Every extension shows until the person turns it off.
+  bool showsFeed(String extensionId) =>
+      !hidden.contains(feedName(extensionId));
+
+  HomeLayout withFeedVisible(String extensionId, bool visible) {
+    final name = feedName(extensionId);
+    return HomeLayout(
+      order: order,
+      hidden: visible ? ({...hidden}..remove(name)) : {...hidden, name},
+      shown: shown,
+    );
+  }
 
   bool get isDefault => order.isEmpty && hidden.isEmpty && shown.isEmpty;
 
