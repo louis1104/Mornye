@@ -78,6 +78,42 @@ class AppearanceSettingsPage extends ConsumerWidget {
               ],
             ),
 
+            // Mornye draws Cupertino glyphs whatever this says.
+            if (themeSettings.style == AppThemeStyle.material)
+              ...settingsSectionSlivers(
+                title: context.l10n.appearanceIcons,
+                children: [
+                  for (final style in AppIconStyle.values)
+                    SettingsItem(
+                      key: ValueKey('icon-style-${style.name}'),
+                      title: switch (style) {
+                        AppIconStyle.rounded =>
+                          context.l10n.appearanceIconsRounded,
+                        AppIconStyle.light => context.l10n.appearanceIconsLight,
+                        AppIconStyle.cupertino =>
+                          context.l10n.appearanceIconsCupertino,
+                      },
+                      subtitle: switch (style) {
+                        AppIconStyle.rounded =>
+                          context.l10n.appearanceIconsRoundedSubtitle,
+                        AppIconStyle.light =>
+                          context.l10n.appearanceIconsLightSubtitle,
+                        AppIconStyle.cupertino =>
+                          context.l10n.appearanceIconsCupertinoSubtitle,
+                      },
+                      icon: Icons.favorite_border,
+                      trailing: SettingsChoiceMark(
+                        selected: themeSettings.iconStyle == style,
+                        icon: Icons.check_circle,
+                      ),
+                      selected: themeSettings.iconStyle == style,
+                      onTap: () =>
+                          ref.read(themeProvider.notifier).setIconStyle(style),
+                      showDivider: style != AppIconStyle.values.last,
+                    ),
+                ],
+              ),
+
             // The preview draws a phone's tab bar, which the desktop window
             // does not have, so a computer's Settings leaves it out.
             if (!MornyeSettingsForm.of(context) &&

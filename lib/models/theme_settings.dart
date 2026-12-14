@@ -7,6 +7,7 @@ const String kUseDynamicColorKey = 'use_dynamic_color';
 const String kSeedColorKey = 'seed_color';
 const String kUseAmoledKey = 'use_amoled';
 const String kThemeStyleKey = 'theme_style';
+const String kIconStyleKey = 'icon_style';
 const String kMornyeAccentKey = 'mornye_accent';
 const String kMornyeAccentMovedToBlueKey = 'mornye_accent_moved_to_blue';
 const String kUseSystemFontKey = 'use_system_font';
@@ -42,6 +43,25 @@ double normalizeMornyeGlassClarity(num? value) =>
 
 enum AppThemeStyle { material, mornye }
 
+/// How the Material style draws its icons. Mornye always draws Cupertino
+/// glyphs, so this only applies to the Material style.
+enum AppIconStyle {
+  /// Material Symbols, rounded, as they are drawn at their own size.
+  rounded,
+
+  /// The same symbols with the finer strokes of a larger optical size.
+  light,
+
+  /// Cupertino glyphs, as the Mornye style draws them.
+  cupertino,
+}
+
+/// Style used until the person picks one: the finer symbols.
+const AppIconStyle kDefaultIconStyle = AppIconStyle.light;
+
+AppIconStyle iconStyleFromString(String? value) => AppIconStyle.values
+    .firstWhere((style) => style.name == value, orElse: () => kDefaultIconStyle);
+
 enum MornyeAccent { red, orange, green, teal, blue, purple, pink }
 
 MornyeAccent mornyeAccentFromString(String? value) =>
@@ -69,6 +89,7 @@ class ThemeSettings {
   final int seedColorValue;
   final bool useAmoled;
   final AppThemeStyle style;
+  final AppIconStyle iconStyle;
   final MornyeAccent mornyeAccent;
   final bool useSystemFont;
   final String customFontId;
@@ -85,6 +106,7 @@ class ThemeSettings {
     this.seedColorValue = kDefaultSeedColor,
     this.useAmoled = false,
     this.style = AppThemeStyle.material,
+    this.iconStyle = kDefaultIconStyle,
     this.mornyeAccent = MornyeAccent.blue,
     this.useSystemFont = false,
     this.customFontId = '',
@@ -104,6 +126,7 @@ class ThemeSettings {
     int? seedColorValue,
     bool? useAmoled,
     AppThemeStyle? style,
+    AppIconStyle? iconStyle,
     MornyeAccent? mornyeAccent,
     bool? useSystemFont,
     String? customFontId,
@@ -120,6 +143,7 @@ class ThemeSettings {
       seedColorValue: seedColorValue ?? this.seedColorValue,
       useAmoled: useAmoled ?? this.useAmoled,
       style: style ?? this.style,
+      iconStyle: iconStyle ?? this.iconStyle,
       mornyeAccent: mornyeAccent ?? this.mornyeAccent,
       useSystemFont: useSystemFont ?? this.useSystemFont,
       customFontId: customFontId ?? this.customFontId,
@@ -144,6 +168,7 @@ class ThemeSettings {
     kSeedColorKey: seedColorValue,
     kUseAmoledKey: useAmoled,
     kThemeStyleKey: style.name,
+    kIconStyleKey: iconStyle.name,
     kMornyeAccentKey: mornyeAccent.name,
     kUseSystemFontKey: useSystemFont,
     kCustomFontIdKey: customFontId,
@@ -162,6 +187,7 @@ class ThemeSettings {
       seedColorValue: json[kSeedColorKey] as int? ?? kDefaultSeedColor,
       useAmoled: json[kUseAmoledKey] as bool? ?? false,
       style: themeStyleFromString(json[kThemeStyleKey] as String?),
+      iconStyle: iconStyleFromString(json[kIconStyleKey] as String?),
       mornyeAccent: mornyeAccentFromString(json[kMornyeAccentKey] as String?),
       useSystemFont: json[kUseSystemFontKey] as bool? ?? false,
       customFontId: json[kCustomFontIdKey] as String? ?? '',
@@ -187,6 +213,7 @@ class ThemeSettings {
         other.seedColorValue == seedColorValue &&
         other.useAmoled == useAmoled &&
         other.style == style &&
+        other.iconStyle == iconStyle &&
         other.mornyeAccent == mornyeAccent &&
         other.useSystemFont == useSystemFont &&
         other.customFontId == customFontId &&
@@ -205,6 +232,7 @@ class ThemeSettings {
       seedColorValue.hashCode ^
       useAmoled.hashCode ^
       style.hashCode ^
+      iconStyle.hashCode ^
       mornyeAccent.hashCode ^
       useSystemFont.hashCode ^
       customFontId.hashCode ^

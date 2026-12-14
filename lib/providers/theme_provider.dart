@@ -96,6 +96,7 @@ ThemeSettings loadBootstrapThemeSettings(SharedPreferences prefs) {
     seedColorValue: prefs.getInt(kSeedColorKey) ?? kDefaultSeedColor,
     useAmoled: prefs.getBool(kUseAmoledKey) ?? false,
     style: themeStyleFromString(prefs.getString(kThemeStyleKey)),
+    iconStyle: iconStyleFromString(prefs.getString(kIconStyleKey)),
     mornyeAccent: _loadMornyeAccent(prefs),
     useSystemFont: prefs.getBool(kUseSystemFontKey) ?? false,
     customFontId: prefs.getString(kCustomFontIdKey) ?? '',
@@ -183,6 +184,9 @@ class ThemeNotifier extends Notifier<ThemeSettings> {
       if (previous == null || previous.style != snapshot.style) {
         writes.add(prefs.setString(kThemeStyleKey, snapshot.style.name));
       }
+      if (previous == null || previous.iconStyle != snapshot.iconStyle) {
+        writes.add(prefs.setString(kIconStyleKey, snapshot.iconStyle.name));
+      }
       if (previous == null || previous.mornyeAccent != snapshot.mornyeAccent) {
         writes.add(
           prefs.setString(kMornyeAccentKey, snapshot.mornyeAccent.name),
@@ -242,6 +246,11 @@ class ThemeNotifier extends Notifier<ThemeSettings> {
 
   Future<void> setStyle(AppThemeStyle style) async {
     _editState((current) => current.copyWith(style: style));
+    await _saveToStorage();
+  }
+
+  Future<void> setIconStyle(AppIconStyle style) async {
+    _editState((current) => current.copyWith(iconStyle: style));
     await _saveToStorage();
   }
 

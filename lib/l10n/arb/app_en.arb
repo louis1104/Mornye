@@ -657,6 +657,34 @@
     "description": "System volume control label in the Mornye player"
   },
   "appearanceStyle": "App Style",
+  "appearanceIcons": "Icons",
+  "@appearanceIcons": {
+    "description": "Heading of the choice between icon styles in Appearance settings"
+  },
+  "appearanceIconsRounded": "Rounded",
+  "@appearanceIconsRounded": {
+    "description": "Icon style: the Material rounded symbols at their usual weight"
+  },
+  "appearanceIconsRoundedSubtitle": "Material symbols at their usual weight",
+  "@appearanceIconsRoundedSubtitle": {
+    "description": "Description of the Rounded icon style"
+  },
+  "appearanceIconsLight": "Fine",
+  "@appearanceIconsLight": {
+    "description": "Icon style: the Material symbols with thinner strokes"
+  },
+  "appearanceIconsLightSubtitle": "The same symbols with thinner, more refined strokes",
+  "@appearanceIconsLightSubtitle": {
+    "description": "Description of the Fine icon style"
+  },
+  "appearanceIconsCupertino": "Classic",
+  "@appearanceIconsCupertino": {
+    "description": "Icon style: Cupertino glyphs like the ones the Mornye style draws"
+  },
+  "appearanceIconsCupertinoSubtitle": "Glyphs in the style of Apple's system icons",
+  "@appearanceIconsCupertinoSubtitle": {
+    "description": "Description of the Classic icon style"
+  },
   "appearanceAccentRed": "Red (default)",
   "appearanceAccentOrange": "Orange",
   "appearanceAccentGreen": "Green",

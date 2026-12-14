@@ -3,6 +3,7 @@ import 'package:material_ui/material_ui.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:mornye/providers/theme_provider.dart';
 import 'package:mornye/providers/custom_font_provider.dart';
+import 'package:mornye/theme/app_icon_style.dart';
 import 'package:mornye/theme/app_theme.dart';
 import 'package:mornye/models/theme_settings.dart';
 import 'package:mornye/theme/mornye_theme.dart';
@@ -91,6 +92,7 @@ class DynamicColorWrapper extends ConsumerWidget {
       themeProvider.select(
         (s) => (
           style: s.style,
+          iconStyle: s.iconStyle,
           themeMode: s.themeMode,
           useDynamicColor: s.useDynamicColor,
           seedColor: s.seedColor,
@@ -146,7 +148,11 @@ class DynamicColorWrapper extends ConsumerWidget {
           fontFamily: fontFamily,
         );
 
-        return builder(lightTheme, darkTheme, themeSettings.themeMode);
+        return builder(
+          lightTheme.withIconStyle(themeSettings.iconStyle),
+          darkTheme.withIconStyle(themeSettings.iconStyle),
+          themeSettings.themeMode,
+        );
       },
     );
   }

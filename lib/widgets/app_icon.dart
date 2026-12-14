@@ -1,4 +1,7 @@
+import 'package:cupertino_ui/cupertino_ui.dart' show CupertinoIcons;
 import 'package:material_ui/material_ui.dart';
+import 'package:mornye/models/theme_settings.dart' show AppIconStyle;
+import 'package:mornye/theme/app_icon_style.dart';
 import 'package:mornye/theme/material_symbols.dart';
 import 'package:mornye/theme/mornye_icons.dart';
 import 'package:mornye/theme/mornye_theme.dart';
@@ -73,6 +76,22 @@ class AppIcon extends StatelessWidget {
         textDirection: textDirection,
       );
     }
+    final style = context.iconStyle;
+    if (style == AppIconStyle.cupertino && icon != null) {
+      // The Cupertino glyph of an icon that has one, as the Mornye style
+      // draws it; the rest keep their symbol.
+      final glyph = mornyeIconFor(icon);
+      if (glyph.fontFamily == CupertinoIcons.iconFont) {
+        return Icon(
+          glyph,
+          size: size,
+          color: color,
+          semanticLabel: semanticLabel,
+          shadows: shadows,
+          textDirection: textDirection,
+        );
+      }
+    }
     final symbol = materialSymbolFor(icon);
     if (symbol == null) {
       return Icon(
@@ -90,8 +109,13 @@ class AppIcon extends StatelessWidget {
       size: size,
       color: color,
       fill: fill ?? (symbol.filled ? 1 : 0),
-      // Material Symbols adjust stroke detail for the drawn size.
-      opticalSize: resolvedSize.clamp(20, 48).toDouble(),
+      // Material Symbols adjust stroke detail for the drawn size; the light
+      // style asks for the finer strokes of a larger one.
+      opticalSize: (style == AppIconStyle.light
+              ? resolvedSize * 1.75
+              : resolvedSize)
+          .clamp(20, 48)
+          .toDouble(),
       semanticLabel: semanticLabel,
       shadows: shadows,
       textDirection: textDirection,
