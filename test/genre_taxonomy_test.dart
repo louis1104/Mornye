@@ -32,6 +32,32 @@ void main() {
       expect(GenreTaxonomy.shipped.find('Not a genre at all'), isNull);
     });
 
+    test('accents and word order do not make another genre', () {
+      final taxonomy = GenreTaxonomy.shipped;
+      expect(genreSpellingKey('Rock Ind\u00e9'), 'rockinde');
+      expect(taxonomy.find('rock ind\u00e9')?.name, 'Indie Rock');
+      expect(taxonomy.find('Rock Indie')?.name, 'Indie Rock');
+      expect(taxonomy.find('indie rock')?.name, 'Indie Rock');
+      expect(taxonomy.find('Op\u00e9ra')?.name, 'Opera');
+      expect(taxonomy.find('\u00c9lectronique')?.name, 'Electronic');
+      expect(taxonomy.find('Rap fran\u00e7ais')?.name, 'French Hip Hop');
+      expect(taxonomy.find('pop/rock')?.name, 'Pop Rock');
+      expect(taxonomy.find('rock & pop')?.name, 'Pop Rock');
+      expect(taxonomy.find('Rock Pop Weird'), isNull);
+    });
+
+    test('a tag outside the list is placed by its main word', () {
+      final taxonomy = GenreTaxonomy.shipped;
+      expect(taxonomy.nearest('Symphonic Power Metal')?.name, 'Power Metal');
+      expect(taxonomy.nearest('anime rock')?.name, 'Rock');
+      expect(taxonomy.nearest('Weird Folk Thing')?.name, 'Folk');
+      expect(taxonomy.nearest('weirdo'), isNull);
+      expect(taxonomy.nearest('cool kids'), isNull);
+      expect(taxonomy.nearest('seen live'), isNull);
+      final genre = canonicalGenre('anime rock');
+      expect((genre.node, genre.near?.name), (null, 'Rock'));
+    });
+
     test('a genre sits under its family and genre', () {
       expect(_path('Shoegaze'), ['Rock', 'Alternative Rock', 'Shoegaze']);
       expect(_path('post punk'), ['Rock', 'Post-Punk']);
@@ -198,10 +224,60 @@ Pop
       ]);
     });
 
+    test('puts a tag outside the list under the genre it is nearest to', () {
+      final tree = libraryGenreTreeFromRows([
+        _row('power metal', 'Power Metal', 1),
+        _row('symphonic power metal', 'Symphonic Power Metal', 2),
+        _row('weirdo', 'Weirdo', 1),
+      ]);
+      expect([for (final root in tree.roots) root.name], ['Metal', 'Weirdo']);
+      final metal = tree.roots.first;
+      expect(metal.branchCount, 3);
+      final power = metal.children.single;
+      expect(
+        (power.name, power.ownCount, power.branchCount),
+        ('Power Metal', 1, 3),
+      );
+      final symphonic = power.children.single;
+      expect(
+        (symphonic.name, symphonic.ownCount, symphonic.songsKey),
+        ('Symphonic Power Metal', 2, 'symphonic power metal'),
+      );
+      expect(tree.tagsByBranch['branch:power metal'], [
+        'power metal',
+        'symphonic power metal',
+      ]);
+    });
+
     test('is empty without genres', () {
       final tree = libraryGenreTreeFromRows(const []);
       expect(tree.roots, isEmpty);
       expect(tree.tagsByBranch, isEmpty);
+    });
+  });
+
+  group('Genre report', () {
+    test('lists each tag with where it sits, most songs first', () {
+      final report = libraryGenreReportFromRows([
+        _row('rock ind\u00e9', 'Rock Ind\u00e9', 3),
+        _row('symphonic power metal', 'Symphonic Power Metal', 5),
+        _row('weirdo', 'Weirdo', 1),
+        _row('rock ind\u00e9; weirdo', 'Rock Ind\u00e9; Weirdo', 2),
+      ]);
+      expect(report.split('\n'), [
+        'Mornye genre report: 3 tags',
+        'songs\ttag\twhere it sits',
+        '5\tRock Ind\u00e9\tRock > Alternative Rock > Indie Rock',
+        '5\tSymphonic Power Metal\tNOT IN THE LIST, nearest: Metal > Power Metal',
+        '3\tWeirdo\tNOT IN THE LIST',
+      ]);
+    });
+
+    test('stops at the limit', () {
+      final report = libraryGenreReportFromRows([
+        for (var i = 0; i < 10; i++) _row('tag$i', 'Tag $i', 10 - i),
+      ], limit: 3);
+      expect(report.split('\n'), hasLength(5));
     });
   });
 }

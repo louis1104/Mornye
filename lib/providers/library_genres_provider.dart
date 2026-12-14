@@ -150,6 +150,7 @@ LibraryGenreTree libraryGenreTreeFromRows(
   final own = <String, Set<int>>{};
   final branch = <String, Set<int>>{};
   final outside = <String, Map<String, int>>{};
+  final nearest = <String, GenreNode>{};
   for (var i = 0; i < list.length; i++) {
     final count = (list[i]['track_count'] as num?)?.toInt() ?? 0;
     final names = splitGenreTag(
@@ -167,6 +168,14 @@ LibraryGenreTree libraryGenreTreeFromRows(
         outside
             .putIfAbsent(genre.key, () => {})
             .update(genre.name, (n) => n + count, ifAbsent: () => count);
+        // A genre outside the list sits under the listed genre it is
+        // nearest to, so its songs are counted there too.
+        if (genre.near case final near?) {
+          nearest[genre.key] = near;
+          for (final above in near.path) {
+            branch.putIfAbsent(above.key, () => {}).add(i);
+          }
+        }
       }
     }
   }
@@ -184,6 +193,19 @@ LibraryGenreTree libraryGenreTreeFromRows(
     return order != 0 ? order : a.name.compareTo(b.name);
   }
 
+  LibraryGenreBranch outsideBranch(String key) => LibraryGenreBranch(
+    key: key,
+    name: _mostCommonSpelling(outside[key]!),
+    ownCount: songs(own[key]!),
+    branchCount: songs(own[key]!),
+  );
+  final under = <String, List<LibraryGenreBranch>>{};
+  for (final entry in nearest.entries) {
+    under
+        .putIfAbsent(entry.value.key, () => [])
+        .add(outsideBranch(entry.key));
+  }
+
   final tagsByBranch = <String, List<String>>{};
   LibraryGenreBranch? build(GenreNode node) {
     final within = branch[node.key];
@@ -194,8 +216,10 @@ LibraryGenreTree libraryGenreTreeFromRows(
       name: node.name,
       ownCount: songs(own[node.key] ?? const <int>{}),
       branchCount: songs(within),
-      children: [for (final child in node.children) ?build(child)]
-        ..sort(bySongs),
+      children: [
+        for (final child in node.children) ?build(child),
+        ...?under[node.key],
+      ]..sort(bySongs),
     );
   }
 
@@ -203,16 +227,56 @@ LibraryGenreTree libraryGenreTreeFromRows(
   return LibraryGenreTree(
     roots: [
       for (final root in tax.roots) ?build(root),
-      for (final entry in outside.entries)
-        LibraryGenreBranch(
-          key: entry.key,
-          name: _mostCommonSpelling(entry.value),
-          ownCount: songs(own[entry.key]!),
-          branchCount: songs(own[entry.key]!),
-        ),
+      for (final key in outside.keys)
+        if (!nearest.containsKey(key)) outsideBranch(key),
     ]..sort(bySongs),
     tagsByBranch: tagsByBranch,
   );
+}
+
+/// A plain-text list of the tags the Library has, the most used first, and
+/// where each one sits in the genre list, to paste when the list needs
+/// work: `songs, tab, tag as written, tab, where it sits`.
+String libraryGenreReportFromRows(
+  Iterable<Map<String, Object?>> rows, {
+  String separator = '',
+  GenreTaxonomy? taxonomy,
+  int limit = 600,
+}) {
+  final counts = <String, int>{};
+  final spelled = <String, String>{};
+  for (final row in rows) {
+    final count = (row['track_count'] as num?)?.toInt() ?? 0;
+    final names = splitGenreTag(
+      row['genre_name'] as String?,
+      separator: separator,
+    );
+    for (final name in names) {
+      final key = name.toLowerCase();
+      spelled.putIfAbsent(key, () => name);
+      counts.update(key, (n) => n + count, ifAbsent: () => count);
+    }
+  }
+  final keys = counts.keys.toList()
+    ..sort((a, b) {
+      final order = counts[b]!.compareTo(counts[a]!);
+      return order != 0 ? order : a.compareTo(b);
+    });
+  String path(GenreNode node) => node.path.map((n) => n.name).join(' > ');
+  final lines = <String>[
+    'Mornye genre report: ${keys.length} tags',
+    'songs\ttag\twhere it sits',
+  ];
+  for (final key in keys.take(limit)) {
+    final genre = canonicalGenre(spelled[key]!, taxonomy: taxonomy);
+    final where = genre.node != null
+        ? path(genre.node!)
+        : genre.near != null
+        ? 'NOT IN THE LIST, nearest: ${path(genre.near!)}'
+        : 'NOT IN THE LIST';
+    lines.add('${counts[key]}\t${spelled[key]}\t$where');
+  }
+  return lines.join('\n');
 }
 
 /// Each spelling of each genre tag, from one grouped query. Rebuilt when
@@ -276,3 +340,14 @@ final libraryGenreSongsProvider = FutureProvider.autoDispose
       if (tags == null) return const [];
       return readLibrarySongs(includeLocal: includeLocal, genreTags: tags);
     });
+
+/// The genre report of the Library's tags ([libraryGenreReportFromRows]).
+final libraryGenreReportProvider = FutureProvider.autoDispose<String>((
+  ref,
+) async {
+  final separator = _watchSeparator(ref);
+  return libraryGenreReportFromRows(
+    await ref.watch(_libraryGenreRowsProvider.future),
+    separator: separator,
+  );
+});

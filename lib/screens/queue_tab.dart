@@ -834,6 +834,18 @@ class _QueueTabState extends ConsumerState<QueueTab> {
         .setHistoryFilterMode(singles ? 'singles' : 'albums');
   }
 
+  /// Puts every genre tag the Library has, with where the genre list files
+  /// it, on the clipboard.
+  Future<void> _copyGenreReport() async {
+    final report = await ref.read(libraryGenreReportProvider.future);
+    await Clipboard.setData(ClipboardData(text: report));
+    if (!mounted) return;
+    showAppSnackBar(
+      context,
+      content: Text(context.l10n.libraryGenresReportCopied),
+    );
+  }
+
   void _setGenresAsTree(bool tree) {
     if (_genresAsTree == tree) return;
     HapticFeedback.selectionClick();

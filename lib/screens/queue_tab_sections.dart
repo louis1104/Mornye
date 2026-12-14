@@ -567,13 +567,27 @@ extension _QueueTabSections on _QueueTabState {
     final inset = 16 + wideListInset(context);
     return Padding(
       padding: EdgeInsets.fromLTRB(inset, 8, inset, 0),
-      child: Align(
-        alignment: AlignmentDirectional.centerStart,
-        child: LibraryViewToggle(
-          labels: [l10n.libraryGenresViewList, l10n.libraryGenresViewTree],
-          selected: _genresAsTree ? 1 : 0,
-          onChanged: (index) => _setGenresAsTree(index == 1),
-        ),
+      child: Row(
+        children: [
+          Expanded(
+            child: Align(
+              alignment: AlignmentDirectional.centerStart,
+              child: LibraryViewToggle(
+                labels: [
+                  l10n.libraryGenresViewList,
+                  l10n.libraryGenresViewTree,
+                ],
+                selected: _genresAsTree ? 1 : 0,
+                onChanged: (index) => _setGenresAsTree(index == 1),
+              ),
+            ),
+          ),
+          AppIconButton(
+            tooltip: l10n.libraryGenresReportCopy,
+            icon: const AppIcon(Icons.content_copy_outlined),
+            onPressed: _copyGenreReport,
+          ),
+        ],
       ),
     );
   }

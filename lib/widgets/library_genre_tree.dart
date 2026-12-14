@@ -66,6 +66,8 @@ class _LibraryGenreTreeSliverState
         if (branch.ownCount > 0)
           _GenreSongs(
             key: ValueKey('genre_tree_songs_${branch.key}'),
+            // Songs of a genre with subgenres, none of them sorted into one.
+            unsorted: branch.children.isNotEmpty,
             genreKey: branch.key,
             depth: depth + 1,
             total: branch.ownCount,
@@ -188,8 +190,10 @@ class _GenreSongs extends ConsumerWidget {
     required this.depth,
     required this.total,
     required this.onShowAll,
+    this.unsorted = false,
   });
 
+  final bool unsorted;
   final String genreKey;
   final int depth;
   final int total;
@@ -239,6 +243,19 @@ class _GenreSongs extends ConsumerWidget {
     final start = 12.0 + depth * 20 + 32;
     return Column(
       children: [
+        if (unsorted)
+          Align(
+            alignment: AlignmentDirectional.centerStart,
+            child: Padding(
+              padding: EdgeInsetsDirectional.only(start: start, top: 8),
+              child: Text(
+                context.l10n.libraryGenreTreeUnsorted,
+                style: theme.textTheme.labelMedium?.copyWith(
+                  color: theme.colorScheme.onSurfaceVariant,
+                ),
+              ),
+            ),
+          ),
         for (final (index, song) in songs.take(_songsListed).indexed)
           InkWell(
             key: ValueKey('genre_tree_song_${song.id}'),

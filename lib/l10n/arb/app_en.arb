@@ -4523,6 +4523,18 @@
       }
     }
   },
+  "libraryGenreTreeUnsorted": "Not in a subgenre",
+  "@libraryGenreTreeUnsorted": {
+    "description": "Heading over the songs of a genre in the Genres tree that carry only that genre and none of its subgenres"
+  },
+  "libraryGenresReportCopy": "Copy genre report",
+  "@libraryGenresReportCopy": {
+    "description": "Tooltip of the button on the Genres page that copies a list of every genre tag and where it sits in the genre list"
+  },
+  "libraryGenresReportCopied": "Genre report copied",
+  "@libraryGenresReportCopied": {
+    "description": "Message after the genre report was copied to the clipboard"
+  },
   "libraryGenreTreeShowAll": "Show all songs",
   "@libraryGenreTreeShowAll": {
     "description": "Row at the end of a genre's first songs in the Genres tree that opens all of them"
