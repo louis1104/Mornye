@@ -50,7 +50,7 @@ void main() {
       final taxonomy = GenreTaxonomy.shipped;
       expect(taxonomy.nearest('Symphonic Power Metal')?.name, 'Power Metal');
       expect(taxonomy.nearest('anime rock')?.name, 'Rock');
-      expect(taxonomy.nearest('Weird Folk Thing')?.name, 'Folk');
+      expect(taxonomy.nearest('Odd Folk Thing')?.name, 'Folk');
       expect(taxonomy.nearest('weirdo'), isNull);
       expect(taxonomy.nearest('cool kids'), isNull);
       expect(taxonomy.nearest('seen live'), isNull);
