@@ -1,10 +1,12 @@
 import 'dart:math' as math;
 
 import 'package:audio_service/audio_service.dart';
+import 'package:cupertino_ui/cupertino_ui.dart' show CupertinoIcons;
 import 'package:material_ui/material_ui.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:mornye/controllers/clickable_metadata.dart';
 import 'package:mornye/controllers/player_metadata_controller.dart';
+import 'package:mornye/controllers/player_track_navigation.dart';
 import 'package:mornye/providers/music_player_provider.dart';
 import 'package:mornye/providers/settings_provider.dart';
 import 'package:mornye/routes/now_playing_route.dart';
@@ -502,8 +504,24 @@ class MaterialPlayerLayout extends StatelessWidget {
                                   );
                                 },
                               ),
+                            // The album the song is on: a tap opens it.
+                            if (kind.isSong &&
+                                (mediaItem.album ?? '').trim().isNotEmpty)
+                              _AlbumLink(
+                                mediaItem: mediaItem,
+                                color: colorScheme.onSurfaceVariant,
+                              ),
                           ],
                         ),
+                      ),
+                      // Like: loves the song, as the heart does in a
+                      // streaming player. A station keeps its own star.
+                      PlayerFavoriteSlot(
+                        mediaItem: mediaItem,
+                        heart: true,
+                        color: colorScheme.onSurface,
+                        iconSize: compact ? 22 : 26,
+                        padding: const EdgeInsets.all(6),
                       ),
                     ],
                   ),
@@ -555,5 +573,59 @@ class MaterialPlayerLayout extends StatelessWidget {
           ),
       ],
     ];
+  }
+}
+
+/// The album's name under the artist, with a small disc: opens the album.
+class _AlbumLink extends ConsumerWidget {
+  const _AlbumLink({required this.mediaItem, required this.color});
+
+  final MediaItem mediaItem;
+  final Color color;
+
+  @override
+  Widget build(BuildContext context, WidgetRef ref) {
+    final album = (mediaItem.album ?? '').trim();
+    return Padding(
+      padding: const EdgeInsets.only(top: 2),
+      child: Semantics(
+        button: true,
+        label: album,
+        excludeSemantics: true,
+        child: InkWell(
+          borderRadius: BorderRadius.circular(8),
+          onTap: () => openPlayingAlbum(
+            context,
+            ref,
+            mediaItem: mediaItem,
+            source: mediaItem.extras?['source']?.toString() ?? '',
+          ),
+          child: Padding(
+            padding: const EdgeInsets.symmetric(vertical: 4),
+            child: Row(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                Icon(
+                  CupertinoIcons.square_stack,
+                  size: 14,
+                  color: color.withValues(alpha: 0.8),
+                ),
+                const SizedBox(width: 6),
+                Flexible(
+                  child: Text(
+                    album,
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                    style: Theme.of(context).textTheme.bodyMedium?.copyWith(
+                      color: color.withValues(alpha: 0.8),
+                    ),
+                  ),
+                ),
+              ],
+            ),
+          ),
+        ),
+      ),
+    );
   }
 }

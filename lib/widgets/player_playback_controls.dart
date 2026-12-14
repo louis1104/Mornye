@@ -509,7 +509,7 @@ class PlayerPlaybackControls extends ConsumerWidget {
                     )
                   else
                     ExpressiveIconButton(
-                      iconSize: 44,
+                      iconSize: 32,
                       foregroundColor: colorScheme.onSurface,
                       tooltip: previousTooltip,
                       icon: const Icon(Icons.skip_previous),
@@ -532,12 +532,14 @@ class PlayerPlaybackControls extends ConsumerWidget {
                       onPressed: () => controller.togglePlayPause(isPlaying),
                     )
                   else
+                    // A softer, smaller play button: a tonal disc instead of a
+                    // loud primary one.
                     ExpressiveIconButton(
-                      size: 68,
-                      iconSize: 44,
+                      size: 56,
+                      iconSize: 32,
                       selected: isPlaying,
-                      backgroundColor: colorScheme.primary,
-                      foregroundColor: colorScheme.onPrimary,
+                      backgroundColor: colorScheme.primaryContainer,
+                      foregroundColor: colorScheme.onPrimaryContainer,
                       tooltip: isPlaying
                           ? context.l10n.actionPause
                           : context.l10n.tooltipPlay,
@@ -582,7 +584,7 @@ class PlayerPlaybackControls extends ConsumerWidget {
                     )
                   else
                     ExpressiveIconButton(
-                      iconSize: 44,
+                      iconSize: 32,
                       foregroundColor: colorScheme.onSurface,
                       tooltip: nextTooltip,
                       icon: const Icon(Icons.skip_next),

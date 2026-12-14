@@ -482,10 +482,14 @@ class PlayerFavoriteSlot extends StatelessWidget {
     this.color,
     this.iconSize,
     this.padding = const EdgeInsets.all(8),
+    this.heart = false,
   });
 
   final MediaItem mediaItem;
   final bool compact;
+
+  /// A heart in place of a song's star.
+  final bool heart;
   final Color? color;
   final double? iconSize;
   final EdgeInsetsGeometry padding;
@@ -494,6 +498,7 @@ class PlayerFavoriteSlot extends StatelessWidget {
   Widget build(BuildContext context) => switch (mediaKindOf(mediaItem)) {
     MediaKind.song => MornyePlayerFavoriteButton(
       mediaItem: mediaItem,
+      heart: heart,
       compact: compact,
       color: color,
       iconSize: iconSize,

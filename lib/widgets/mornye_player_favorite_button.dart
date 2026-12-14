@@ -47,10 +47,14 @@ class MornyePlayerFavoriteButton extends ConsumerStatefulWidget {
     this.color,
     this.iconSize,
     this.padding = const EdgeInsets.all(8),
+    this.heart = false,
   });
 
   final MediaItem mediaItem;
   final bool compact;
+
+  /// A heart in place of the star, for players that call Love a like.
+  final bool heart;
   final Color? color;
   final double? iconSize;
   final EdgeInsetsGeometry padding;
@@ -80,7 +84,9 @@ class _MornyePlayerFavoriteButtonState
     return Semantics(
       toggled: loved,
       child: MornyePlaybackButton(
-        icon: loved ? CupertinoIcons.star_fill : CupertinoIcons.star,
+        icon: widget.heart
+            ? (loved ? CupertinoIcons.heart_fill : CupertinoIcons.heart)
+            : (loved ? CupertinoIcons.star_fill : CupertinoIcons.star),
         tooltip: loved
             ? context.l10n.trackOptionRemoveFromLoved
             : context.l10n.trackOptionAddToLoved,
