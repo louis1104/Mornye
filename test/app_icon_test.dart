@@ -17,6 +17,8 @@ Widget _host(
   AppIconStyle? iconStyle,
 }) {
   return MaterialApp(
+    // A new style shows at once, not after the theme's own animation.
+    themeAnimationDuration: Duration.zero,
     theme: ThemeData(
       extensions: [
         if (mornye) const MornyeTheme(),
@@ -131,9 +133,12 @@ void main() {
 
     // An icon with no Cupertino glyph keeps its symbol.
     await tester.pumpWidget(
-      _host(const AppIcon(Icons.telegram), iconStyle: AppIconStyle.cupertino),
+      _host(
+        const AppIcon(Icons.all_inclusive),
+        iconStyle: AppIconStyle.cupertino,
+      ),
     );
-    expect(_drawnIcon(tester).icon, Icons.telegram);
+    expect(_drawnIcon(tester).icon, Symbols.all_inclusive_rounded);
   });
 
   testWidgets('a theme without the extension keeps the rounded symbols', (
