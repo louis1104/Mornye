@@ -113,6 +113,14 @@ jobs:
       - name: Generate app icons
         run: dart run flutter_launcher_icons
 
+      # The AC-4 decoder source is pinned to a commit of a third-party
+      # repository whose history was rewritten, so the commit is gone and the
+      # Dolby decoder task fails with a 404. This points the build at the
+      # ffmpeg-6.0.1 branch of the same repository, only while the pin is
+      # broken. See .github/scripts/repin_ffmpeg_ac4.py.
+      - name: Re-pin the AC-4 decoder source if its commit is gone
+        run: python3 .github/scripts/repin_ffmpeg_ac4.py scripts/build_android_dolby.sh
+
       - name: Build the APK
         run: |
           bash scripts/build_android.sh --lite --target lib/main.dart
