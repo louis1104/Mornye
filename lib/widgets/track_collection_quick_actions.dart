@@ -15,11 +15,13 @@ import 'package:mornye/services/suggestion_outcomes.dart' show SuggestionAction;
 import 'package:mornye/controllers/clickable_metadata.dart';
 import 'package:mornye/controllers/local_playback.dart';
 import 'package:mornye/utils/desktop_platform.dart';
+import 'package:mornye/utils/external_source_link.dart';
 import 'package:mornye/utils/service_track_link.dart';
 import 'package:mornye/widgets/desktop/context_menu.dart';
 import 'package:mornye/widgets/link/link_actions.dart';
 import 'package:mornye/widgets/playlist_picker_sheet.dart';
 import 'package:mornye/widgets/mornye_context_menu.dart';
+import 'package:mornye/widgets/open_external_source.dart';
 import 'package:mornye/widgets/song_share_sheet.dart';
 import 'package:mornye/widgets/app_icon.dart';
 import 'package:mornye/widgets/app_icon_button.dart';
@@ -180,6 +182,7 @@ List<List<ContextMenuAction>> trackOptionMenuGroups(
     hasLocalPlaybackCandidate: hasLocalPlaybackCandidate,
   );
   final link = serviceTrackLinkFor(track);
+  final sourceLink = externalSourceLinkFor(track);
 
   void notify(String message) {
     if (!root.mounted) return;
@@ -241,6 +244,12 @@ List<List<ContextMenuAction>> trackOptionMenuGroups(
             onAction?.call(SuggestionAction.downloaded);
             downloadSingleTrack(root, ref, track, forceQualityPicker: true);
           },
+        ),
+      if (sourceLink != null)
+        ContextMenuAction(
+          icon: Icons.open_in_new,
+          label: l10n.trackOpenInService(sourceLink.serviceName),
+          onSelected: () => openExternalSourceLink(root, sourceLink),
         ),
     ],
     [
@@ -329,6 +338,7 @@ class _TrackOptionsSheet extends ConsumerWidget {
   Widget build(BuildContext context, WidgetRef ref) {
     final colorScheme = Theme.of(context).colorScheme;
     final link = serviceTrackLinkFor(track);
+    final sourceLink = externalSourceLinkFor(track);
 
     final isLoved = ref.watch(
       libraryCollectionsProvider.select((state) => state.isLoved(track)),
@@ -401,6 +411,12 @@ class _TrackOptionsSheet extends ConsumerWidget {
                 icon: CupertinoIcons.desktopcomputer,
                 label: l10n.linkDownloadOnDesktop(linkDesktopName(linkClient)),
                 onPressed: () => _downloadOnDesktop(context, ref),
+              ),
+            if (sourceLink != null)
+              MornyeMenuAction(
+                icon: CupertinoIcons.arrow_up_right_square,
+                label: l10n.trackOpenInService(sourceLink.serviceName),
+                onPressed: () => _openSource(context, sourceLink),
               ),
             MornyeMenuAction(
               icon: CupertinoIcons.square_stack,
@@ -551,6 +567,14 @@ class _TrackOptionsSheet extends ConsumerWidget {
                       title: context.l10n.trackOptionDownloadQualityVariant,
                       onTap: () => _downloadQualityVariant(context, ref),
                     ),
+                  if (sourceLink != null)
+                    SettingsItem(
+                      icon: Icons.open_in_new,
+                      title: context.l10n.trackOpenInService(
+                        sourceLink.serviceName,
+                      ),
+                      onTap: () => _openSource(context, sourceLink),
+                    ),
                   if (linkClient != null)
                     SettingsItem(
                       icon: Icons.computer,
@@ -690,6 +714,12 @@ class _TrackOptionsSheet extends ConsumerWidget {
       rootContext,
       content: Text(rootContext.l10n.snackbarUrlCopied(link.serviceName)),
     );
+  }
+
+  void _openSource(BuildContext context, ExternalSourceLink link) {
+    final rootContext = Navigator.of(context, rootNavigator: true).context;
+    Navigator.pop(context);
+    openExternalSourceLink(rootContext, link);
   }
 
   Future<void> _goToAlbum(BuildContext context) async {
