@@ -504,18 +504,20 @@ class MaterialPlayerLayout extends StatelessWidget {
                                   );
                                 },
                               ),
-                            // The album the song is on: a tap opens it.
-                            if (kind.isSong &&
-                                (mediaItem.album ?? '').trim().isNotEmpty)
-                              _AlbumLink(
-                                mediaItem: mediaItem,
-                                color: colorScheme.onSurfaceVariant,
-                              ),
                           ],
                         ),
                       ),
                       // Like: loves the song, as the heart does in a
                       // streaming player. A station keeps its own star.
+                      // The album the song is on, as a button beside the heart
+                      // so the title block keeps its height.
+                      if (kind.isSong &&
+                          (mediaItem.album ?? '').trim().isNotEmpty)
+                        _AlbumButton(
+                          mediaItem: mediaItem,
+                          color: colorScheme.onSurfaceVariant,
+                          iconSize: compact ? 22 : 26,
+                        ),
                       PlayerFavoriteSlot(
                         mediaItem: mediaItem,
                         heart: true,
@@ -576,24 +578,30 @@ class MaterialPlayerLayout extends StatelessWidget {
   }
 }
 
-/// The album's name under the artist, with a small disc: opens the album.
-class _AlbumLink extends ConsumerWidget {
-  const _AlbumLink({required this.mediaItem, required this.color});
+/// A disc button that opens the album the song is on; its tooltip is the
+/// album's name.
+class _AlbumButton extends ConsumerWidget {
+  const _AlbumButton({
+    required this.mediaItem,
+    required this.color,
+    required this.iconSize,
+  });
 
   final MediaItem mediaItem;
   final Color color;
+  final double iconSize;
 
   @override
   Widget build(BuildContext context, WidgetRef ref) {
     final album = (mediaItem.album ?? '').trim();
-    return Padding(
-      padding: const EdgeInsets.only(top: 2),
+    return Tooltip(
+      message: album,
       child: Semantics(
         button: true,
         label: album,
         excludeSemantics: true,
-        child: InkWell(
-          borderRadius: BorderRadius.circular(8),
+        child: InkResponse(
+          radius: iconSize,
           onTap: () => openPlayingAlbum(
             context,
             ref,
@@ -601,27 +609,11 @@ class _AlbumLink extends ConsumerWidget {
             source: mediaItem.extras?['source']?.toString() ?? '',
           ),
           child: Padding(
-            padding: const EdgeInsets.symmetric(vertical: 4),
-            child: Row(
-              mainAxisSize: MainAxisSize.min,
-              children: [
-                Icon(
-                  CupertinoIcons.square_stack,
-                  size: 14,
-                  color: color.withValues(alpha: 0.8),
-                ),
-                const SizedBox(width: 6),
-                Flexible(
-                  child: Text(
-                    album,
-                    maxLines: 1,
-                    overflow: TextOverflow.ellipsis,
-                    style: Theme.of(context).textTheme.bodyMedium?.copyWith(
-                      color: color.withValues(alpha: 0.8),
-                    ),
-                  ),
-                ),
-              ],
+            padding: const EdgeInsets.all(6),
+            child: Icon(
+              CupertinoIcons.square_stack,
+              size: iconSize,
+              color: color,
             ),
           ),
         ),
