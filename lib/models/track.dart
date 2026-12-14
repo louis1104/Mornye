@@ -17,6 +17,9 @@ class Track {
   final String? headerVideoUrl;
   final String? isrc;
   final String? previewUrl;
+
+  /// The page this item came from on its own site, when the source gave one.
+  final String? externalUrl;
   final int duration;
   final int? trackNumber;
   final int? discNumber;
@@ -50,6 +53,7 @@ class Track {
     this.headerVideoUrl,
     this.isrc,
     this.previewUrl,
+    this.externalUrl,
     required this.duration,
     this.trackNumber,
     this.discNumber,
@@ -144,11 +148,28 @@ class Track {
       audioQuality: data['audio_quality']?.toString(),
       audioModes: data['audio_modes']?.toString(),
       previewUrl: data['preview_url']?.toString(),
+      externalUrl: _externalUrlFrom(data),
       explicit: parseExplicitFlag(data['explicit']),
       upc: normalizeOptionalString(
         (data['upc'] ?? data['barcode'])?.toString(),
       ),
     );
+  }
+
+  /// The page link a source sends as `external_urls` (a string), or else the
+  /// first web link in `external_links`. Anything that is not an http(s) URL
+  /// is ignored, so a map-shaped `external_urls` from another payload is too.
+  static String? _externalUrlFrom(Map<String, dynamic> data) {
+    final direct = normalizeRemoteHttpUrl(data['external_urls']?.toString());
+    if (direct != null) return direct;
+    final links = data['external_links'];
+    if (links is Map) {
+      for (final value in links.values) {
+        final url = normalizeRemoteHttpUrl(value?.toString());
+        if (url != null) return url;
+      }
+    }
+    return null;
   }
 
   Track copyWith({
@@ -163,6 +184,7 @@ class Track {
     String? headerVideoUrl,
     String? isrc,
     String? previewUrl,
+    String? externalUrl,
     int? duration,
     int? trackNumber,
     int? discNumber,
@@ -196,6 +218,7 @@ class Track {
       headerVideoUrl: headerVideoUrl ?? this.headerVideoUrl,
       isrc: isrc ?? this.isrc,
       previewUrl: previewUrl ?? this.previewUrl,
+      externalUrl: externalUrl ?? this.externalUrl,
       duration: duration ?? this.duration,
       trackNumber: trackNumber ?? this.trackNumber,
       discNumber: discNumber ?? this.discNumber,
