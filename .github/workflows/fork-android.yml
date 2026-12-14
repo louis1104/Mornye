@@ -19,7 +19,8 @@ permissions:
 
 concurrency:
   group: fork-android-${{ github.ref }}
-  cancel-in-progress: true
+  # Wait for a build in progress instead of cancelling it half way.
+  cancel-in-progress: false
 
 jobs:
   build-android:
@@ -123,34 +124,3 @@ jobs:
           name: mornye-fork-apk
           if-no-files-found: error
           path: build/app/outputs/flutter-apk/*.apk
-
-      # The checks below only report. They run after the APK is saved, so a
-      # failing one never costs you the build. They are the first real compile
-      # and test of the fork's own Dart code.
-      - name: Analyze the whole app
-        continue-on-error: true
-        run: flutter analyze
-
-      - name: Test the fork's own changes
-        continue-on-error: true
-        run: >
-          flutter test --reporter expanded
-          test/home_extension_feeds_test.dart
-          test/preview_track_key_test.dart
-          test/external_source_link_test.dart
-
-      - name: Check formatting of the fork's own files
-        continue-on-error: true
-        run: >
-          dart format --output=show --set-exit-code
-          lib/models/home_layout.dart lib/models/track.dart
-          lib/providers/extension_feeds_provider.dart
-          lib/providers/preview_player_provider.dart
-          lib/screens/home_tab.dart lib/screens/home_tab_feeds.dart
-          lib/screens/home_tab_intro.dart
-          lib/screens/settings/home_layout_page.dart
-          lib/utils/external_source_link.dart lib/utils/home_sections.dart
-          lib/widgets/open_external_source.dart lib/widgets/preview_button.dart
-          lib/widgets/track_collection_quick_actions.dart
-          test/external_source_link_test.dart
-          test/home_extension_feeds_test.dart test/preview_track_key_test.dart

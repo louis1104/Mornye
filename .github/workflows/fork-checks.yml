@@ -1,0 +1,105 @@
+# Fork only: the rules of CONTRIBUTING.md, checked on every push.
+#
+# It is not part of the upstream project. Upstream's own CI runs on pull
+# requests and on main, so a push to a branch of this fork would otherwise go
+# unchecked until a pull request is opened. This runs the same format, analyze
+# and test steps as upstream's CI, plus a script for the rules a script can
+# check: Conventional Commits, no em dash, no credentials, no provider names,
+# file length, import direction, English strings only and regenerated models.
+name: Fork checks
+
+on:
+  push:
+    branches:
+      - my-build
+      - "feat/**"
+      - "fix/**"
+      - "docs/**"
+      - "chore/**"
+      - "refactor/**"
+      - "test/**"
+  workflow_dispatch:
+
+concurrency:
+  group: fork-checks-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+jobs:
+  rules:
+    name: Rules of CONTRIBUTING.md
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+
+      # What the branch adds is compared with upstream's latest main.
+      - name: Fetch upstream main
+        run: git fetch --no-tags https://github.com/mornyeapp/Mornye.git main:refs/remotes/upstream/main
+
+      - name: Check the rules
+        run: python3 .github/scripts/check_rules.py --base upstream/main --head HEAD
+
+  flutter:
+    name: Format, analyze and test
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: Setup Flutter
+        uses: subosito/flutter-action@1a449444c387b1966244ae4d4f8c696479add0b2 # v2
+        with:
+          channel: "stable"
+          flutter-version-file: .fvmrc
+          cache: true
+
+      - name: Cache pub dependencies
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ~/.pub-cache
+          key: pub-${{ runner.os }}-${{ hashFiles('pubspec.lock') }}
+          restore-keys: pub-${{ runner.os }}-
+
+      - name: Prepare Flutter framework patch
+        run: dart scripts/prepare_flutter_sdk.dart
+
+      - name: Get Flutter dependencies
+        run: |
+          flutter pub get
+          dart scripts/gen_l10n.dart
+
+      # The same paths as upstream's check. A file that is not formatted is
+      # formatted and committed back to the branch, so a push never fails on
+      # style alone. Pull this commit before you push again.
+      - name: Format, committing the result when it changed
+        env:
+          BRANCH: ${{ github.ref_name }}
+        run: |
+          dart format lib test integration_test scripts/prepare_flutter_sdk.dart scripts/gen_l10n.dart
+          git add lib test integration_test scripts/prepare_flutter_sdk.dart scripts/gen_l10n.dart
+          if ! git diff --cached --quiet; then
+            git config user.name "github-actions[bot]"
+            git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+            git commit -m "style: format with dart format"
+            git push origin "HEAD:refs/heads/${BRANCH}"
+          fi
+
+      - name: Analyze
+        run: flutter analyze
+
+      - name: Install media test tools
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y ffmpeg
+          ffmpeg -version
+          ffprobe -version
+
+      - name: Run tests
+        run: flutter test

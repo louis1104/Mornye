@@ -18,7 +18,8 @@ permissions:
 
 concurrency:
   group: fork-windows-${{ github.ref }}
-  cancel-in-progress: true
+  # Wait for a build in progress instead of cancelling it half way.
+  cancel-in-progress: false
 
 jobs:
   build-windows:
