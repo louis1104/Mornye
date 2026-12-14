@@ -1,16 +1,25 @@
 import 'dart:async';
+import 'dart:convert';
 
 import 'package:flutter_riverpod/flutter_riverpod.dart';
+import 'package:mornye/models/home_layout.dart';
 import 'package:mornye/models/settings.dart';
 import 'package:mornye/providers/explore_provider.dart';
 import 'package:mornye/providers/extension_provider.dart';
 import 'package:mornye/providers/settings_provider.dart';
 import 'package:mornye/utils/logger.dart';
+import 'package:shared_preferences/shared_preferences.dart';
 
 final _log = AppLogger('ExtensionFeeds');
 
-/// How long a loaded feed is kept before its extension is asked again.
-const _feedFreshness = Duration(minutes: 10);
+/// How long a feed is kept before its extension is asked again: once a day,
+/// when the app opens or comes back to the foreground.
+const extensionFeedRefreshInterval = Duration(hours: 24);
+
+/// How long after a failed read the feed is asked again.
+const extensionFeedRetryInterval = Duration(hours: 1);
+
+const _cacheKey = 'extension_feeds_cache_v1';
 
 /// Extensions that are on and offer a home feed, in the order they are
 /// listed.
@@ -39,12 +48,21 @@ class ExtensionFeedsState {
 }
 
 /// Reads the home feed of every extension that has one, each on its own, so
-/// a slow or failing extension does not hold back the others. The feeds stay
-/// in memory and load again when the app starts. Nothing is read until
-/// something watches this provider, so a Home that hides the section makes no
+/// a slow or failing extension does not hold back the others.
+///
+/// What a feed returned is kept on the phone with the time it was read, so
+/// Home opens with it at once and asks the extension again only when it is
+/// more than a day old ([extensionFeedRefreshInterval]). Nothing is read until
+/// something reads this provider, and a Home feed set to Off makes no
 /// requests.
 class ExtensionFeedsNotifier extends Notifier<ExtensionFeedsState> {
+  /// When each feed was last read, from the phone or from its extension.
   final Map<String, DateTime> _loadedAt = {};
+
+  /// The feeds whose last read failed; they are asked again sooner.
+  final Set<String> _failed = {};
+
+  Future<void>? _restoring;
 
   @override
   ExtensionFeedsState build() {
@@ -65,11 +83,73 @@ class ExtensionFeedsNotifier extends Notifier<ExtensionFeedsState> {
         }
       }
     });
-    // The first read has no change to listen to, so start from what is there.
-    Future.microtask(() {
-      if (ref.mounted) _sync(ref.read(homeFeedExtensionsProvider));
-    });
+    // The first read has no change to listen to: restore what the phone
+    // kept, then start from the extensions that are there.
+    _restoring = _restore();
+    unawaited(
+      _restoring!.then((_) {
+        if (ref.mounted) _sync(ref.read(homeFeedExtensionsProvider));
+      }),
+    );
     return const ExtensionFeedsState();
+  }
+
+  Future<void> _restore() async {
+    try {
+      final prefs = await SharedPreferences.getInstance();
+      final raw = prefs.getString(_cacheKey);
+      if (raw == null || !ref.mounted) return;
+      final saved = jsonDecode(raw);
+      if (saved is! Map<String, dynamic>) return;
+      final restored = <String, List<ExploreSection>>{};
+      for (final entry in saved.entries) {
+        final value = entry.value;
+        if (value is! Map<String, dynamic>) continue;
+        final time = value['t'];
+        final sections = value['sections'];
+        if (time is! int || sections is! List) continue;
+        restored[entry.key] = [
+          for (final section in sections)
+            if (section is Map<String, dynamic>)
+              ExploreSection.fromJson(section),
+        ];
+        _loadedAt[entry.key] = DateTime.fromMillisecondsSinceEpoch(time);
+      }
+      if (restored.isEmpty || !ref.mounted) return;
+      state = ExtensionFeedsState(
+        sections: {...restored, ...state.sections},
+        loading: state.loading,
+      );
+    } catch (error) {
+      // A damaged copy only costs one read from the extensions.
+      _log.w('Saved extension feeds could not be read: $error');
+    }
+  }
+
+  Future<void> _save() async {
+    try {
+      final prefs = await SharedPreferences.getInstance();
+      final saved = <String, Object?>{
+        for (final entry in state.sections.entries)
+          if (_loadedAt[entry.key] case final time?)
+            entry.key: {
+              't': time.millisecondsSinceEpoch,
+              'sections': [for (final section in entry.value) section.toJson()],
+            },
+      };
+      await prefs.setString(_cacheKey, jsonEncode(saved));
+    } catch (error) {
+      _log.w('Extension feeds could not be saved: $error');
+    }
+  }
+
+  bool _isDue(String id, DateTime now) {
+    final loadedAt = _loadedAt[id];
+    if (loadedAt == null) return true;
+    final interval = _failed.contains(id)
+        ? extensionFeedRetryInterval
+        : extensionFeedRefreshInterval;
+    return now.difference(loadedAt) >= interval;
   }
 
   void _sync(List<Extension> extensions) {
@@ -89,12 +169,16 @@ class ExtensionFeedsNotifier extends Notifier<ExtensionFeedsState> {
     }
     final now = DateTime.now();
     for (final id in ids) {
-      final loadedAt = _loadedAt[id];
-      if (loadedAt != null && now.difference(loadedAt) < _feedFreshness) {
-        continue;
-      }
-      unawaited(_load(id));
+      if (_isDue(id, now)) unawaited(_load(id));
     }
+  }
+
+  /// Reads the feeds that are more than a day old, once the saved ones are
+  /// back. The app calls it when it opens and when it returns to the
+  /// foreground.
+  Future<void> refreshIfStale() async {
+    await _restoring;
+    if (ref.mounted) _sync(ref.read(homeFeedExtensionsProvider));
   }
 
   Future<void> _load(String id) async {
@@ -110,8 +194,13 @@ class ExtensionFeedsNotifier extends Notifier<ExtensionFeedsState> {
       _log.w('Home feed of $id failed: $error');
     }
     if (!ref.mounted) return;
-    // A failure is not retried until the feed is stale again, and the last
-    // good shelves stay.
+    // The last good shelves stay after a failure, which is read again after
+    // [extensionFeedRetryInterval].
+    if (loaded == null) {
+      _failed.add(id);
+    } else {
+      _failed.remove(id);
+    }
     _loadedAt[id] = DateTime.now();
     state = ExtensionFeedsState(
       sections: loaded == null
@@ -119,9 +208,10 @@ class ExtensionFeedsNotifier extends Notifier<ExtensionFeedsState> {
           : {...state.sections, id: loaded},
       loading: {...state.loading}..remove(id),
     );
+    if (loaded != null) unawaited(_save());
   }
 
-  /// Reads every feed again.
+  /// Reads every feed again now, whatever its age.
   Future<void> refresh() async {
     for (final extension in ref.read(homeFeedExtensionsProvider)) {
       unawaited(_load(extension.id));
@@ -134,18 +224,25 @@ final extensionFeedsProvider =
       ExtensionFeedsNotifier.new,
     );
 
-/// One section of an extension's feed, as a shelf of Home.
+/// One section of an extension's feed, as a shelf of Discover.
 class ExtensionFeedShelf {
   const ExtensionFeedShelf(this.extensionId, this.section);
 
   final String extensionId;
   final ExploreSection section;
+
+  /// What keeps the shelf's place in Home's layout: the extension and the
+  /// section's own address, or its title when the section has none.
+  String get slotName => HomeLayout.shelfName(
+    extensionId,
+    section.uri.isNotEmpty ? section.uri : section.title,
+  );
 }
 
-/// The shelves Home's extension feeds section shows: every loaded section
-/// with items, of each extension the person has not turned off, in the order
-/// the extensions are listed.
-final homeExtensionFeedsProvider = Provider<List<ExtensionFeedShelf>>((ref) {
+/// Every shelf the loaded feeds hold, whether the person hid it or not, of
+/// each extension that is not turned off, in the order the extensions are
+/// listed. Edit Home lists these.
+final extensionFeedShelvesProvider = Provider<List<ExtensionFeedShelf>>((ref) {
   final off = ref.watch(
     settingsProvider.select(
       (settings) =>
@@ -162,5 +259,15 @@ final homeExtensionFeedsProvider = Provider<List<ExtensionFeedShelf>>((ref) {
         for (final section in loaded[extension.id] ?? const <ExploreSection>[])
           if (section.items.isNotEmpty)
             ExtensionFeedShelf(extension.id, section),
+  ];
+});
+
+/// The shelves Discover shows: those of [extensionFeedShelvesProvider] that
+/// the person has not hidden.
+final homeExtensionFeedsProvider = Provider<List<ExtensionFeedShelf>>((ref) {
+  final layout = ref.watch(settingsProvider.select((s) => s.homeLayout));
+  return [
+    for (final shelf in ref.watch(extensionFeedShelvesProvider))
+      if (layout.showsShelf(shelf.slotName)) shelf,
   ];
 });

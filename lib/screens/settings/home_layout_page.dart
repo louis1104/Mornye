@@ -19,12 +19,15 @@ import 'package:mornye/widgets/reorderable_priority_item.dart';
 import 'package:mornye/widgets/settings_form.dart';
 import 'package:mornye/widgets/settings_group.dart';
 
-/// Where the person arranges Home: which sections show and in what order.
-/// Every change applies at once.
+/// Where the person arranges Home: which sections show and in what order,
+/// in its two halves. Listen holds the sections of the person's own music.
+/// Discover holds the recommendations and the shelves of every extension's
+/// feed, each one a place that can be moved and turned off. Every change
+/// applies at once.
 class HomeLayoutPage extends ConsumerWidget {
   const HomeLayoutPage({super.key});
 
-  /// Moves a section among the ones this style has. The other style's
+  /// Moves a Listen section among the ones this style has. The other style's
   /// sections keep their places in the saved order.
   void _reorder(
     WidgetRef ref,
@@ -34,17 +37,27 @@ class HomeLayoutPage extends ConsumerWidget {
   ) {
     final layout = ref.read(settingsProvider).homeLayout;
     final all = layout.sections;
-    final listed = all.where(available).toList();
-    listed.insert(to, listed.removeAt(from));
+    bool listed(HomeSection section) => available(section) && !section.isDiscover;
+    final moved = all.where(listed).toList();
+    moved.insert(to, moved.removeAt(from));
     var next = 0;
     ref
         .read(settingsProvider.notifier)
         .setHomeLayout(
           layout.withOrder([
-            for (final section in all)
-              available(section) ? listed[next++] : section,
+            for (final section in all) listed(section) ? moved[next++] : section,
           ]),
         );
+  }
+
+  /// Moves a place of Discover among the others of that half.
+  void _reorderDiscover(WidgetRef ref, List<String> slots, int from, int to) {
+    final moved = [...slots];
+    moved.insert(to, moved.removeAt(from));
+    final layout = ref.read(settingsProvider).homeLayout;
+    ref
+        .read(settingsProvider.notifier)
+        .setHomeLayout(layout.withDiscoverOrder(moved));
   }
 
   Future<void> _reset(BuildContext context, WidgetRef ref) async {
@@ -91,10 +104,22 @@ class HomeLayoutPage extends ConsumerWidget {
       desktop: isDesktopPlatform,
       ios: defaultTargetPlatform == TargetPlatform.iOS,
     );
-    final sections = settings.homeLayout.sections.where(available).toList();
+    final layout = settings.homeLayout;
+    final sections = layout.sections
+        .where((section) => available(section) && !section.isDiscover)
+        .toList();
+    final shelves = ref.watch(extensionFeedShelvesProvider);
+    final extensionNames = {
+      for (final extension in ref.watch(homeFeedExtensionsProvider))
+        extension.id: extension.displayName,
+    };
+    final shelvesByName = {for (final shelf in shelves) shelf.slotName: shelf};
+    final slots = layout.discoverSlots(shelvesByName.keys);
+    final sectionsByName = HomeSection.values.asNameMap();
     final side = wideListInset(context);
     final form = MornyeSettingsForm.of(context);
-    final list = SliverReorderableList(
+
+    final listenList = SliverReorderableList(
       proxyDecorator: priorityDragProxy(context),
       itemCount: sections.length,
       onReorderItem: (from, to) => _reorder(ref, available, from, to),
@@ -120,6 +145,71 @@ class HomeLayoutPage extends ConsumerWidget {
         );
       },
     );
+    final discoverList = SliverReorderableList(
+      proxyDecorator: priorityDragProxy(context),
+      itemCount: slots.length,
+      onReorderItem: (from, to) => _reorderDiscover(ref, slots, from, to),
+      itemBuilder: (context, index) {
+        final slot = slots[index];
+        final first = index == 0;
+        final last = index == slots.length - 1;
+        final section = sectionsByName[slot];
+        if (section != null) {
+          return _SectionRow(
+            key: ValueKey(slot),
+            form: form,
+            index: index,
+            first: first,
+            last: last,
+            icon: homeSectionIcon(section),
+            title: homeSectionName(l10n, section),
+            subtitle: homeSectionAbout(l10n, section),
+            shown: settings.homeShows(section),
+            onShown: (shown) => ref
+                .read(settingsProvider.notifier)
+                .setHomeSectionVisible(section, shown),
+          );
+        }
+        final shelf = shelvesByName[slot];
+        return _SectionRow(
+          key: ValueKey(slot),
+          form: form,
+          index: index,
+          first: first,
+          last: last,
+          icon: Icons.dynamic_feed_outlined,
+          title: shelf?.section.title ?? slot,
+          subtitle: extensionNames[shelf?.extensionId] ?? '',
+          shown: layout.showsShelf(slot),
+          onShown: (shown) => ref
+              .read(settingsProvider.notifier)
+              .setHomeLayout(
+                ref
+                    .read(settingsProvider)
+                    .homeLayout
+                    .withShelfVisible(slot, shown),
+              ),
+        );
+      },
+    );
+
+    Widget heading(String text) => SliverToBoxAdapter(
+      child: Padding(
+        padding: EdgeInsetsDirectional.fromSTEB(form ? 0 : 16, 16, 16, 8),
+        child: Text(
+          text,
+          style: theme.textTheme.titleSmall?.copyWith(
+            color: theme.colorScheme.primary,
+          ),
+        ),
+      ),
+    );
+    final halves = [
+      heading(l10n.homeEditListenHeading),
+      listenList,
+      heading(l10n.homeEditDiscoverHeading),
+      discoverList,
+    ];
     return Scaffold(
       body: CustomScrollView(
         slivers: [
@@ -145,7 +235,7 @@ class HomeLayoutPage extends ConsumerWidget {
                           ),
                         ),
                       ),
-                      list,
+                      ...halves,
                     ],
                   ),
                 );
@@ -154,7 +244,7 @@ class HomeLayoutPage extends ConsumerWidget {
           else ...[
             SliverToBoxAdapter(
               child: Padding(
-                padding: EdgeInsets.fromLTRB(32 + side, 8, 32 + side, 16),
+                padding: EdgeInsets.fromLTRB(32 + side, 8, 32 + side, 0),
                 child: Text(
                   l10n.homeEditHint,
                   style: theme.textTheme.bodyMedium?.copyWith(
@@ -165,11 +255,10 @@ class HomeLayoutPage extends ConsumerWidget {
             ),
             SliverPadding(
               padding: EdgeInsets.symmetric(horizontal: 16 + side),
-              sliver: list,
+              sliver: SliverMainAxisGroup(slivers: halves),
             ),
           ],
           const SliverToBoxAdapter(child: SizedBox(height: 16)),
-          const SliverToBoxAdapter(child: _FeedSources()),
           SliverToBoxAdapter(
             child: SettingsGroup(
               children: [
@@ -190,60 +279,6 @@ class HomeLayoutPage extends ConsumerWidget {
           const NavBarSliverSpacer(),
         ],
       ),
-    );
-  }
-}
-
-/// One switch for each extension that has a home feed: whether its shelves
-/// show in the extension feeds section. Nothing shows without such an
-/// extension.
-class _FeedSources extends ConsumerWidget {
-  const _FeedSources();
-
-  @override
-  Widget build(BuildContext context, WidgetRef ref) {
-    final extensions = ref.watch(homeFeedExtensionsProvider);
-    if (extensions.isEmpty) return const SizedBox.shrink();
-    final theme = Theme.of(context);
-    final layout = ref.watch(settingsProvider.select((s) => s.homeLayout));
-    void setShown(String extensionId, bool shown) {
-      final current = ref.read(settingsProvider).homeLayout;
-      ref
-          .read(settingsProvider.notifier)
-          .setHomeLayout(current.withFeedVisible(extensionId, shown));
-    }
-
-    return Column(
-      crossAxisAlignment: CrossAxisAlignment.start,
-      children: [
-        Padding(
-          padding: const EdgeInsetsDirectional.fromSTEB(32, 8, 32, 8),
-          child: Text(
-            context.l10n.homeFeedSources,
-            style: theme.textTheme.titleSmall?.copyWith(
-              color: theme.colorScheme.primary,
-            ),
-          ),
-        ),
-        SettingsGroup(
-          children: [
-            for (final (index, extension) in extensions.indexed)
-              SettingsItem(
-                icon: Icons.dynamic_feed_outlined,
-                title: extension.displayName,
-                showDivider: index < extensions.length - 1,
-                onTap: () =>
-                    setShown(extension.id, !layout.showsFeed(extension.id)),
-                trailing: AppSwitch(
-                  value: layout.showsFeed(extension.id),
-                  semanticLabel: extension.displayName,
-                  onChanged: (shown) => setShown(extension.id, shown),
-                ),
-              ),
-          ],
-        ),
-        const SizedBox(height: 16),
-      ],
     );
   }
 }

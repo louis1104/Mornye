@@ -13012,17 +13012,33 @@
   "@homeSectionAboutNewReleases": {
     "description": "Edit Home: what the new releases section shows"
   },
-  "homeSectionExtensionFeeds": "From your extensions",
-  "@homeSectionExtensionFeeds": {
-    "description": "Home section title: shelves from the extensions that offer a home feed"
+  "homeModeListen": "Listen",
+  "@homeModeListen": {
+    "description": "Home: the half of Home with the person's own downloaded music"
   },
-  "homeSectionAboutExtensionFeeds": "Shelves from the extensions you installed, such as charts or editors' picks. Turn each extension on or off below.",
-  "@homeSectionAboutExtensionFeeds": {
-    "description": "Edit Home: what the extension feeds section shows"
+  "homeModeDiscover": "Discover",
+  "@homeModeDiscover": {
+    "description": "Home: the half of Home with music to find, with previews"
   },
-  "homeFeedSources": "Extension feeds",
-  "@homeFeedSources": {
-    "description": "Edit Home: heading of the list that turns each extension's feed on or off"
+  "homeDiscoverRefresh": "Refresh Discover",
+  "@homeDiscoverRefresh": {
+    "description": "Home, Discover: button that reads the extension feeds again"
+  },
+  "homeDiscoverEmptyTitle": "Nothing to discover yet",
+  "@homeDiscoverEmptyTitle": {
+    "description": "Home, Discover: title when no feed has anything to show"
+  },
+  "homeDiscoverEmptyMessage": "Install an extension that offers a home feed, such as Last.fm or Editorial Picks, or turn a feed back on in Edit Home.",
+  "@homeDiscoverEmptyMessage": {
+    "description": "Home, Discover: what to do when no feed has anything to show"
+  },
+  "homeEditListenHeading": "Listen",
+  "@homeEditListenHeading": {
+    "description": "Edit Home: heading of the sections of the Listen half"
+  },
+  "homeEditDiscoverHeading": "Discover",
+  "@homeEditDiscoverHeading": {
+    "description": "Edit Home: heading of the sections and extension feeds of the Discover half"
   },
   "homeSectionAboutOnRepeat": "Your most played songs, or Library albums while listening is not recorded",
   "@homeSectionAboutOnRepeat": {

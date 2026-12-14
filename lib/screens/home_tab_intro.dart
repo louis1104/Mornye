@@ -465,7 +465,10 @@ class _HomeSections extends ConsumerWidget {
     final recordsListening =
         showPlayer &&
         ref.watch(settingsProvider.select((s) => s.listeningStatisticsEnabled));
-    final layout = ref.watch(settingsProvider.select((s) => s.homeLayout));
+    final fullLayout = ref.watch(settingsProvider.select((s) => s.homeLayout));
+    final mode = fullLayout.mode;
+    // Each half reads only its own sections, as the other half's are off.
+    final layout = fullLayout.only(mode);
     // Read only while shown: the day's picks are a query of their own.
     final quickSongs = showPlayer && layout.shows(HomeSection.quickPlay)
         ? ref.watch(homeQuickSongsProvider.select((s) => s.value)) ??
@@ -545,15 +548,6 @@ class _HomeSections extends ConsumerWidget {
       final recommended = reads(HomeSection.recommended)
           ? shelf(loads, homeRecommendationsProvider) ?? const <Track>[]
           : const <Track>[];
-      // Read only while the section shows, so a Home that hides it asks no
-      // extension for its feed, also when every shelf is read to tell an
-      // empty Library from a Home the person emptied.
-      final extensionFeeds =
-          layout.shows(HomeSection.extensionFeeds) &&
-              reads(HomeSection.extensionFeeds)
-          ? ref.watch(homeExtensionFeedsProvider)
-          : const <ExtensionFeedShelf>[];
-
       // Shown or not, played albums keep the Continue listening card away.
       final readsRecentlyPlayed =
           mornye &&
@@ -751,12 +745,6 @@ class _HomeSections extends ConsumerWidget {
               inset: mornye ? inset + 8 : inset,
             ),
           ),
-        if (extensionFeeds.isNotEmpty && !offline)
-          HomeSection.extensionFeeds: _HomeExtensionFeeds(
-            shelves: extensionFeeds,
-            inset: inset,
-            shelfInset: mornye ? inset + 8 : inset,
-          ),
         if (onRepeat.isNotEmpty)
           HomeSection.onRepeat: _HomeSection(
             title: l10n.homeOnRepeat,
@@ -778,6 +766,19 @@ class _HomeSections extends ConsumerWidget {
             ),
           ),
       };
+    }
+
+    if (mode == HomeMode.discover) {
+      return _homeDiscover(
+        context: context,
+        ref: ref,
+        layout: fullLayout,
+        built: shelves(layout.shows, <ProviderListenable<AsyncValue<Object?>>>{}),
+        offline: offline,
+        inset: inset,
+        shelfInset: mornye ? inset + 8 : inset,
+        sliverMotion: sliverMotion,
+      );
     }
 
     final shownLoads = <ProviderListenable<AsyncValue<Object?>>>{};
@@ -868,6 +869,11 @@ class _HomeSections extends ConsumerWidget {
       return SliverList.list(
         addSemanticIndexes: false,
         children: [
+          _HomeTabState._resizeSection(
+            motion,
+            key: const ValueKey('home-mode-switch'),
+            _HomeModeSwitch(inset: inset),
+          ),
           for (final section in order)
             _HomeTabState._resizeSection(
               motion,
@@ -900,20 +906,26 @@ class _HomeSections extends ConsumerWidget {
 
     // Mornye desktop spaces its sections as the reference app does.
     final desktopMornye = mornye && isDesktopPlatform;
-    return notice ??
-        Padding(
-          padding: EdgeInsets.only(top: desktopMornye ? 2 : 8, bottom: 24),
-          child: Column(
-            crossAxisAlignment: CrossAxisAlignment.stretch,
-            children: [
-              for (final (index, section) in sections.values.indexed) ...[
-                if (index > 0) SizedBox(height: desktopMornye ? 23 : 28),
-                section,
-              ],
-              ...footer,
-            ],
-          ),
-        );
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        _HomeModeSwitch(inset: inset),
+        notice ??
+            Padding(
+              padding: EdgeInsets.only(top: desktopMornye ? 2 : 8, bottom: 24),
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.stretch,
+                children: [
+                  for (final (index, section) in sections.values.indexed) ...[
+                    if (index > 0) SizedBox(height: desktopMornye ? 23 : 28),
+                    section,
+                  ],
+                  ...footer,
+                ],
+              ),
+            ),
+      ],
+    );
   }
 }
 
@@ -926,7 +938,6 @@ const _homeStandingSections = {
   // Episodes, books and stations are no songs in the Library.
   HomeSection.spokenContinue,
   // Extension feeds do not depend on the Library either.
-  HomeSection.extensionFeeds,
   HomeSection.newEpisodes,
   HomeSection.stations,
 };

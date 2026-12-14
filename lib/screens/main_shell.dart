@@ -15,6 +15,7 @@ import 'package:mornye/services/saf_migration_prompt_store.dart';
 import 'package:mornye/providers/download_queue_provider.dart';
 import 'package:mornye/providers/explore_provider.dart';
 import 'package:mornye/providers/extension_auto_update_provider.dart';
+import 'package:mornye/providers/extension_feeds_provider.dart';
 import 'package:mornye/providers/extension_provider.dart';
 import 'package:mornye/providers/music_player_provider.dart';
 import 'package:mornye/providers/network_upload_provider.dart';
@@ -356,6 +357,8 @@ class _MainShellState extends ConsumerState<MainShell>
       unawaited(
         ref.read(extensionAutoUpdateProvider.notifier).checkAfterStartup(),
       );
+      // Home's Discover side: the feeds are read again when a day old.
+      unawaited(ref.read(extensionFeedsProvider.notifier).refreshIfStale());
       if (ref.read(settingsProvider).usesBuiltInPlayer) {
         unawaited(() async {
           // Feeds wait behind the extensions, and refresh without them too.
@@ -430,6 +433,7 @@ class _MainShellState extends ConsumerState<MainShell>
     if (state == AppLifecycleState.resumed && _initialSafRepairComplete) {
       unawaited(_repairSafAccessIfNeeded());
       unawaited(ref.read(extensionAutoUpdateProvider.notifier).checkOnResume());
+      unawaited(ref.read(extensionFeedsProvider.notifier).refreshIfStale());
       if (ref.read(settingsProvider).usesBuiltInPlayer) {
         unawaited(ref.read(podcastRefresherProvider).checkOnResume());
       }
