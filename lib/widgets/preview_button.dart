@@ -43,14 +43,49 @@ class PreviewButton extends ConsumerWidget {
       : null;
 
   Future<void> _onPressed(BuildContext context, WidgetRef ref) async {
-    if (!ref.read(previewPlayerProvider).isActiveUrl(track.previewUrl)) {
+    final key = previewTrackKey(track);
+    String? link = track.hasPreview
+        ? track.previewUrl!.trim()
+        : ref.read(foundPreviewLinksProvider)[key];
+    if (link == null || link.isEmpty) {
+      // A song that came without a preview: ask the other extensions for the
+      // same song (the first one in the provider priority that has it wins).
+      if (ref.read(previewLookupsProvider)[key] ==
+          PreviewLookupStatus.searching) {
+        return;
+      }
+      final lookups = ref.read(previewLookupsProvider.notifier);
+      final found = ref.read(foundPreviewLinksProvider.notifier);
+      final lookUp = ref.read(previewLinkRefreshProvider);
+      lookups.set(key, PreviewLookupStatus.searching);
+      String? looked;
+      try {
+        looked = (await lookUp(track))?.trim();
+      } catch (_) {
+        looked = null;
+      }
+      if (looked == null || looked.isEmpty) {
+        lookups.set(key, PreviewLookupStatus.notFound);
+        if (!context.mounted) return;
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(content: Text(context.l10n.previewUnavailable)),
+        );
+        return;
+      }
+      found.add(key, looked);
+      lookups.clear(key);
+      // The row may have scrolled away while the lookup ran.
+      if (!context.mounted) return;
+      link = looked;
+    }
+    if (!ref.read(previewPlayerProvider).isActiveUrl(link)) {
       onPreview?.call();
     }
     try {
       await ref
           .read(previewPlayerProvider.notifier)
           .toggle(
-            track.previewUrl,
+            link,
             refresh: () => ref.read(previewLinkRefreshProvider)(track),
           );
     } catch (_) {
@@ -119,22 +154,38 @@ class PreviewButton extends ConsumerWidget {
     final exclusive =
         isDesktopPlatform &&
         ref.watch(settingsProvider.select((s) => s.exclusiveOutput));
-    if (!track.hasPreview || exclusive) return const SizedBox.shrink();
+    // The song's own preview, or one an earlier press found in another
+    // extension. A song with neither is still offered: pressing it looks the
+    // song up, unless a lookup already found nothing.
+    final key = previewTrackKey(track);
+    final foundLink = ref.watch(
+      foundPreviewLinksProvider.select((links) => links[key]),
+    );
+    final lookup = ref.watch(
+      previewLookupsProvider.select((lookups) => lookups[key]),
+    );
+    final link = track.hasPreview ? track.previewUrl!.trim() : foundLink;
+    final hasLink = link != null && link.isNotEmpty;
+    final canLookUp =
+        !hasLink &&
+        track.name.trim().isNotEmpty &&
+        lookup != PreviewLookupStatus.notFound;
+    if (exclusive || (!hasLink && !canLookUp)) return const SizedBox.shrink();
     // A link that did not play is not offered a second time.
     final unavailable = ref.watch(
-      previewUnavailableLinksProvider.select(
-        (links) => links.contains(track.previewUrl?.trim()),
-      ),
+      previewUnavailableLinksProvider.select((links) => links.contains(link)),
     );
     if (unavailable) return const SizedBox.shrink();
 
-    final status = ref.watch(
+    final playerStatus = ref.watch(
       previewPlayerProvider.select(
-        (state) => state.isActiveUrl(track.previewUrl)
-            ? state.status
-            : PreviewStatus.idle,
+        (state) =>
+            state.isActiveUrl(link) ? state.status : PreviewStatus.idle,
       ),
     );
+    final status = lookup == PreviewLookupStatus.searching
+        ? PreviewStatus.loading
+        : playerStatus;
 
     if (filled) {
       return AppIconButton.filled(
