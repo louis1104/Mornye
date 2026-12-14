@@ -7,6 +7,7 @@ import 'package:mornye/providers/explore_provider.dart';
 import 'package:mornye/providers/extension_feeds_provider.dart';
 import 'package:mornye/screens/album_wheel_screen.dart';
 import 'package:mornye/theme/app_theme.dart';
+import 'package:mornye/utils/genre_taxonomy.dart';
 
 ExploreItem _album(String id, String name, {String? provider}) => ExploreItem(
   id: id,
@@ -23,8 +24,8 @@ ExtensionFeedShelf _shelf(String title, List<ExploreItem> items) =>
       ExploreSection(uri: 'shelf:$title', title: title, items: items),
     );
 
-List<String> _names(List<dynamic> nodes) => [
-  for (final node in nodes) node.name as String,
+List<String> _names(List<GenreNode> nodes) => [
+  for (final node in nodes) node.name,
 ];
 
 void main() {

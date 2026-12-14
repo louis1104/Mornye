@@ -1,5 +1,4 @@
 import 'package:flutter_riverpod/flutter_riverpod.dart';
-import 'package:mornye/providers/explore_provider.dart';
 import 'package:mornye/providers/extension_feeds_provider.dart';
 import 'package:mornye/utils/genre_taxonomy.dart';
 
