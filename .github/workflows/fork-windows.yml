@@ -54,7 +54,13 @@ jobs:
       - name: Build Rust desktop library
         run: ./scripts/build_rust_backend_windows.ps1 -Target x86_64-pc-windows-msvc
 
-      # Git Bash provides curl, unzip and sha256sum for the fetch script.
+      # Git Bash provides curl and sha256sum for the fetch script, but not
+      # unzip.
+      - name: Install unzip
+        run: |
+          choco install unzip --no-progress -y
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
       - name: Fetch LGPL FFmpeg
         shell: bash
         run: bash scripts/fetch_desktop_ffmpeg.sh windows-x64
