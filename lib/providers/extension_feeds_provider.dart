@@ -12,9 +12,10 @@ import 'package:shared_preferences/shared_preferences.dart';
 
 final _log = AppLogger('ExtensionFeeds');
 
-/// How long a feed is kept before its extension is asked again: once a day,
-/// when the app opens or comes back to the foreground.
-const extensionFeedRefreshInterval = Duration(hours: 24);
+/// How long a feed is kept before its extension is asked again: every two
+/// hours, when the app opens or comes back to the foreground, so the rows the
+/// extensions draw at random change through the day.
+const extensionFeedRefreshInterval = Duration(hours: 2);
 
 /// How long after a failed read the feed is asked again.
 const extensionFeedRetryInterval = Duration(hours: 1);
@@ -52,7 +53,7 @@ class ExtensionFeedsState {
 ///
 /// What a feed returned is kept on the phone with the time it was read, so
 /// Home opens with it at once and asks the extension again only when it is
-/// more than a day old ([extensionFeedRefreshInterval]). Nothing is read until
+/// more than two hours old ([extensionFeedRefreshInterval]). Nothing is read until
 /// something reads this provider, and a Home feed set to Off makes no
 /// requests.
 class ExtensionFeedsNotifier extends Notifier<ExtensionFeedsState> {
@@ -173,7 +174,7 @@ class ExtensionFeedsNotifier extends Notifier<ExtensionFeedsState> {
     }
   }
 
-  /// Reads the feeds that are more than a day old, once the saved ones are
+  /// Reads the feeds that are more than two hours old, once the saved ones are
   /// back. The app calls it when it opens and when it returns to the
   /// foreground.
   Future<void> refreshIfStale() async {

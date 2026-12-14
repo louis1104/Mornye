@@ -100,10 +100,15 @@ jobs:
         shell: bash
         run: python3 scripts/gen_genre_taxonomy.py || python scripts/gen_genre_taxonomy.py
 
+      # Last.fm scrobbling needs an API key and secret in the app: the
+      # repository's Actions secrets LASTFM_API_KEY and LASTFM_API_SECRET.
       - name: Build Windows app
+        env:
+          LASTFM_API_KEY: ${{ secrets.LASTFM_API_KEY }}
+          LASTFM_API_SECRET: ${{ secrets.LASTFM_API_SECRET }}
         run: |
           $commit = git rev-parse --short=8 HEAD
-          flutter build windows --release --target lib/main.dart --dart-define="GIT_COMMIT=$commit"
+          flutter build windows --release --target lib/main.dart --dart-define="GIT_COMMIT=$commit" --dart-define="LASTFM_API_KEY=$env:LASTFM_API_KEY" --dart-define="LASTFM_API_SECRET=$env:LASTFM_API_SECRET"
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
       - name: Verify and package Windows app
