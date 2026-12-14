@@ -1,0 +1,76 @@
+# Runs the test files that failed on the fork's branch, once on the code of
+# main and once on the fork's branch, to tell what the fork changed from what
+# was already failing. Only this branch has this file.
+name: Fork baseline tests
+
+on:
+  push:
+    branches: [baseline-tests]
+
+concurrency:
+  group: fork-baseline
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+
+jobs:
+  tests:
+    name: Tests on ${{ matrix.ref }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 75
+    strategy:
+      fail-fast: false
+      matrix:
+        ref: [baseline-tests, my-build]
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ matrix.ref }}
+
+      - name: Setup Flutter
+        uses: subosito/flutter-action@1a449444c387b1966244ae4d4f8c696479add0b2 # v2
+        with:
+          channel: "stable"
+          flutter-version-file: .fvmrc
+          cache: true
+
+      - name: Prepare Flutter framework patch
+        run: dart scripts/prepare_flutter_sdk.dart
+
+      - name: Get Flutter dependencies
+        run: |
+          flutter pub get
+          dart scripts/gen_l10n.dart
+
+      - name: Install media test tools
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y ffmpeg
+
+      # The search layout test prints its paint only when it differs; print it
+      # always, to compare the two.
+      - name: Print the search layout paint every time
+        run: sed -i 's/if (hash != expected) debugPrint/debugPrint/' test/home_search_narrow_layout_test.dart
+
+      - name: Run the failing test files
+        timeout-minutes: 40
+        continue-on-error: true
+        run: |
+          flutter test --reporter expanded \
+            test/library_queue_store_sql_test.dart \
+            test/home_top_picks_shelf_test.dart \
+            test/accessibility_guidelines_test.dart \
+            test/mini_player_cover_colour_test.dart \
+            test/home_context_test.dart \
+            test/downloaded_album_reenrich_test.dart \
+            test/library_artist_songs_test.dart \
+            test/mornye_desktop_album_page_test.dart \
+            test/material_player_backdrop_test.dart \
+            test/home_quick_play_test.dart \
+            test/home_search_narrow_layout_test.dart \
+            test/home_empty_state_test.dart \
+            test/app_remote_config_service_test.dart \
+            test/home_continue_listening_test.dart \
+            test/desktop_library_songs_table_test.dart
