@@ -121,6 +121,11 @@ jobs:
       - name: Re-pin the AC-4 decoder source if its commit is gone
         run: python3 .github/scripts/repin_ffmpeg_ac4.py scripts/build_android_dolby.sh
 
+      # The genre list is written from scripts/genre_taxonomy.txt, which may
+      # have been edited on GitHub since the data file was last generated.
+      - name: Rewrite the genre data from the list
+        run: python3 scripts/gen_genre_taxonomy.py
+
       - name: Build the APK
         run: |
           bash scripts/build_android.sh --lite --target lib/main.dart

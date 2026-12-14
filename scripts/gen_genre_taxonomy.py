@@ -17,9 +17,19 @@ SOURCE = os.path.join(ROOT, "scripts", "genre_taxonomy.txt")
 TARGET = os.path.join(ROOT, "lib", "utils", "genre_taxonomy_data.dart")
 
 
+# The letters folded as lib/utils/name_fold.dart folds them.
+ACCENTS = {
+    "àáâãäåā": "a", "çćč": "c", "èéêëēė": "e", "ìíîïī": "i", "ñń": "n",
+    "òóôõöøō": "o", "ùúûüū": "u", "ýÿ": "y", "š": "s", "ž": "z",
+    "œ": "oe", "æ": "ae", "ß": "ss",
+}
+FOLD = {char: plain for chars, plain in ACCENTS.items() for char in chars}
+
+
 def key(text):
     """The spelling-free form of a name, as the app reads it."""
-    text = text.lower().replace("&", "and").replace("+", "and")
+    text = "".join(FOLD.get(char, char) for char in text.lower())
+    text = text.replace("&", "and").replace("+", "and")
     return re.sub(r"[^\w]|_", "", text, flags=re.UNICODE)
 
 

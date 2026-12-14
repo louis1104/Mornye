@@ -45,8 +45,11 @@ jobs:
         run: python3 .github/scripts/check_rules.py --base upstream/main --head HEAD
 
       # The genre list in the app is written from scripts/genre_taxonomy.txt.
-      - name: Check the generated genre list is current
-        run: python3 scripts/gen_genre_taxonomy.py --check
+      # The file may be edited by hand on GitHub: this only fails when a name
+      # or a spelling belongs to two genres. The app's copy is rewritten below
+      # and in the build workflows.
+      - name: Check the genre list is valid
+        run: python3 scripts/gen_genre_taxonomy.py
 
   flutter:
     name: Format, analyze and test
@@ -78,6 +81,22 @@ jobs:
         run: |
           flutter pub get
           dart scripts/gen_l10n.dart
+
+      # lib/utils/genre_taxonomy_data.dart is written from
+      # scripts/genre_taxonomy.txt. After an edit of the list on GitHub, the
+      # file is rewritten and committed back to the branch.
+      - name: Rewrite the genre data, committing the result when it changed
+        env:
+          BRANCH: ${{ github.ref_name }}
+        run: |
+          python3 scripts/gen_genre_taxonomy.py
+          git add lib/utils/genre_taxonomy_data.dart
+          if ! git diff --cached --quiet; then
+            git config user.name "github-actions[bot]"
+            git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+            git commit -m "chore: regenerate genre data"
+            git push origin "HEAD:refs/heads/${BRANCH}"
+          fi
 
       # The same paths as upstream's check. A file that is not formatted is
       # formatted and committed back to the branch, so a push never fails on

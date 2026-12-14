@@ -94,6 +94,12 @@ jobs:
       - name: Prepare Flutter framework patch
         run: dart scripts/prepare_flutter_sdk.dart
 
+      # The genre list is written from scripts/genre_taxonomy.txt, which may
+      # have been edited on GitHub since the data file was last generated.
+      - name: Rewrite the genre data from the list
+        shell: bash
+        run: python3 scripts/gen_genre_taxonomy.py || python scripts/gen_genre_taxonomy.py
+
       - name: Build Windows app
         run: |
           $commit = git rev-parse --short=8 HEAD
