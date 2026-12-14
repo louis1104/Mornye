@@ -773,7 +773,10 @@ class _HomeSections extends ConsumerWidget {
         context: context,
         ref: ref,
         layout: fullLayout,
-        built: shelves(layout.shows, <ProviderListenable<AsyncValue<Object?>>>{}),
+        built: shelves(
+          layout.shows,
+          <ProviderListenable<AsyncValue<Object?>>>{},
+        ),
         offline: offline,
         inset: inset,
         shelfInset: mornye ? inset + 8 : inset,

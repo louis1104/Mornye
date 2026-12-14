@@ -167,9 +167,8 @@ class HomeLayout {
   /// Whether the shelf named [name] (see [shelfName]) shows in Discover.
   bool showsShelf(String name) => !hidden.contains(name);
 
-  HomeLayout withShelfVisible(String name, bool visible) => _with(
-    hidden: visible ? ({...hidden}..remove(name)) : {...hidden, name},
-  );
+  HomeLayout withShelfVisible(String name, bool visible) =>
+      _with(hidden: visible ? ({...hidden}..remove(name)) : {...hidden, name});
 
   /// The places of Discover in the person's order, as names: the Discover
   /// sections and the shelves named in [shelfNames] (see [shelfName]). A

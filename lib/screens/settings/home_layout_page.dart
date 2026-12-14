@@ -37,7 +37,8 @@ class HomeLayoutPage extends ConsumerWidget {
   ) {
     final layout = ref.read(settingsProvider).homeLayout;
     final all = layout.sections;
-    bool listed(HomeSection section) => available(section) && !section.isDiscover;
+    bool listed(HomeSection section) =>
+        available(section) && !section.isDiscover;
     final moved = all.where(listed).toList();
     moved.insert(to, moved.removeAt(from));
     var next = 0;
@@ -45,7 +46,8 @@ class HomeLayoutPage extends ConsumerWidget {
         .read(settingsProvider.notifier)
         .setHomeLayout(
           layout.withOrder([
-            for (final section in all) listed(section) ? moved[next++] : section,
+            for (final section in all)
+              listed(section) ? moved[next++] : section,
           ]),
         );
   }

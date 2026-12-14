@@ -18,14 +18,26 @@ void main() {
       final saved = const HomeLayout().withMode(HomeMode.discover).toJson();
 
       expect(HomeLayout.fromJson(saved).mode, HomeMode.discover);
-      expect(HomeLayout.fromJson(saved), const HomeLayout().withMode(HomeMode.discover));
+      expect(
+        HomeLayout.fromJson(saved),
+        const HomeLayout().withMode(HomeMode.discover),
+      );
     });
 
-    test('a saved layout without a half, or with an unknown one, is Listen', () {
-      expect(HomeLayout.fromJson({'order': <String>[]}).mode, HomeMode.listen);
-      expect(HomeLayout.fromJson({'mode': 'elsewhere'}).mode, HomeMode.listen);
-      expect(HomeLayout.fromJson({'mode': 4}).mode, HomeMode.listen);
-    });
+    test(
+      'a saved layout without a half, or with an unknown one, is Listen',
+      () {
+        expect(
+          HomeLayout.fromJson({'order': <String>[]}).mode,
+          HomeMode.listen,
+        );
+        expect(
+          HomeLayout.fromJson({'mode': 'elsewhere'}).mode,
+          HomeMode.listen,
+        );
+        expect(HomeLayout.fromJson({'mode': 4}).mode, HomeMode.listen);
+      },
+    );
 
     test('only the recommendations and new releases are Discover sections', () {
       expect(
@@ -52,7 +64,10 @@ void main() {
       final layout = const HomeLayout().withVisible(HomeSection.onRepeat, true);
 
       expect(layout.only(HomeMode.listen).shows(HomeSection.onRepeat), isTrue);
-      expect(layout.only(HomeMode.discover).shows(HomeSection.onRepeat), isFalse);
+      expect(
+        layout.only(HomeMode.discover).shows(HomeSection.onRepeat),
+        isFalse,
+      );
     });
 
     test('seen through a half, the saved layout is not changed', () {
@@ -120,7 +135,13 @@ void main() {
 
     test('name every place once, whatever the saved order repeats', () {
       final layout = HomeLayout(
-        order: [shelfA, shelfA, 'unknown', HomeSection.newReleases.name, shelfA],
+        order: [
+          shelfA,
+          shelfA,
+          'unknown',
+          HomeSection.newReleases.name,
+          shelfA,
+        ],
       );
 
       expect(layout.discoverSlots([shelfA]), [
@@ -177,7 +198,10 @@ void main() {
       ]);
       final read = HomeLayout.fromJson(layout.toJson());
 
-      expect(read.discoverSlots([shelfA, shelfB]), layout.discoverSlots([shelfA, shelfB]));
+      expect(
+        read.discoverSlots([shelfA, shelfB]),
+        layout.discoverSlots([shelfA, shelfB]),
+      );
     });
   });
 
@@ -194,10 +218,7 @@ void main() {
 
     test('are named by their extension and their own address', () {
       expect(shelfA, isNot(shelfB));
-      expect(
-        HomeLayout.shelfName('some.extension', 'top-albums'),
-        shelfA,
-      );
+      expect(HomeLayout.shelfName('some.extension', 'top-albums'), shelfA);
       expect(
         HomeLayout.shelfName('some.extension', 'charts'),
         isNot(HomeLayout.shelfName('other.extension', 'charts')),

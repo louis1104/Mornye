@@ -129,11 +129,7 @@ Widget _homeDiscover({
             child: Text(context.l10n.homeEdit),
           ),
         );
-  final footer = [
-    ?empty,
-    const SizedBox(height: 28),
-    const _HomeEditButton(),
-  ];
+  final footer = [?empty, const SizedBox(height: 28), const _HomeEditButton()];
 
   final motion = sliverMotion;
   if (motion != null) {
@@ -440,7 +436,8 @@ class _AlbumPreviewButtonState extends ConsumerState<_AlbumPreviewButton> {
         ref.watch(
           previewPlayerProvider.select(
             (state) =>
-                state.isActiveUrl(link) && state.status == PreviewStatus.playing,
+                state.isActiveUrl(link) &&
+                state.status == PreviewStatus.playing,
           ),
         );
     return AppIconButton.filled(
