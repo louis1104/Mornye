@@ -128,6 +128,55 @@ final previewUnavailableLinksProvider =
       PreviewUnavailableLinks.new,
     );
 
+/// A key for one song that does not depend on its preview link: its ISRC when
+/// it has one, else its title and artists. Lookups for songs that came
+/// without a preview are filed under it.
+String previewTrackKey(Track track) {
+  String norm(String text) =>
+      text.toLowerCase().replaceAll(RegExp(r'\s+'), ' ').trim();
+  final isrc = track.isrc?.trim().toUpperCase() ?? '';
+  if (isrc.isNotEmpty) return 'isrc:$isrc';
+  return 'song:${norm(track.name)}|${norm(track.artistName)}';
+}
+
+/// Preview links found on demand, by [previewTrackKey], for songs that came
+/// without one (album and artist pages, for instance, list songs from sources
+/// that offer no preview).
+class FoundPreviewLinks extends Notifier<Map<String, String>> {
+  @override
+  Map<String, String> build() => const {};
+
+  void add(String key, String link) => state = {...state, key: link};
+}
+
+final foundPreviewLinksProvider =
+    NotifierProvider<FoundPreviewLinks, Map<String, String>>(
+      FoundPreviewLinks.new,
+    );
+
+enum PreviewLookupStatus { searching, notFound }
+
+/// Songs whose preview is being looked up in the other extensions, and songs
+/// none of them had a preview for, so the button is not offered for those
+/// again while the app runs.
+class PreviewLookups extends Notifier<Map<String, PreviewLookupStatus>> {
+  @override
+  Map<String, PreviewLookupStatus> build() => const {};
+
+  void set(String key, PreviewLookupStatus status) =>
+      state = {...state, key: status};
+
+  void clear(String key) {
+    if (!state.containsKey(key)) return;
+    state = {...state}..remove(key);
+  }
+}
+
+final previewLookupsProvider =
+    NotifierProvider<PreviewLookups, Map<String, PreviewLookupStatus>>(
+      PreviewLookups.new,
+    );
+
 enum PreviewStatus { idle, loading, playing, paused }
 
 class PreviewPlayerState {
