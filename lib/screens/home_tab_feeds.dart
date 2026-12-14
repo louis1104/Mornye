@@ -47,6 +47,12 @@ class _HomeModeSwitch extends ConsumerWidget {
           ),
           if (discover) ...[
             const SizedBox(width: 8),
+            IconButton(
+              icon: const AppIcon(Icons.album_outlined),
+              tooltip: l10n.albumWheelOpen,
+              onPressed: () =>
+                  pushPage<void>(context, (_) => const AlbumWheelScreen()),
+            ),
             if (loading)
               const SizedBox.square(
                 dimension: 48,

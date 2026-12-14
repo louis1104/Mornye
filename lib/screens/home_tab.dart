@@ -119,6 +119,7 @@ import 'package:mornye/services/music_player_service.dart' show PlayableMedia;
 import 'package:mornye/services/suggestion_outcomes.dart';
 import 'package:mornye/screens/track_metadata_screen.dart';
 import 'package:mornye/screens/album_screen.dart';
+import 'package:mornye/screens/album_wheel_screen.dart';
 import 'package:mornye/screens/artist_screen.dart';
 import 'package:mornye/screens/extension_collection_screens.dart';
 import 'package:mornye/controllers/clickable_metadata.dart';

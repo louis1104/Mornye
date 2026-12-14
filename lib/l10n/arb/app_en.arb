@@ -13085,6 +13085,38 @@
   "@homeDiscoverRefresh": {
     "description": "Home, Discover: button that reads the extension feeds again"
   },
+  "albumWheelOpen": "Spin the records",
+  "@albumWheelOpen": {
+    "description": "Home, Discover: button that opens the wheel of random albums"
+  },
+  "albumWheelTitle": "Spin the records",
+  "@albumWheelTitle": {
+    "description": "Title of the screen with a wheel of random albums"
+  },
+  "albumWheelPickGenre": "What are you in the mood for?",
+  "@albumWheelPickGenre": {
+    "description": "Album wheel: heading above the genres to pick before the wheel turns"
+  },
+  "albumWheelAnyGenre": "Anything",
+  "@albumWheelAnyGenre": {
+    "description": "Album wheel: the choice that puts albums of every genre on the wheel"
+  },
+  "albumWheelChangeGenre": "Change genre",
+  "@albumWheelChangeGenre": {
+    "description": "Album wheel: tooltip of the chip that goes back to the genres"
+  },
+  "albumWheelOpenAlbum": "Open album",
+  "@albumWheelOpenAlbum": {
+    "description": "Album wheel: button that opens the album in the middle of the wheel"
+  },
+  "albumWheelShuffle": "Shuffle the wheel",
+  "@albumWheelShuffle": {
+    "description": "Album wheel: tooltip of the button that puts the albums in a new random order"
+  },
+  "albumWheelEmpty": "No albums to spin yet. Open Discover, let the feeds load, then come back.",
+  "@albumWheelEmpty": {
+    "description": "Album wheel: message when the feeds hold no albums"
+  },
   "homeDiscoverEmptyTitle": "Nothing to discover yet",
   "@homeDiscoverEmptyTitle": {
     "description": "Home, Discover: title when no feed has anything to show"
