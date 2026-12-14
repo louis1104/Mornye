@@ -220,12 +220,12 @@ class UpdateChecker {
   /// tests: true for Android, false for a platform without updates.
   UpdateChecker({
     http.Client? client,
-    String installedVersion = AppInfo.updateVersion,
+    String? installedVersion,
     bool? isAndroid,
     List<String>? supportedAbis,
     UpdateHost? host,
   }) : _client = client,
-       _installedVersion = installedVersion,
+       _installedVersion = installedVersion ?? AppInfo.updateVersion,
        _host =
            host ??
            switch (isAndroid) {
