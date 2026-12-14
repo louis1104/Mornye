@@ -561,11 +561,43 @@ extension _QueueTabSections on _QueueTabState {
     );
   }
 
+  /// List | Tree switch at the top of the Genres page.
+  Widget _buildGenresViewToggle(BuildContext context) {
+    final l10n = context.l10n;
+    final inset = 16 + wideListInset(context);
+    return Padding(
+      padding: EdgeInsets.fromLTRB(inset, 8, inset, 0),
+      child: Align(
+        alignment: AlignmentDirectional.centerStart,
+        child: LibraryViewToggle(
+          labels: [l10n.libraryGenresViewList, l10n.libraryGenresViewTree],
+          selected: _genresAsTree ? 1 : 0,
+          onChanged: (index) => _setGenresAsTree(index == 1),
+        ),
+      ),
+    );
+  }
+
   /// Genres across downloaded and scanned music, by name under pinned
-  /// letter headers. Tapping one opens its songs.
+  /// letter headers, or as a tree of families, genres and subgenres with
+  /// their songs. Tapping one opens its songs.
   Widget _buildGenresPage(BuildContext context, ColorScheme colorScheme) {
     return Consumer(
       builder: (context, ref, _) {
+        if (_genresAsTree) {
+          return CustomScrollView(
+            slivers: [
+              SliverToBoxAdapter(child: _buildGenresViewToggle(context)),
+              LibraryGenreTreeSliver(
+                onOpen: (genre) => pushPage<void>(
+                  context,
+                  (_) => LibraryMixScreen.genre(genre: genre),
+                ),
+              ),
+              const NavBarSliverSpacer(),
+            ],
+          );
+        }
         final state = ref.watch(libraryGenresProvider);
         final entries = state.value ?? const <LibraryBrowseEntry>[];
         final cached = _genreSectionsCache;
@@ -578,6 +610,8 @@ extension _QueueTabSections on _QueueTabState {
         }
         final content = CustomScrollView(
           slivers: [
+            if (entries.isNotEmpty)
+              SliverToBoxAdapter(child: _buildGenresViewToggle(context)),
             if (state.isLoading && entries.isEmpty)
               const SliverFillRemaining(
                 hasScrollBody: false,

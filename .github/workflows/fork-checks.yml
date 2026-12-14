@@ -44,6 +44,10 @@ jobs:
       - name: Check the rules
         run: python3 .github/scripts/check_rules.py --base upstream/main --head HEAD
 
+      # The genre list in the app is written from scripts/genre_taxonomy.txt.
+      - name: Check the generated genre list is current
+        run: python3 scripts/gen_genre_taxonomy.py --check
+
   flutter:
     name: Format, analyze and test
     runs-on: ubuntu-latest

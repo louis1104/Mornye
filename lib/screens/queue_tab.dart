@@ -38,6 +38,7 @@ import 'package:mornye/widgets/library_artist_picture.dart';
 import 'package:mornye/widgets/library_directory_view.dart';
 import 'package:mornye/widgets/library_search_results.dart';
 import 'package:mornye/widgets/library_track_selection_bar.dart';
+import 'package:mornye/widgets/library_genre_tree.dart';
 import 'package:mornye/widgets/library_view_toggle.dart';
 import 'package:mornye/widgets/library_selection_playback_actions.dart';
 import 'package:mornye/widgets/local_library_artwork_builder.dart';
@@ -324,6 +325,10 @@ class _QueueTabState extends ConsumerState<QueueTab> {
   List<int> _playlistIndexesCache = const [];
   (List<LibraryBrowseEntry>, List<_LibrarySection>)? _artistSectionsCache;
   (List<LibraryBrowseEntry>, List<_LibrarySection>)? _genreSectionsCache;
+
+  /// Whether the Genres page shows the tree of families and subgenres in
+  /// place of the alphabetical list.
+  bool _genresAsTree = false;
 
   /// In-memory History snapshots and counts, regrouped only when the
   /// (immutable) History list changes.
@@ -827,6 +832,12 @@ class _QueueTabState extends ConsumerState<QueueTab> {
     ref
         .read(settingsProvider.notifier)
         .setHistoryFilterMode(singles ? 'singles' : 'albums');
+  }
+
+  void _setGenresAsTree(bool tree) {
+    if (_genresAsTree == tree) return;
+    HapticFeedback.selectionClick();
+    setState(() => _genresAsTree = tree);
   }
 
   ValueListenable<int> _embeddedCoverListenable(String? filePath) {

@@ -4478,6 +4478,27 @@
     "description": "Shown when the Library Artists page fails to load, above a Retry button"
   },
   "libraryGenresLoadFailed": "Couldn't read your genres",
+  "libraryGenresViewList": "List",
+  "@libraryGenresViewList": {
+    "description": "Switch on the Library Genres page: genres as one alphabetical list"
+  },
+  "libraryGenresViewTree": "Tree",
+  "@libraryGenresViewTree": {
+    "description": "Switch on the Library Genres page: genres as a tree of families, genres and subgenres with their songs"
+  },
+  "libraryGenreTreeOpen": "Open {genre}",
+  "@libraryGenreTreeOpen": {
+    "description": "Tooltip of the arrow that opens the songs of one genre of the Genres tree",
+    "placeholders": {
+      "genre": {
+        "type": "String"
+      }
+    }
+  },
+  "libraryGenreTreeShowAll": "Show all songs",
+  "@libraryGenreTreeShowAll": {
+    "description": "Row at the end of a genre's first songs in the Genres tree that opens all of them"
+  },
   "@libraryGenresLoadFailed": {
     "description": "Shown when the Library Genres page fails to load, above a Retry button"
   },

@@ -9,6 +9,7 @@ import 'package:mornye/providers/album_related_provider.dart';
 import 'package:mornye/providers/library_browse_provider.dart';
 import 'package:mornye/providers/library_collections_provider.dart';
 import 'package:mornye/providers/local_library_provider.dart';
+import 'package:mornye/providers/settings_provider.dart';
 import 'package:mornye/providers/track_provider.dart' show ArtistAlbum;
 import 'package:mornye/routes/mornye_zoom_route.dart';
 import 'package:mornye/screens/downloaded_album_screen.dart';
@@ -27,7 +28,9 @@ import 'package:mornye/theme/mornye_theme.dart';
 import 'package:mornye/utils/adaptive_layout.dart';
 import 'package:mornye/utils/artist_utils.dart';
 import 'package:mornye/utils/desktop_platform.dart';
+import 'package:mornye/utils/genre_taxonomy.dart';
 import 'package:mornye/utils/provider_resource_ids.dart';
+import 'package:mornye/widgets/album_genre_chips.dart';
 import 'package:mornye/widgets/animation_utils.dart';
 import 'package:mornye/widgets/app_icon.dart';
 import 'package:mornye/widgets/cached_cover_image.dart';
@@ -227,7 +230,13 @@ class LibraryAlbumRelatedShelves extends ConsumerWidget {
                 data: (value) => value,
                 orElse: () => const <LibraryBrowseEntry>[],
               );
-    return _ShelvesSliver(
+    final genreLabels = genreLabelsOfTags(
+      genres,
+      separator: ref.watch(
+        settingsProvider.select((s) => s.metadataSeparators.genre),
+      ),
+    );
+    final shelves = _ShelvesSliver(
       shelves: [
         if (moreBy.isNotEmpty)
           _AlbumShelf(
@@ -275,6 +284,30 @@ class LibraryAlbumRelatedShelves extends ConsumerWidget {
                 _libraryAlbumItem(context, album, artist: true),
             ],
           ),
+      ],
+    );
+    if (genreLabels.isEmpty) return shelves;
+    return SliverMainAxisGroup(
+      slivers: [
+        SliverToBoxAdapter(
+          child: AlbumGenreChips(
+            genres: genreLabels,
+            onOpen: (genre) => pushPage<void>(
+              context,
+              (_) => LibraryMixScreen.genre(
+                genre: LibraryBrowseEntry(
+                  source: '',
+                  key: genre.songsKey,
+                  name: genre.name,
+                  artist: '',
+                  samplePath: '',
+                  trackCount: 0,
+                ),
+              ),
+            ),
+          ),
+        ),
+        shelves,
       ],
     );
   }

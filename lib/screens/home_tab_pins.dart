@@ -178,12 +178,13 @@ Future<void> _openHomePin(
           .read(libraryGenresProvider.future)
           .catchError((Object _) => const <LibraryBrowseEntry>[]);
       if (!context.mounted) return;
+      final genreKey = canonicalGenre(pin.id).key;
       screen = LibraryMixScreen.genre(
         genre:
-            genres.where((genre) => genre.key == pin.id).firstOrNull ??
+            genres.where((genre) => genre.key == genreKey).firstOrNull ??
             LibraryBrowseEntry(
               source: pin.source ?? '',
-              key: pin.id,
+              key: genreKey,
               name: pin.title,
               artist: '',
               cover: pin.cover,

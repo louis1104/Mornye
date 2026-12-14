@@ -10,6 +10,7 @@ import 'package:mornye/providers/library_directory_provider.dart';
 import 'package:mornye/providers/library_genres_provider.dart';
 import 'package:mornye/services/history_database.dart';
 import 'package:mornye/services/library_database.dart';
+import 'package:mornye/utils/genre_taxonomy.dart';
 import 'package:mornye/utils/logger.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
@@ -144,7 +145,10 @@ final homePinTargetExistsProvider = Provider<Future<bool> Function(HomePin)>(
           return songs.isNotEmpty;
         case HomePinKind.genre:
           final genres = await ref.read(libraryGenresProvider.future);
-          return genres.any((genre) => genre.key == pin.id);
+          // A pin made before genres were grouped by the genre list keeps
+          // the key its tag had.
+          final key = canonicalGenre(pin.id).key;
+          return genres.any((genre) => genre.key == key);
         case HomePinKind.folder:
           final index = await ref.read(libraryDirectoryIndexProvider.future);
           return index[pin.id] != null;
