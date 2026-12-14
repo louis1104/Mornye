@@ -121,7 +121,10 @@ void main() {
     }
 
     expect(await latestFor('5.5.1-fork.36', '5.5.1-fork.37'), '5.5.1-fork.37');
-    expect(await latestFor('5.5.1-fork.99', '5.5.1-fork.100'), '5.5.1-fork.100');
+    expect(
+      await latestFor('5.5.1-fork.99', '5.5.1-fork.100'),
+      '5.5.1-fork.100',
+    );
     expect(await latestFor('5.5.1-fork.37', '5.5.1-fork.37'), isNull);
     expect(await latestFor('5.5.1-fork.100', '5.5.1-fork.99'), isNull);
     // A newer upstream version wins over any fork number.
