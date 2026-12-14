@@ -77,11 +77,10 @@ Pop
 
     test('a tag outside the list stays as written', () {
       final genre = canonicalGenre('  Weird Folk Thing ');
-      expect((genre.key, genre.name, genre.node), (
-        'weird folk thing',
-        'Weird Folk Thing',
-        null,
-      ));
+      expect(
+        (genre.key, genre.name, genre.node),
+        ('weird folk thing', 'Weird Folk Thing', null),
+      );
       expect(canonicalGenre('Shoegaze').key, 'shoegaze');
       expect(canonicalGenre('shoe gaze').key, 'shoegaze');
     });
@@ -103,12 +102,10 @@ Pop
         '',
         'Something Else',
       ]);
-      expect([for (final label in labels) label.name], [
-        'Shoegaze',
-        'Dream Pop',
-        'Rock',
-        'Something Else',
-      ]);
+      expect(
+        [for (final label in labels) label.name],
+        ['Shoegaze', 'Dream Pop', 'Rock', 'Something Else'],
+      );
       expect(labels.first.pathLabel, 'Rock › Alternative Rock › Shoegaze');
       expect(labels.first.songsKey, 'shoegaze');
       // A genre with subgenres opens its whole branch.
@@ -118,11 +115,10 @@ Pop
 
     test('keep the order of a tag when songs tie', () {
       final labels = genreLabelsOfTags(['Jazz; Blues; Folk']);
-      expect([for (final label in labels) label.name], [
-        'Jazz',
-        'Blues',
-        'Folk',
-      ]);
+      expect(
+        [for (final label in labels) label.name],
+        ['Jazz', 'Blues', 'Folk'],
+      );
     });
   });
 
@@ -182,7 +178,10 @@ Pop
       expect((shoegaze.ownCount, shoegaze.branchCount), (5, 5));
       expect(shoegaze.songsKey, 'shoegaze');
       final other = tree.roots.last;
-      expect((other.key, other.branchCount, other.songsKey), ('weirdo', 1, 'weirdo'));
+      expect(
+        (other.key, other.branchCount, other.songsKey),
+        ('weirdo', 1, 'weirdo'),
+      );
     });
 
     test('names the tags of each branch', () {

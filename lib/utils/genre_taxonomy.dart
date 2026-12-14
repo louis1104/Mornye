@@ -54,9 +54,7 @@ class GenreTaxonomy {
   GenreTaxonomy._(this.roots, this._byKey);
 
   /// The list the app ships.
-  static final GenreTaxonomy shipped = GenreTaxonomy.parse(
-    genreTaxonomySource,
-  );
+  static final GenreTaxonomy shipped = GenreTaxonomy.parse(genreTaxonomySource);
 
   /// The families, in list order.
   final List<GenreNode> roots;
@@ -126,7 +124,8 @@ class GenreTaxonomy {
 String genreBranchKey(String genreKey) => '$_branchPrefix$genreKey';
 
 /// The genre key behind [branchKey], null when it is not a branch key.
-String? genreOfBranchKey(String branchKey) => branchKey.startsWith(_branchPrefix)
+String? genreOfBranchKey(String branchKey) =>
+    branchKey.startsWith(_branchPrefix)
     ? branchKey.substring(_branchPrefix.length)
     : null;
 

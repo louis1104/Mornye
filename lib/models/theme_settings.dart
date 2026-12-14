@@ -59,8 +59,11 @@ enum AppIconStyle {
 /// Style used until the person picks one: the finer symbols.
 const AppIconStyle kDefaultIconStyle = AppIconStyle.light;
 
-AppIconStyle iconStyleFromString(String? value) => AppIconStyle.values
-    .firstWhere((style) => style.name == value, orElse: () => kDefaultIconStyle);
+AppIconStyle iconStyleFromString(String? value) =>
+    AppIconStyle.values.firstWhere(
+      (style) => style.name == value,
+      orElse: () => kDefaultIconStyle,
+    );
 
 enum MornyeAccent { red, orange, green, teal, blue, purple, pink }
 

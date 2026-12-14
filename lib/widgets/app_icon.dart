@@ -111,11 +111,10 @@ class AppIcon extends StatelessWidget {
       fill: fill ?? (symbol.filled ? 1 : 0),
       // Material Symbols adjust stroke detail for the drawn size; the light
       // style asks for the finer strokes of a larger one.
-      opticalSize: (style == AppIconStyle.light
-              ? resolvedSize * 1.75
-              : resolvedSize)
-          .clamp(20, 48)
-          .toDouble(),
+      opticalSize:
+          (style == AppIconStyle.light ? resolvedSize * 1.75 : resolvedSize)
+              .clamp(20, 48)
+              .toDouble(),
       semanticLabel: semanticLabel,
       shadows: shadows,
       textDirection: textDirection,

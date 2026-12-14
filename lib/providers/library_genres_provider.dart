@@ -194,9 +194,8 @@ LibraryGenreTree libraryGenreTreeFromRows(
       name: node.name,
       ownCount: songs(own[node.key] ?? const <int>{}),
       branchCount: songs(within),
-      children: [
-        for (final child in node.children) ?build(child),
-      ]..sort(bySongs),
+      children: [for (final child in node.children) ?build(child)]
+        ..sort(bySongs),
     );
   }
 

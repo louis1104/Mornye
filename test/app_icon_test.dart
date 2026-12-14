@@ -117,10 +117,7 @@ void main() {
     tester,
   ) async {
     await tester.pumpWidget(
-      _host(
-        const AppIcon(Icons.favorite),
-        iconStyle: AppIconStyle.cupertino,
-      ),
+      _host(const AppIcon(Icons.favorite), iconStyle: AppIconStyle.cupertino),
     );
     expect(_drawnIcon(tester).icon, CupertinoIcons.heart_fill);
 
@@ -134,10 +131,7 @@ void main() {
 
     // An icon with no Cupertino glyph keeps its symbol.
     await tester.pumpWidget(
-      _host(
-        const AppIcon(Icons.telegram),
-        iconStyle: AppIconStyle.cupertino,
-      ),
+      _host(const AppIcon(Icons.telegram), iconStyle: AppIconStyle.cupertino),
     );
     expect(_drawnIcon(tester).icon, Icons.telegram);
   });
@@ -150,9 +144,9 @@ void main() {
   });
 
   test('a theme takes one icon style and keeps its other extensions', () {
-    final theme = ThemeData(extensions: const [MornyeTheme()])
-        .withIconStyle(AppIconStyle.light)
-        .withIconStyle(AppIconStyle.cupertino);
+    final theme = ThemeData(
+      extensions: const [MornyeTheme()],
+    ).withIconStyle(AppIconStyle.light).withIconStyle(AppIconStyle.cupertino);
     expect(theme.extension<AppIconStyleTheme>()?.style, AppIconStyle.cupertino);
     expect(theme.extension<MornyeTheme>(), isNotNull);
     expect(
