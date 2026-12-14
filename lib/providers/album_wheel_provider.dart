@@ -153,19 +153,20 @@ AlbumWheelPool albumWheelPoolOf(
       counts.update(key, (n) => n + 1, ifAbsent: () => 1);
     }
   }
-  final genres = [
-    for (final entry in counts.entries)
-      if (names[entry.key] case final named?)
-        WheelGenre(
-          key: entry.key,
-          name: named.name,
-          count: entry.value,
-          depth: named.depth,
-        ),
-  ]..sort((a, b) {
-      final byCount = b.count.compareTo(a.count);
-      return byCount != 0 ? byCount : a.name.compareTo(b.name);
-    });
+  final genres =
+      [
+        for (final entry in counts.entries)
+          if (names[entry.key] case final named?)
+            WheelGenre(
+              key: entry.key,
+              name: named.name,
+              count: entry.value,
+              depth: named.depth,
+            ),
+      ]..sort((a, b) {
+        final byCount = b.count.compareTo(a.count);
+        return byCount != 0 ? byCount : a.name.compareTo(b.name);
+      });
   return AlbumWheelPool(albums: albums, genres: genres);
 }
 
