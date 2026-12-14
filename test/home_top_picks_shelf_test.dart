@@ -233,8 +233,11 @@ void main() {
           .ancestor(of: find.text(title), matching: find.byType(ClipRRect))
           .first,
     );
-    expect(card('Rock Mix').size, const Size(260, 260 * 4 / 3));
-    expect(card('Fresh').left - card('Rock Mix').left, 280);
+    // Sizes come from corners far down the page, so the last digit may drift.
+    final rock = card('Rock Mix');
+    expect(rock.width, moreOrLessEquals(260));
+    expect(rock.height, moreOrLessEquals(260 * 4 / 3));
+    expect(card('Fresh').left - rock.left, moreOrLessEquals(280));
   });
 
   testWidgets('a computer sets the Top Picks page in rows, not shelves', (

@@ -236,6 +236,11 @@ void main() {
         tester,
         _home(
           mornye: mornye,
+          // Recommendations are in the Discover half of Home.
+          settings: const AppSettings(
+            homeFeedProvider: AppSettings.homeFeedProviderOff,
+            homeLayout: HomeLayout(mode: HomeMode.discover),
+          ),
           recommended: const [
             Track(
               id: 'one',

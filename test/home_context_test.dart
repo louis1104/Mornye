@@ -7,6 +7,7 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:mornye/l10n/app_localizations.dart';
+import 'package:mornye/models/home_layout.dart';
 import 'package:mornye/models/settings.dart';
 import 'package:mornye/models/track.dart';
 import 'package:mornye/models/unified_library_item.dart';
@@ -92,6 +93,8 @@ Widget _home({
   void Function()? onHiResRead,
   HomeLinkDevice? linkDevice,
   bool offline = false,
+  // Recommendations and new releases are in the Discover half of Home.
+  bool discover = false,
   List<Track> recommended = const [],
   List<WeeklyRelease> releases = const [],
   MusicPlayerRuntime? runtime,
@@ -114,7 +117,12 @@ Widget _home({
     homeNewReleasesProvider.overrideWith((ref) => Stream.value(releases)),
     settingsProvider.overrideWith(
       () => FixedSettingsNotifier(
-        const AppSettings(homeFeedProvider: AppSettings.homeFeedProviderOff),
+        AppSettings(
+          homeFeedProvider: AppSettings.homeFeedProviderOff,
+          homeLayout: discover
+              ? const HomeLayout(mode: HomeMode.discover)
+              : const HomeLayout(),
+        ),
       ),
     ),
     extensionProvider.overrideWith(_Extensions.new),
@@ -474,6 +482,7 @@ void main() {
           _home(
             mornye: mornye,
             offline: offline,
+            discover: true,
             recommended: const [
               Track(
                 id: 'song',
@@ -511,6 +520,7 @@ void main() {
         tester,
         _home(
           mornye: mornye,
+          discover: true,
           recommended: const [
             Track(
               id: 'first',
@@ -555,6 +565,7 @@ void main() {
         tester,
         _home(
           mornye: mornye,
+          discover: true,
           recommended: [song('Daily song')],
           genres: const ['Rock', 'Jazz', 'Folk'],
           genreSongs: {

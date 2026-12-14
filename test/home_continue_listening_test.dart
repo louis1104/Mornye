@@ -5,6 +5,7 @@ import 'package:material_ui/material_ui.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:mornye/l10n/app_localizations.dart';
+import 'package:mornye/models/home_layout.dart';
 import 'package:mornye/models/settings.dart';
 import 'package:mornye/providers/download_queue_provider.dart';
 import 'package:mornye/providers/explore_provider.dart';
@@ -32,6 +33,7 @@ const _cover = 'network://nas/Album/cover.jpg';
 Widget _home({
   bool saved = true,
   bool card = true,
+  bool discover = false,
   List<WeeklyRelease> releases = const [],
   _GoneSession? gone,
 }) => ProviderScope(
@@ -51,6 +53,10 @@ Widget _home({
           homeFeedProvider: AppSettings.homeFeedProviderOff,
           hasSearchedBefore: true,
           homeContinueListening: card,
+          // New releases are in the Discover half of Home.
+          homeLayout: discover
+              ? const HomeLayout(mode: HomeMode.discover)
+              : const HomeLayout(),
         ),
       ),
     ),
@@ -95,6 +101,7 @@ Future<void> _open(
   double width = 1280,
   bool saved = true,
   bool card = true,
+  bool discover = false,
   List<WeeklyRelease> releases = const [],
 }) async {
   tester.view.physicalSize = Size(width, 1400);
@@ -102,7 +109,9 @@ Future<void> _open(
   addTearDown(tester.view.reset);
   debugDesktopPlatformOverride = desktop;
   addTearDown(() => debugDesktopPlatformOverride = null);
-  await tester.pumpWidget(_home(saved: saved, card: card, releases: releases));
+  await tester.pumpWidget(
+    _home(saved: saved, card: card, discover: discover, releases: releases),
+  );
   await tester.pump();
   await tester.pump();
 }
@@ -369,6 +378,7 @@ void main() {
       tester,
       desktop: false,
       width: 400,
+      discover: true,
       releases: [
         WeeklyRelease(
           id: 'release-1',
