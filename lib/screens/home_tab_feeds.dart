@@ -292,7 +292,12 @@ class _HomeExtensionShelf extends ConsumerWidget {
     final provider = _providerOf(item);
     switch (item.type) {
       case 'album':
-        return _AlbumPreviewButton(extensionId: provider, albumId: item.id);
+        return _AlbumPreviewButton(
+          extensionId: provider,
+          albumId: item.id,
+          albumName: item.name,
+          artistName: item.artists,
+        );
       case 'playlist' || 'artist':
         return null;
       default:
@@ -347,10 +352,17 @@ class _HomeExtensionShelf extends ConsumerWidget {
 /// extension when pressed, then plays the preview of the first one that has
 /// one, as the song buttons do.
 class _AlbumPreviewButton extends ConsumerStatefulWidget {
-  const _AlbumPreviewButton({required this.extensionId, required this.albumId});
+  const _AlbumPreviewButton({
+    required this.extensionId,
+    required this.albumId,
+    required this.albumName,
+    required this.artistName,
+  });
 
   final String extensionId;
   final String albumId;
+  final String albumName;
+  final String artistName;
 
   @override
   ConsumerState<_AlbumPreviewButton> createState() =>
@@ -362,27 +374,53 @@ class _AlbumPreviewButtonState extends ConsumerState<_AlbumPreviewButton> {
   Track? _song;
   String? _link;
 
-  /// The preview link of one of the album's first songs, or null.
+  /// The preview link of one of the album's first songs, or null: from the
+  /// extension the album came from, else from any extension that has the
+  /// album.
   Future<String?> _find() async {
-    final metadata = await PlatformBridge.getProviderMetadata(
-      widget.extensionId,
-      'album',
-      widget.albumId,
-    );
-    final songs =
-        (metadata['track_list'] ?? metadata['tracks']) as List<dynamic>? ??
-        const <dynamic>[];
-    for (final entry in songs.take(3)) {
-      if (entry is! Map) continue;
-      final song = Track.fromBackendMap(
-        Map<String, dynamic>.from(entry),
-        source: widget.extensionId,
+    try {
+      final metadata = await PlatformBridge.getProviderMetadata(
+        widget.extensionId,
+        'album',
+        widget.albumId,
       );
-      var link = song.previewUrl?.trim() ?? '';
-      if (link.isEmpty) {
-        link = (await ref.read(previewLinkRefreshProvider)(song))?.trim() ?? '';
+      final songs =
+          (metadata['track_list'] ?? metadata['tracks']) as List<dynamic>? ??
+          const <dynamic>[];
+      for (final entry in songs.take(3)) {
+        if (entry is! Map) continue;
+        final song = Track.fromBackendMap(
+          Map<String, dynamic>.from(entry),
+          source: widget.extensionId,
+        );
+        var link = song.previewUrl?.trim() ?? '';
+        if (link.isEmpty) {
+          link =
+              (await ref.read(previewLinkRefreshProvider)(song))?.trim() ?? '';
+        }
+        if (link.isNotEmpty) {
+          _song = song;
+          return link;
+        }
       }
-      if (link.isNotEmpty) {
+    } catch (_) {
+      // The extension cannot give the album: search for it by name.
+    }
+    final album = foldForMatch(widget.albumName);
+    final artist = foldForMatch(widget.artistName.split(',').first);
+    if (album.isEmpty) return null;
+    final found = await PlatformBridge.searchTracksWithMetadataProviders(
+      '${widget.artistName} ${widget.albumName}'.trim(),
+      limit: 30,
+    );
+    for (final result in found) {
+      final song = Track.fromBackendMap(result);
+      final link = song.previewUrl?.trim() ?? '';
+      if (link.isEmpty) continue;
+      final sameAlbum = foldForMatch(song.albumName) == album;
+      final sameArtist =
+          artist.isEmpty || foldForMatch(song.artistName).contains(artist);
+      if (sameAlbum && sameArtist) {
         _song = song;
         return link;
       }

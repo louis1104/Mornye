@@ -7,6 +7,7 @@ import 'package:mornye/providers/music_player_provider.dart';
 import 'package:mornye/services/platform_bridge.dart';
 import 'package:mornye/services/playback_deck.dart';
 import 'package:mornye/utils/logger.dart';
+import 'package:mornye/utils/name_fold.dart';
 
 final _log = AppLogger('PreviewPlayer');
 
@@ -104,11 +105,10 @@ bool _sameSong(Track a, Track b) {
   final isrcA = a.isrc?.trim().toUpperCase() ?? '';
   final isrcB = b.isrc?.trim().toUpperCase() ?? '';
   if (isrcA.isNotEmpty && isrcB.isNotEmpty) return isrcA == isrcB;
-  String key(String text) =>
-      text.toLowerCase().replaceAll(RegExp(r'\s+'), ' ').trim();
-  String firstArtist(String artists) =>
-      key(artists.split(RegExp(r'[,;&]| feat\.? | ft\.? ')).first);
-  return key(a.name) == key(b.name) &&
+  String firstArtist(String artists) => foldForMatch(
+    artists.split(RegExp(r'[,;&]| feat\.? | ft\.? | x ')).first,
+  );
+  return foldedSongTitle(a.name) == foldedSongTitle(b.name) &&
       firstArtist(a.artistName) == firstArtist(b.artistName);
 }
 
