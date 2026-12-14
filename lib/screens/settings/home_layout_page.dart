@@ -232,10 +232,8 @@ class _FeedSources extends ConsumerWidget {
                 icon: Icons.dynamic_feed_outlined,
                 title: extension.displayName,
                 showDivider: index < extensions.length - 1,
-                onTap: () => setShown(
-                  extension.id,
-                  !layout.showsFeed(extension.id),
-                ),
+                onTap: () =>
+                    setShown(extension.id, !layout.showsFeed(extension.id)),
                 trailing: AppSwitch(
                   value: layout.showsFeed(extension.id),
                   semanticLabel: extension.displayName,

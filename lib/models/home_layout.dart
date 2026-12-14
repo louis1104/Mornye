@@ -109,8 +109,7 @@ class HomeLayout {
 
   /// Whether the feeds of [extensionId] show in the extension feeds section.
   /// Every extension shows until the person turns it off.
-  bool showsFeed(String extensionId) =>
-      !hidden.contains(feedName(extensionId));
+  bool showsFeed(String extensionId) => !hidden.contains(feedName(extensionId));
 
   HomeLayout withFeedVisible(String extensionId, bool visible) {
     final name = feedName(extensionId);
