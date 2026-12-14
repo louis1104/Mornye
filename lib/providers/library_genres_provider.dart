@@ -201,9 +201,7 @@ LibraryGenreTree libraryGenreTreeFromRows(
   );
   final under = <String, List<LibraryGenreBranch>>{};
   for (final entry in nearest.entries) {
-    under
-        .putIfAbsent(entry.value.key, () => [])
-        .add(outsideBranch(entry.key));
+    under.putIfAbsent(entry.value.key, () => []).add(outsideBranch(entry.key));
   }
 
   final tagsByBranch = <String, List<String>>{};

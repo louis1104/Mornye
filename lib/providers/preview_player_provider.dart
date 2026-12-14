@@ -105,9 +105,8 @@ bool _sameSong(Track a, Track b) {
   final isrcA = a.isrc?.trim().toUpperCase() ?? '';
   final isrcB = b.isrc?.trim().toUpperCase() ?? '';
   if (isrcA.isNotEmpty && isrcB.isNotEmpty) return isrcA == isrcB;
-  String firstArtist(String artists) => foldForMatch(
-    artists.split(RegExp(r'[,;&]| feat\.? | ft\.? | x ')).first,
-  );
+  String firstArtist(String artists) =>
+      foldForMatch(artists.split(RegExp(r'[,;&]| feat\.? | ft\.? | x ')).first);
   return foldedSongTitle(a.name) == foldedSongTitle(b.name) &&
       firstArtist(a.artistName) == firstArtist(b.artistName);
 }
