@@ -184,19 +184,20 @@ final albumWheelPoolProvider = Provider<AlbumWheelPool>(
 );
 
 /// The genres of the downloaded library, most songs first.
-final libraryWheelGenresProvider =
-    FutureProvider.autoDispose<List<WheelGenre>>((ref) async {
-      final genres = await ref.watch(libraryGenresProvider.future);
-      return [
-        for (final genre in genres)
-          WheelGenre(
-            key: genre.key,
-            name: genre.name,
-            count: genre.trackCount,
-            depth: 0,
-          ),
-      ]..sort((a, b) => b.count.compareTo(a.count));
-    });
+final libraryWheelGenresProvider = FutureProvider.autoDispose<List<WheelGenre>>(
+  (ref) async {
+    final genres = await ref.watch(libraryGenresProvider.future);
+    return [
+      for (final genre in genres)
+        WheelGenre(
+          key: genre.key,
+          name: genre.name,
+          count: genre.trackCount,
+          depth: 0,
+        ),
+    ]..sort((a, b) => b.count.compareTo(a.count));
+  },
+);
 
 /// Albums of the downloaded library, of the genre with the key (any for
 /// null): up to 300 of them, from the start of the list.
@@ -216,8 +217,8 @@ final libraryWheelAlbumsProvider = FutureProvider.autoDispose
       );
       return [
         for (final row in page.rows)
-          if (LibraryBrowseEntry.fromRow(row, isArtist: false)
-              case final entry when entry.name.trim().isNotEmpty)
+          if (LibraryBrowseEntry.fromRow(row, isArtist: false) case final entry
+              when entry.name.trim().isNotEmpty)
             WheelAlbum(
               id: entry.key,
               name: entry.name,

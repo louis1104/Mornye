@@ -162,7 +162,8 @@ class _AlbumWheelScreenState extends ConsumerState<AlbumWheelScreen> {
                             : pool.genres,
                         total: _library ? null : pool.albums.length,
                         library: _library,
-                        onSource: (library) => setState(() => _library = library),
+                        onSource: (library) =>
+                            setState(() => _library = library),
                         onChosen: _choose,
                         anyName: l10n.albumWheelAnyGenre,
                       ),
@@ -305,25 +306,25 @@ class _GenrePicker extends StatelessWidget {
         if (!library && total == 0)
           Text(context.l10n.albumWheelEmpty)
         else
-        Wrap(
-          spacing: 8,
-          runSpacing: 8,
-          children: [
-            ActionChip(
-              backgroundColor: scheme.primaryContainer,
-              label: Text(total == null ? anyName : '$anyName · $total'),
-              onPressed: () => onChosen(null, anyName),
-            ),
-            for (final genre in genres.take(60))
+          Wrap(
+            spacing: 8,
+            runSpacing: 8,
+            children: [
               ActionChip(
-                backgroundColor: genre.depth == 0
-                    ? scheme.secondaryContainer
-                    : null,
-                label: Text('${genre.name} · ${genre.count}'),
-                onPressed: () => onChosen(genre.key, genre.name),
+                backgroundColor: scheme.primaryContainer,
+                label: Text(total == null ? anyName : '$anyName · $total'),
+                onPressed: () => onChosen(null, anyName),
               ),
-          ],
-        ),
+              for (final genre in genres.take(60))
+                ActionChip(
+                  backgroundColor: genre.depth == 0
+                      ? scheme.secondaryContainer
+                      : null,
+                  label: Text('${genre.name} · ${genre.count}'),
+                  onPressed: () => onChosen(genre.key, genre.name),
+                ),
+            ],
+          ),
       ],
     );
   }
