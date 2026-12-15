@@ -1421,6 +1421,29 @@ class _QueueTabState extends ConsumerState<QueueTab> {
                     ),
                   ),
 
+                if (hasQueueItems &&
+                    !searchingLibrary &&
+                    widget.librarySection == null)
+                  SliverToBoxAdapter(
+                    child: Padding(
+                      padding: EdgeInsets.fromLTRB(
+                        16 + listInset,
+                        12,
+                        16 + listInset,
+                        0,
+                      ),
+                      child: _LibraryDownloadsLink(
+                        count: notCompletedItemIds.length,
+                        onTap: () => pushPage<void>(
+                          context,
+                          (_) => const Scaffold(
+                            body: QueueTab(librarySection: 'downloads'),
+                          ),
+                        ),
+                      ),
+                    ),
+                  ),
+
                 // Playlists can contain online tracks or be empty. Navigation
                 // must stay reachable before any songs are downloaded or scanned.
                 if (!searchingLibrary && widget.librarySection == null)
@@ -1531,8 +1554,11 @@ class _QueueTabState extends ConsumerState<QueueTab> {
                             colorScheme: colorScheme,
                             filterMode: filterMode,
                             historyViewMode: historyViewMode,
-                            hasQueueItems: hasQueueItems,
-                            notCompletedItemIds: notCompletedItemIds,
+                            // The unfinished downloads have a page of their
+                            // own, linked above the pages, and no longer
+                            // sit on top of the titles.
+                            hasQueueItems: false,
+                            notCompletedItemIds: const <String>[],
                             listeningStatisticsEnabled:
                                 listeningStatisticsEnabled,
                             filterData: filterData,

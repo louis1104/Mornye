@@ -33,6 +33,18 @@ enum HomeSection {
 
   /// The Material mixes shelf; Mornye shows the mixes in [topPicks].
   mixes,
+
+  /// The newest albums of the Library.
+  newAlbums,
+
+  /// Albums heard through lately, to the last song.
+  finishedAlbums,
+
+  /// Library albums of the favorite artists.
+  favoriteArtistAlbums,
+
+  /// A pad that picks an album of the Library from where it is touched.
+  albumPad,
   recentlyAdded,
 
   /// The newest episodes of the followed shows.
