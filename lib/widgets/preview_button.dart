@@ -179,8 +179,7 @@ class PreviewButton extends ConsumerWidget {
 
     final playerStatus = ref.watch(
       previewPlayerProvider.select(
-        (state) =>
-            state.isActiveUrl(link) ? state.status : PreviewStatus.idle,
+        (state) => state.isActiveUrl(link) ? state.status : PreviewStatus.idle,
       ),
     );
     final status = lookup == PreviewLookupStatus.searching
