@@ -109,8 +109,7 @@ extension _MainShellStartupPrompts on _MainShellState {
   Future<void> _checkForUpdatesOnResume() async {
     if (!_hasCheckedUpdate || _updateDialogOpen) return;
     final last = _lastUpdateCheckAt;
-    if (last != null &&
-        DateTime.now().difference(last) < _updateRecheckAfter) {
+    if (last != null && DateTime.now().difference(last) < _updateRecheckAfter) {
       return;
     }
     if (!ref.read(settingsProvider).checkForUpdates) return;
