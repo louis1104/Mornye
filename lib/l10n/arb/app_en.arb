@@ -13089,6 +13089,10 @@
   "@albumWheelOpen": {
     "description": "Home, Discover: button that opens the wheel of random albums"
   },
+  "albumWheelLibrary": "Downloaded library",
+  "@albumWheelLibrary": {
+    "description": "Album wheel: choice of the albums downloaded to this device as the wheel's source"
+  },
   "albumWheelTitle": "Spin the records",
   "@albumWheelTitle": {
     "description": "Title of the screen with a wheel of random albums"

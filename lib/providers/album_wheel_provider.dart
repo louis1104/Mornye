@@ -1,4 +1,9 @@
 import 'package:flutter_riverpod/flutter_riverpod.dart';
+import 'package:mornye/models/library_database_models.dart';
+import 'package:mornye/providers/library_browse_provider.dart';
+import 'package:mornye/providers/library_genres_provider.dart';
+import 'package:mornye/providers/library_song_reads.dart';
+import 'package:mornye/services/library_database.dart';
 import 'package:mornye/providers/extension_feeds_provider.dart';
 import 'package:mornye/utils/genre_taxonomy.dart';
 
@@ -11,7 +16,11 @@ class WheelAlbum {
     required this.extensionId,
     this.coverUrl,
     this.genreKeys = const {},
+    this.library,
   });
+
+  /// The Library album this is, for one that opens as the Library opens it.
+  final LibraryBrowseEntry? library;
 
   final String id;
   final String name;
@@ -173,3 +182,49 @@ AlbumWheelPool albumWheelPoolOf(
 final albumWheelPoolProvider = Provider<AlbumWheelPool>(
   (ref) => albumWheelPoolOf(ref.watch(homeExtensionFeedsProvider)),
 );
+
+/// The genres of the downloaded library, most songs first.
+final libraryWheelGenresProvider =
+    FutureProvider.autoDispose<List<WheelGenre>>((ref) async {
+      final genres = await ref.watch(libraryGenresProvider.future);
+      return [
+        for (final genre in genres)
+          WheelGenre(
+            key: genre.key,
+            name: genre.name,
+            count: genre.trackCount,
+            depth: 0,
+          ),
+      ]..sort((a, b) => b.count.compareTo(a.count));
+    });
+
+/// Albums of the downloaded library, of the genre with the key (any for
+/// null): up to 300 of them, from the start of the list.
+final libraryWheelAlbumsProvider = FutureProvider.autoDispose
+    .family<List<WheelAlbum>, String?>((ref, genreKey) async {
+      final includeLocal = watchLibrarySongs(ref);
+      final tags = genreKey == null
+          ? null
+          : (await ref.watch(libraryGenreTagsProvider.future))[genreKey];
+      final page = await LibraryDatabase.instance.getQueueAlbumPageResult(
+        QueueLibraryDbQuery(
+          includeLocal: includeLocal,
+          sortMode: 'a-z',
+          limit: 300,
+          genreTags: tags,
+        ),
+      );
+      return [
+        for (final row in page.rows)
+          if (LibraryBrowseEntry.fromRow(row, isArtist: false)
+              case final entry when entry.name.trim().isNotEmpty)
+            WheelAlbum(
+              id: entry.key,
+              name: entry.name,
+              artist: entry.artist,
+              extensionId: '',
+              coverUrl: entry.cover,
+              library: entry,
+            ),
+      ];
+    });

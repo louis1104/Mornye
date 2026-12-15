@@ -6,6 +6,8 @@ import 'package:material_ui/material_ui.dart';
 import 'package:mornye/controllers/clickable_metadata.dart';
 import 'package:mornye/l10n/l10n.dart';
 import 'package:mornye/providers/album_wheel_provider.dart';
+import 'package:mornye/widgets/album_related_shelves.dart'
+    show openLibraryAlbum;
 import 'package:mornye/widgets/app_icon.dart';
 import 'package:mornye/widgets/app_icon_button.dart';
 import 'package:mornye/widgets/expressive_button.dart';
@@ -18,7 +20,10 @@ const _coverSize = 72.0;
 /// random albums of it, round like vinyl, and opens the one in the middle.
 /// The albums come from the feeds of Discover.
 class AlbumWheelScreen extends ConsumerStatefulWidget {
-  const AlbumWheelScreen({super.key});
+  const AlbumWheelScreen({super.key, this.library = false});
+
+  /// Starts on the downloaded library instead of the feeds.
+  final bool library;
 
   @override
   ConsumerState<AlbumWheelScreen> createState() => _AlbumWheelScreenState();
@@ -26,6 +31,9 @@ class AlbumWheelScreen extends ConsumerStatefulWidget {
 
 class _AlbumWheelScreenState extends ConsumerState<AlbumWheelScreen> {
   final _random = math.Random();
+
+  /// Whether the wheel turns the downloaded library, not the feeds.
+  late bool _library = widget.library;
 
   /// Whether a genre, or any, has been picked: the wheel shows then.
   bool _picked = false;
@@ -41,9 +49,19 @@ class _AlbumWheelScreenState extends ConsumerState<AlbumWheelScreen> {
     super.dispose();
   }
 
-  void _choose(String? key, String name) {
-    final pool = ref.read(albumWheelPoolProvider);
-    final albums = [...pool.albumsOf(key)]..shuffle(_random);
+  Future<void> _choose(String? key, String name) async {
+    final List<WheelAlbum> found;
+    if (_library) {
+      try {
+        found = await ref.read(libraryWheelAlbumsProvider(key).future);
+      } on Object {
+        return;
+      }
+    } else {
+      found = ref.read(albumWheelPoolProvider).albumsOf(key);
+    }
+    if (!mounted) return;
+    final albums = [...found]..shuffle(_random);
     _controller?.dispose();
     setState(() {
       _picked = true;
@@ -56,8 +74,7 @@ class _AlbumWheelScreenState extends ConsumerState<AlbumWheelScreen> {
   }
 
   void _shuffle() {
-    final albums = [...ref.read(albumWheelPoolProvider).albumsOf(_genreKey)]
-      ..shuffle(_random);
+    final albums = [..._order]..shuffle(_random);
     setState(() {
       _order = albums;
       _index = 0;
@@ -66,6 +83,11 @@ class _AlbumWheelScreenState extends ConsumerState<AlbumWheelScreen> {
   }
 
   void _open(WheelAlbum album) {
+    final entry = album.library;
+    if (entry != null) {
+      openLibraryAlbum(context, entry);
+      return;
+    }
     navigateToAlbum(
       context,
       albumName: album.name,
@@ -131,12 +153,16 @@ class _AlbumWheelScreenState extends ConsumerState<AlbumWheelScreen> {
                 ),
               ),
               Expanded(
-                child: pool.albums.isEmpty
-                    ? _Message(text: l10n.albumWheelEmpty)
-                    : _picked
+                child: _picked
                     ? _wheel(context)
                     : _GenrePicker(
-                        pool: pool,
+                        genres: _library
+                            ? ref.watch(libraryWheelGenresProvider).value ??
+                                  const []
+                            : pool.genres,
+                        total: _library ? null : pool.albums.length,
+                        library: _library,
+                        onSource: (library) => setState(() => _library = library),
                         onChosen: _choose,
                         anyName: l10n.albumWheelAnyGenre,
                       ),
@@ -232,12 +258,20 @@ class _Message extends StatelessWidget {
 /// The genres the feeds cover, most albums first, before the wheel turns.
 class _GenrePicker extends StatelessWidget {
   const _GenrePicker({
-    required this.pool,
+    required this.genres,
+    required this.total,
+    required this.library,
+    required this.onSource,
     required this.onChosen,
     required this.anyName,
   });
 
-  final AlbumWheelPool pool;
+  final List<WheelGenre> genres;
+
+  /// How many albums "anything" holds, when that is known.
+  final int? total;
+  final bool library;
+  final ValueChanged<bool> onSource;
   final void Function(String? key, String name) onChosen;
   final String anyName;
 
@@ -251,17 +285,36 @@ class _GenrePicker extends StatelessWidget {
           context.l10n.albumWheelPickGenre,
           style: Theme.of(context).textTheme.headlineSmall,
         ),
+        const SizedBox(height: 16),
+        Wrap(
+          spacing: 8,
+          children: [
+            ChoiceChip(
+              label: Text(context.l10n.homeModeDiscover),
+              selected: !library,
+              onSelected: (_) => onSource(false),
+            ),
+            ChoiceChip(
+              label: Text(context.l10n.albumWheelLibrary),
+              selected: library,
+              onSelected: (_) => onSource(true),
+            ),
+          ],
+        ),
         const SizedBox(height: 20),
+        if (!library && total == 0)
+          Text(context.l10n.albumWheelEmpty)
+        else
         Wrap(
           spacing: 8,
           runSpacing: 8,
           children: [
             ActionChip(
               backgroundColor: scheme.primaryContainer,
-              label: Text('$anyName · ${pool.albums.length}'),
+              label: Text(total == null ? anyName : '$anyName · $total'),
               onPressed: () => onChosen(null, anyName),
             ),
-            for (final genre in pool.genres.take(60))
+            for (final genre in genres.take(60))
               ActionChip(
                 backgroundColor: genre.depth == 0
                     ? scheme.secondaryContainer
