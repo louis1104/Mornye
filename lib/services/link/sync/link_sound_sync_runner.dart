@@ -352,6 +352,9 @@ class LinkPreferenceSyncRunner extends Notifier<void> {
       if (applied.applied > 0) {
         _log.i('Applied ${applied.applied} $label from the computer');
       }
+      // An edit made while this round was in flight was recorded by the
+      // merge above, so the next run would find nothing new to send.
+      if (applied.captured > 0) _pendingForce = true;
     } on LinkException catch (error) {
       if (error.code == 'not_found') {
         // An older computer: try again after the next connection.

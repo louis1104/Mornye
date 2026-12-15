@@ -82,6 +82,9 @@ class _FakeClient implements LinkClientApi {
   final pushed = StreamController<Map<String, dynamic>>.broadcast();
   final posts = <Map<String, dynamic>>[];
   final replies = <Map<String, dynamic>>[];
+
+  /// While set and not completed, a reply waits before it reaches the phone.
+  Completer<void>? hold;
   var _requests = 0;
 
   @override
@@ -126,6 +129,7 @@ class _FakeClient implements LinkClientApi {
             )!
             as Map<String, dynamic>;
     replies.add(reply);
+    await hold?.future;
     return reply;
   }
 
@@ -373,6 +377,32 @@ void main() {
 
       await _edit(phone, removePhoto: true);
       await _eventually(() => desk.store.profile.photoPath == null);
+      expect(desk.store.profile.name, 'Ann C');
+    });
+
+    test('an edit made while a round is ending is still sent', () async {
+      final clock = _Clock();
+      final desk = await _side(clock);
+      final phone = await _side(clock, enabled: true);
+      await _edit(phone, name: 'Ann');
+      final client = _connect(phone, desk);
+      await _eventually(() => desk.store.profile.name == 'Ann');
+      final runner = phone.container.read(
+        linkProfileSyncRunnerProvider.notifier,
+      );
+      await runner.syncNow();
+
+      // The computer has answered but the phone has not read the answer.
+      final before = client.replies.length;
+      client.hold = Completer<void>();
+      final round = runner.syncNow();
+      await _eventually(() => client.replies.length > before);
+      await _edit(phone, name: 'Ann C');
+      // Long enough for the quiet time to pass while the round is held.
+      await Future<void>.delayed(const Duration(milliseconds: 100));
+      client.hold!.complete();
+      await round;
+
       expect(desk.store.profile.name, 'Ann C');
     });
 
