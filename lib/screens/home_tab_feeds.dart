@@ -415,23 +415,33 @@ class _AlbumPreviewButtonState extends ConsumerState<_AlbumPreviewButton> {
     final album = foldForMatch(widget.albumName);
     final artist = foldForMatch(widget.artistName.split(',').first);
     if (album.isEmpty) return null;
-    final found = await PlatformBridge.searchTracksWithMetadataProviders(
-      '${widget.artistName} ${widget.albumName}'.trim(),
-      limit: 30,
-    );
-    for (final result in found) {
-      final song = Track.fromBackendMap(result);
-      final link = song.previewUrl?.trim() ?? '';
-      if (link.isEmpty) continue;
-      final sameAlbum = foldForMatch(song.albumName) == album;
-      final sameArtist =
-          artist.isEmpty || foldForMatch(song.artistName).contains(artist);
-      if (sameAlbum && sameArtist) {
-        _song = song;
-        return link;
+    try {
+      final found = await PlatformBridge.searchTracksWithMetadataProviders(
+        '${widget.artistName} ${widget.albumName}'.trim(),
+        limit: 30,
+      );
+      for (final result in found) {
+        final song = Track.fromBackendMap(result);
+        final link = song.previewUrl?.trim() ?? '';
+        if (link.isEmpty) continue;
+        final sameAlbum = foldForMatch(song.albumName) == album;
+        final sameArtist =
+            artist.isEmpty || foldForMatch(song.artistName).contains(artist);
+        if (sameAlbum && sameArtist) {
+          _song = song;
+          return link;
+        }
       }
+    } catch (_) {
+      // No extension can search: the public catalogues are next.
     }
-    return null;
+    // Last resort: a song of the album from the public catalogues.
+    return ref
+        .read(publicPreviewFinderProvider)
+        .findAlbum(
+          album: widget.albumName,
+          artist: widget.artistName.split(',').first,
+        );
   }
 
   Future<void> _press() async {

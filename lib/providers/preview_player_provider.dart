@@ -6,8 +6,9 @@ import 'package:mornye/models/track.dart';
 import 'package:mornye/providers/music_player_provider.dart';
 import 'package:mornye/services/platform_bridge.dart';
 import 'package:mornye/services/playback_deck.dart';
+import 'package:mornye/services/public_preview_finder.dart';
 import 'package:mornye/utils/logger.dart';
-import 'package:mornye/utils/name_fold.dart';
+import 'package:mornye/utils/song_match.dart';
 
 final _log = AppLogger('PreviewPlayer');
 
@@ -40,9 +41,16 @@ Future<String> _playablePreviewUrl(String url) async {
 /// Reads a song's preview link again; null when there is none to offer.
 typedef PreviewLinkRefresh = Future<String?> Function();
 
+/// The public catalogues asked for a preview when no extension has one.
+final publicPreviewFinderProvider = Provider<PublicPreviewFinder>(
+  (ref) => PublicPreviewFinder(),
+);
+
 /// Asks the extension a song came from for its preview link again, then the
-/// other extensions for the same song. A link is a snapshot, and a service
-/// can let it expire minutes after the search that gave it.
+/// other extensions for the same song, and last the public catalogues, so a
+/// preview plays even with no extension that offers one. A link is a
+/// snapshot, and a service can let it expire minutes after the search that
+/// gave it.
 final previewLinkRefreshProvider =
     Provider<Future<String?> Function(Track track)>(
       (ref) => (track) async {
@@ -94,22 +102,35 @@ final previewLinkRefreshProvider =
         } catch (error) {
           failure ??= error;
         }
+        // No extension has it: the public catalogues might.
+        try {
+          final found = await ref
+              .read(publicPreviewFinderProvider)
+              .findSong(
+                title: track.name,
+                artist: track.artistName,
+                isrc: track.isrc,
+              );
+          answered = true;
+          if (found != null && found != old) return found;
+        } catch (error) {
+          failure ??= error;
+        }
         if (!answered && failure != null) throw failure;
         return null;
       },
     );
 
 /// Whether two results are one recording: by ISRC when both carry one, else
-/// by the same title and first artist.
-bool _sameSong(Track a, Track b) {
-  final isrcA = a.isrc?.trim().toUpperCase() ?? '';
-  final isrcB = b.isrc?.trim().toUpperCase() ?? '';
-  if (isrcA.isNotEmpty && isrcB.isNotEmpty) return isrcA == isrcB;
-  String firstArtist(String artists) =>
-      foldForMatch(artists.split(RegExp(r'[,;&]| feat\.? | ft\.? | x ')).first);
-  return foldedSongTitle(a.name) == foldedSongTitle(b.name) &&
-      firstArtist(a.artistName) == firstArtist(b.artistName);
-}
+/// by the same title and a common artist.
+bool _sameSong(Track a, Track b) => isSameSong(
+  title: a.name,
+  artist: a.artistName,
+  isrc: a.isrc,
+  otherTitle: b.name,
+  otherArtist: b.artistName,
+  otherIsrc: b.isrc,
+);
 
 /// Preview links that did not play although their extension answered, so the
 /// button is not offered for them again while the app runs.
