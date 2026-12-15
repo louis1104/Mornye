@@ -141,6 +141,12 @@ class _MainShellState extends ConsumerState<MainShell>
     end: 1,
   ).animate(_tabJumpScaleCurve);
   bool _hasCheckedUpdate = false;
+  bool _updateDialogOpen = false;
+  DateTime? _lastUpdateCheckAt;
+
+  /// The newest version the person was already offered in this run, so a
+  /// later check does not ask again about the same one.
+  String? _offeredUpdateVersion;
   bool _hasCheckedAppAnnouncement = false;
   bool _initialSafRepairComplete = false;
   bool _safRepairDialogVisible = false;
@@ -433,6 +439,7 @@ class _MainShellState extends ConsumerState<MainShell>
     if (state == AppLifecycleState.resumed && _initialSafRepairComplete) {
       unawaited(_repairSafAccessIfNeeded());
       unawaited(ref.read(extensionAutoUpdateProvider.notifier).checkOnResume());
+      unawaited(_checkForUpdatesOnResume());
       unawaited(ref.read(extensionFeedsProvider.notifier).refreshIfStale());
       if (ref.read(settingsProvider).usesBuiltInPlayer) {
         unawaited(ref.read(podcastRefresherProvider).checkOnResume());

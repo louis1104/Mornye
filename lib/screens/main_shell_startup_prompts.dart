@@ -97,7 +97,28 @@ extension _MainShellStartupPrompts on _MainShellState {
   Future<bool> _checkForUpdates() async {
     if (_hasCheckedUpdate) return false;
     _hasCheckedUpdate = true;
+    return _offerUpdate();
+  }
 
+  /// How long a coming back to the app waits after the last check.
+  static const _updateRecheckAfter = Duration(minutes: 15);
+
+  /// A phone keeps the app alive for days, so a release published meanwhile
+  /// would wait for the next cold start. Coming back to the app asks again,
+  /// at most every quarter of an hour and once for each version.
+  Future<void> _checkForUpdatesOnResume() async {
+    if (!_hasCheckedUpdate || _updateDialogOpen) return;
+    final last = _lastUpdateCheckAt;
+    if (last != null &&
+        DateTime.now().difference(last) < _updateRecheckAfter) {
+      return;
+    }
+    if (!ref.read(settingsProvider).checkForUpdates) return;
+    await _offerUpdate(onResume: true);
+  }
+
+  Future<bool> _offerUpdate({bool onResume = false}) async {
+    _lastUpdateCheckAt = DateTime.now();
     final settings = ref.read(settingsProvider);
 
     // The check runs even when the user disabled update prompts: versions
@@ -107,18 +128,23 @@ extension _MainShellStartupPrompts on _MainShellState {
       channel: settings.updateChannel,
     );
     if (updateInfo == null || !mounted) return false;
+    if (onResume && updateInfo.version == _offeredUpdateVersion) return false;
 
     final forced =
         updateInfo.releasesBehind >= UpdateChecker.forceUpdateThreshold;
     if (!forced && !settings.checkForUpdates) return false;
 
-    showUpdateDialog(
-      context,
-      updateInfo: updateInfo,
-      forced: forced,
-      onDisableUpdates: () {
-        ref.read(settingsProvider.notifier).setCheckForUpdates(false);
-      },
+    _offeredUpdateVersion = updateInfo.version;
+    _updateDialogOpen = true;
+    unawaited(
+      showUpdateDialog(
+        context,
+        updateInfo: updateInfo,
+        forced: forced,
+        onDisableUpdates: () {
+          ref.read(settingsProvider.notifier).setCheckForUpdates(false);
+        },
+      ).whenComplete(() => _updateDialogOpen = false),
     );
     return true;
   }
