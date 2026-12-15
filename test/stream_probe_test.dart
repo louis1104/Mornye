@@ -67,10 +67,7 @@ void main() {
         streamProbeComplete(receivedBytes: 3999, expectedBytes: 4000),
         isFalse,
       );
-      expect(
-        streamProbeComplete(receivedBytes: 10, expectedBytes: 0),
-        isFalse,
-      );
+      expect(streamProbeComplete(receivedBytes: 10, expectedBytes: 0), isFalse);
     });
   });
 }

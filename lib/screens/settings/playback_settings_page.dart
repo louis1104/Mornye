@@ -418,10 +418,8 @@ class _PlaybackSettingsPageState extends ConsumerState<PlaybackSettingsPage>
                   icon: Icons.cloud_download_outlined,
                   title: context.l10n.streamProbeTitle,
                   subtitle: context.l10n.streamProbeSubtitle,
-                  onTap: () => pushPage<void>(
-                    context,
-                    (_) => const StreamProbePage(),
-                  ),
+                  onTap: () =>
+                      pushPage<void>(context, (_) => const StreamProbePage()),
                 ),
                 SettingsItem(
                   icon: Icons.equalizer,

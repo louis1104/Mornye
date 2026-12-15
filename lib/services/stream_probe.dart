@@ -153,7 +153,8 @@ class StreamProbe {
       }
       return StreamProbeResult(
         track: track,
-        verdict: streamProbeComplete(
+        verdict:
+            streamProbeComplete(
               receivedBytes: received,
               expectedBytes: expected,
             )
