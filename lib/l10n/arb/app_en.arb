@@ -4997,6 +4997,18 @@
   "@cacheLibraryCoverDesc": {
     "description": "Description of what library cover cache contains"
   },
+  "libraryLoudnessScanTitle": "Level the whole library",
+  "@libraryLoudnessScanTitle": {
+    "description": "Settings row that measures the loudness of every song without ReplayGain tags"
+  },
+  "libraryLoudnessScanSubtitle": "Measure every song that has no loudness tag and turn on volume normalization, so all songs play at the same level. Only a tag is written: the audio is not changed and never distorted.",
+  "@libraryLoudnessScanSubtitle": {
+    "description": "Settings row subtitle for the whole-library loudness scan"
+  },
+  "libraryLoudnessDone": "Every song in your Library already has a loudness tag",
+  "@libraryLoudnessDone": {
+    "description": "Snackbar when no song of the Library lacks ReplayGain tags"
+  },
   "libraryPlaybackNormalization": "Volume normalization",
   "@libraryPlaybackNormalization": {
     "description": "Toggle title for ReplayGain playback normalization in the built-in player"

@@ -5,6 +5,7 @@ import 'package:flutter/foundation.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:mornye/controllers/clickable_metadata.dart';
+import 'package:mornye/controllers/library_loudness_scan.dart';
 import 'package:mornye/l10n/l10n.dart';
 import 'package:mornye/models/settings.dart'
     show
@@ -412,6 +413,12 @@ class _PlaybackSettingsPageState extends ConsumerState<PlaybackSettingsPage>
                         .setPlaybackNormalizationBoost(value),
                   ),
                 ],
+                SettingsItem(
+                  icon: Icons.equalizer,
+                  title: context.l10n.libraryLoudnessScanTitle,
+                  subtitle: context.l10n.libraryLoudnessScanSubtitle,
+                  onTap: () => unawaited(runLibraryLoudnessScan(context)),
+                ),
                 SettingsSwitchItem(
                   icon: Icons.volume_up_outlined,
                   title: context.l10n.confirmLoudVolume,

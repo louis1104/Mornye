@@ -209,4 +209,55 @@ void main() {
     expect(restored.playbackNormalizationMode, 'album');
     expect(AppSettings.fromJson(const {}).playbackNormalizationPreamp, 0);
   });
+
+  group('a boost never clips', () {
+    PlaybackNormalizationCache tagged(String gain, String? peak) =>
+        PlaybackNormalizationCache(
+          readMetadata: (_, {displayName}) async => {
+            'replaygain_track_gain': gain,
+            'replaygain_track_peak': ?peak,
+          },
+        );
+
+    test('stops where the tagged peak reaches full scale', () async {
+      // +6 dB would double the volume, but the song already peaks at 0.8.
+      final volume = await tagged(
+        '+6.00 dB',
+        '0.800000',
+      ).volumeFor('song', boost: true);
+      expect(volume, closeTo(1.25, 0.000001));
+    });
+
+    test('lets a song with headroom rise by its whole gain', () async {
+      final volume = await tagged(
+        '+6.00 dB',
+        '0.400000',
+      ).volumeFor('song', boost: true);
+      expect(volume, closeTo(1.995262, 0.000001));
+    });
+
+    test('never raises a song whose peak is already at full scale', () async {
+      final volume = await tagged(
+        '+6.00 dB',
+        '1.000000',
+      ).volumeFor('song', boost: true);
+      expect(volume, 1.0);
+    });
+
+    test('still turns a loud song down', () async {
+      final volume = await tagged(
+        '-6.00 dB',
+        '1.000000',
+      ).volumeFor('song', boost: true);
+      expect(volume, closeTo(0.501187, 0.000001));
+    });
+
+    test('without a peak tag the boost keeps its old limit', () async {
+      final volume = await tagged(
+        '+6.00 dB',
+        null,
+      ).volumeFor('song', boost: true);
+      expect(volume, closeTo(1.995262, 0.000001));
+    });
+  });
 }
