@@ -51,6 +51,7 @@ import 'package:mornye/widgets/player_kinds/player_chapters_sheet.dart';
 import 'package:mornye/widgets/player_kinds/player_kind_actions.dart';
 import 'package:mornye/widgets/player_kinds/player_kind_state.dart';
 import 'package:mornye/widgets/player_kinds/player_kind_widgets.dart';
+import 'package:mornye/widgets/player_quick_links.dart';
 import 'package:mornye/widgets/player_kinds/player_sleep_timer.dart';
 import 'package:mornye/widgets/player_lyrics_section.dart';
 import 'package:mornye/widgets/player_metadata_title.dart';
@@ -751,6 +752,11 @@ class _PlayerColumn extends StatelessWidget {
               ),
             ),
           ),
+          if (!mornye && kind.isSong)
+            PlayerQuickLinks(
+              mediaItem: mediaItem,
+              color: colorScheme.onSurface,
+            ),
           if (mornye) ...[
             // Talk has no star to give.
             if (!kind.isSpoken) ...[
