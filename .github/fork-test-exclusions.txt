@@ -1,0 +1,19 @@
+# Test files the fork's checks leave out, one path per line.
+#
+# Each one fails or never finishes on a clean checkout of upstream's main in
+# this environment (found by running the same files on main and on the fork),
+# so a red check would say nothing about the fork's own changes. Remove a line
+# when its test passes on main again.
+#
+# Failing on main:
+test/accessibility_guidelines_test.dart
+test/app_remote_config_service_test.dart
+test/desktop_library_songs_table_test.dart
+test/downloaded_album_reenrich_test.dart
+test/library_artist_songs_test.dart
+test/library_queue_store_sql_test.dart
+test/material_player_backdrop_test.dart
+test/mini_player_cover_colour_test.dart
+# Never finishes (the first), or waits out its ten-minute timeout (the second):
+test/library_browse_sqlite_paging_test.dart
+test/library_artist_picture_test.dart
