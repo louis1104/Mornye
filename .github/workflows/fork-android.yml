@@ -1,0 +1,220 @@
+# Fork only: builds an installable Android APK of this branch with no secrets.
+#
+# It is not part of the upstream project. The official release workflow needs
+# the maintainers' signing key and encrypted Discord SDK, which a fork does not
+# have, so this builds the "lite" app (no Discord SDK) and signs it with the
+# debug key. The app id and name are changed so it installs next to the stable
+# Mornye instead of replacing it. The source files stay untouched, so merging
+# upstream never conflicts with this change.
+name: Fork Android APK
+
+on:
+  push:
+    branches:
+      - my-build
+  workflow_dispatch:
+
+permissions:
+  # Writes the release the app updates itself from.
+  contents: write
+
+concurrency:
+  group: fork-android-${{ github.ref }}
+  # Wait for a build in progress instead of cancelling it half way.
+  cancel-in-progress: false
+
+jobs:
+  build-android:
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    env:
+      MORNYE_DISCORD_SDK: "0"
+      # 64-bit ARM covers practically every phone made in the last decade.
+      MORNYE_RUST_ANDROID_ABIS: arm64-v8a
+
+    steps:
+      - name: Free disk space
+        run: |
+          sudo rm -rf /usr/share/dotnet /opt/ghc /opt/hostedtoolcache/CodeQL
+          sudo rm -rf /usr/local/share/boost /usr/share/swift /usr/local/.ghcup
+          df -h
+
+      - name: Checkout repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          # The number of commits is this build's number: the Windows build of
+          # the same commit counts the same, so both land in one release.
+          fetch-depth: 0
+
+      - name: Number this build
+        run: |
+          echo "FORK_BUILD=$(git rev-list --count HEAD)" >> "$GITHUB_ENV"
+          VERSION=$(sed -n "s/.*static const String version = '\(.*\)';/\1/p" lib/constants/app_info.dart)
+          echo "FORK_VERSION=$VERSION" >> "$GITHUB_ENV"
+
+      # A phone only installs an update signed with the same key as the app it
+      # replaces. With the repository secrets FORK_KEYSTORE_BASE64 and
+      # FORK_KEYSTORE_PASSWORD (key alias mornyefork) every build is signed
+      # with one key and the app can update itself; without them the build is
+      # signed with a throwaway key and is not published as an update.
+      - name: Sign with the fork key, when it is set
+        env:
+          KEYSTORE_BASE64: ${{ secrets.FORK_KEYSTORE_BASE64 }}
+          KEYSTORE_PASSWORD: ${{ secrets.FORK_KEYSTORE_PASSWORD }}
+        run: |
+          if [ -n "$KEYSTORE_BASE64" ] && [ -n "$KEYSTORE_PASSWORD" ]; then
+            echo "$KEYSTORE_BASE64" | base64 -d > "$RUNNER_TEMP/fork.jks"
+            {
+              echo "storeFile=$RUNNER_TEMP/fork.jks"
+              echo "storePassword=$KEYSTORE_PASSWORD"
+              echo "keyAlias=mornyefork"
+              echo "keyPassword=$KEYSTORE_PASSWORD"
+            } > android/key.properties
+            echo "FORK_SIGNED=true" >> "$GITHUB_ENV"
+            echo "Signing with the fork key"
+          else
+            echo "FORK_SIGNED=false" >> "$GITHUB_ENV"
+            echo "No fork key set: the APK is signed with a throwaway key"
+          fi
+
+      - name: Install side by side with the stable app
+        run: |
+          sed -i 's/applicationId = "com.zarz.mornye"/applicationId = "com.zarz.mornye.fork"/' android/app/build.gradle.kts
+          sed -i 's/android:label="Mornye"/android:label="Mornye Fork"/' android/app/src/main/AndroidManifest.xml
+          grep -n 'applicationId = ' android/app/build.gradle.kts
+          grep -n 'android:label="Mornye Fork"' android/app/src/main/AndroidManifest.xml
+
+      - name: Setup Java
+        uses: actions/setup-java@de7274f081f381c8f8158605e0321c36c376e2e6 # v6.0.1
+        with:
+          distribution: "temurin"
+          java-version: "25"
+
+      - name: Activate pinned Rust toolchain
+        working-directory: rust_backend
+        run: rustup show
+
+      - name: Install Rust binding generator dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libclang-dev
+
+      - name: Cache Gradle
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            ~/.gradle/caches/modules-2
+            ~/.gradle/wrapper
+          key: gradle-public-dependencies-${{ runner.os }}-${{ hashFiles('**/*.gradle*', '**/gradle-wrapper.properties') }}
+          restore-keys: gradle-public-dependencies-${{ runner.os }}-
+
+      - name: Cache Android NDK
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: /usr/local/lib/android/sdk/ndk/30.0.16248370
+          key: ndk-30.0.16248370
+
+      - name: Install Android SDK & NDK
+        run: |
+          yes | "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" --licenses || true
+          "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" \
+            "ndk;30.0.16248370" \
+            "platforms;android-37.0" \
+            "build-tools;37.0.0" \
+            "cmake;4.1.2"
+          echo "ANDROID_NDK_HOME=$ANDROID_HOME/ndk/30.0.16248370" >> "$GITHUB_ENV"
+
+      - name: Setup Flutter
+        uses: subosito/flutter-action@1a449444c387b1966244ae4d4f8c696479add0b2 # v2
+        with:
+          channel: "stable"
+          flutter-version-file: .fvmrc
+          cache: true
+
+      - name: Cache pub dependencies
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ~/.pub-cache
+          key: pub-${{ runner.os }}-${{ hashFiles('pubspec.lock') }}
+          restore-keys: pub-${{ runner.os }}-
+
+      - name: Get Flutter dependencies
+        run: |
+          flutter pub get
+          dart scripts/gen_l10n.dart
+
+      - name: Prepare Flutter framework patch
+        run: dart scripts/prepare_flutter_sdk.dart
+
+      - name: Generate app icons
+        run: dart run flutter_launcher_icons
+
+      # The AC-4 decoder source is pinned to a commit of a third-party
+      # repository whose history was rewritten, so the commit is gone and the
+      # Dolby decoder task fails with a 404. This points the build at the
+      # ffmpeg-6.0.1 branch of the same repository, only while the pin is
+      # broken. See .github/scripts/repin_ffmpeg_ac4.py.
+      - name: Re-pin the AC-4 decoder source if its commit is gone
+        run: python3 .github/scripts/repin_ffmpeg_ac4.py scripts/build_android_dolby.sh
+
+      # The genre list is written from scripts/genre_taxonomy.txt, which may
+      # have been edited on GitHub since the data file was last generated.
+      - name: Rewrite the genre data from the list
+        run: python3 scripts/gen_genre_taxonomy.py
+
+      # Last.fm scrobbling needs the app to carry an API key and secret. They
+      # come from this repository's Actions secrets LASTFM_API_KEY and
+      # LASTFM_API_SECRET; when they are not set, the app builds without them
+      # and says Last.fm is not supported.
+      - name: Build the APK
+        env:
+          LASTFM_API_KEY: ${{ secrets.LASTFM_API_KEY }}
+          LASTFM_API_SECRET: ${{ secrets.LASTFM_API_SECRET }}
+        run: |
+          # The app looks for updates in this repository's releases, and the
+          # version code counts up with every build so a phone accepts it.
+          bash scripts/build_android.sh --lite --target lib/main.dart \
+            --build-number="$((100000 + FORK_BUILD))" \
+            --dart-define="FORK_REPO=$GITHUB_REPOSITORY" \
+            --dart-define="FORK_BUILD=$FORK_BUILD" \
+            --dart-define="LASTFM_API_KEY=$LASTFM_API_KEY" \
+            --dart-define="LASTFM_API_SECRET=$LASTFM_API_SECRET"
+          ls -la build/app/outputs/flutter-apk/
+
+      - name: Upload the APK
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: mornye-fork-apk
+          if-no-files-found: error
+          path: build/app/outputs/flutter-apk/*.apk
+
+      # The app reads this release: "Update available" in the app, then one
+      # tap installs it. Only a build signed with the fork key is published,
+      # as a phone refuses an update signed with another one.
+      - name: Publish the update
+        if: env.FORK_SIGNED == 'true' && github.ref == 'refs/heads/my-build'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          TAG="v${FORK_VERSION}-fork.${FORK_BUILD}"
+          NOTES=$(git log -n 8 --pretty='- %s' | head -c 3000)
+          gh release view "$TAG" >/dev/null 2>&1 || \
+            gh release create "$TAG" --target "$GITHUB_SHA" \
+              --title "Mornye Fork ${FORK_VERSION} build ${FORK_BUILD}" --notes "$NOTES" || \
+            gh release view "$TAG" >/dev/null
+          APK="build/app/outputs/flutter-apk/app-arm64-v8a-release.apk"
+          cp "$APK" "Mornye-Fork-${TAG}-arm64.apk"
+          gh release upload "$TAG" "Mornye-Fork-${TAG}-arm64.apk" --clobber
+
+      # Keeps the newest six releases; older ones and their tags are removed.
+      - name: Remove old releases
+        if: env.FORK_SIGNED == 'true' && github.ref == 'refs/heads/my-build'
+        continue-on-error: true
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release list --limit 100 --json tagName,createdAt \
+            --jq 'sort_by(.createdAt) | reverse | .[6:] | .[].tagName' |
+          while read -r old; do
+            gh release delete "$old" --cleanup-tag --yes || true
+          done
