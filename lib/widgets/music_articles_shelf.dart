@@ -69,8 +69,13 @@ class MusicArticleCard extends StatelessWidget {
       }
     }
     if (!opened) {
-      // Nothing can open the page: the link goes to the clipboard instead.
-      await Clipboard.setData(ClipboardData(text: article.url));
+      // Nothing can open the page: the link goes to the clipboard instead,
+      // and is shown either way.
+      try {
+        await Clipboard.setData(ClipboardData(text: article.url));
+      } catch (_) {
+        // A device without a clipboard still gets the address on screen.
+      }
       messenger?.showSnackBar(SnackBar(content: Text(article.url)));
     }
   }

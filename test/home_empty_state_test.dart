@@ -448,6 +448,16 @@ void main() {
       const channel = MethodChannel('plugins.flutter.io/url_launcher');
       messenger.setMockMethodCallHandler(channel, (call) async => false);
       addTearDown(() => messenger.setMockMethodCallHandler(channel, null));
+      final copied = <Object?>[];
+      messenger.setMockMethodCallHandler(SystemChannels.platform, (call) async {
+        if (call.method == 'Clipboard.setData') {
+          copied.add((call.arguments as Map)['text']);
+        }
+        return null;
+      });
+      addTearDown(
+        () => messenger.setMockMethodCallHandler(SystemChannels.platform, null),
+      );
 
       await _open(
         tester,
@@ -463,6 +473,7 @@ void main() {
       await tester.pump(const Duration(milliseconds: 100));
 
       expect(find.text('https://magazine.example/1'), findsOneWidget);
+      expect(copied, ['https://magazine.example/1']);
     });
   });
 
