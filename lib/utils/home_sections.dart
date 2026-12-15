@@ -23,6 +23,8 @@ String homeSectionName(AppLocalizations l10n, HomeSection section) =>
       HomeSection.recommended => l10n.homeRecommendedForYou,
       HomeSection.newReleases => l10n.weeklyReleases,
       HomeSection.onRepeat => l10n.homeOnRepeat,
+      HomeSection.articles => l10n.homeArticlesPress,
+      HomeSection.articlesMore => l10n.homeArticlesMore,
     };
 
 /// One line on what [section] shows, for the page that arranges Home.
@@ -53,6 +55,8 @@ String homeSectionAbout(
   HomeSection.recommended => l10n.appearanceRecommendationsSubtitle,
   HomeSection.newReleases => l10n.homeSectionAboutNewReleases,
   HomeSection.onRepeat => l10n.homeSectionAboutOnRepeat,
+  HomeSection.articles ||
+  HomeSection.articlesMore => l10n.homeSectionAboutArticles,
 };
 
 IconData homeSectionIcon(HomeSection section) => switch (section) {
@@ -74,4 +78,6 @@ IconData homeSectionIcon(HomeSection section) => switch (section) {
   HomeSection.recommended => Icons.auto_awesome_outlined,
   HomeSection.newReleases => Icons.new_releases_outlined,
   HomeSection.onRepeat => Icons.repeat,
+  HomeSection.articles => Icons.article_outlined,
+  HomeSection.articlesMore => Icons.menu_book_outlined,
 };

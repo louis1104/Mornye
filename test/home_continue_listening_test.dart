@@ -11,12 +11,14 @@ import 'package:mornye/providers/download_queue_provider.dart';
 import 'package:mornye/providers/explore_provider.dart';
 import 'package:mornye/providers/extension_provider.dart';
 import 'package:mornye/providers/library_mixes_provider.dart';
+import 'package:mornye/providers/music_articles_provider.dart';
 import 'package:mornye/providers/music_player_provider.dart';
 import 'package:mornye/providers/recent_access_provider.dart';
 import 'package:mornye/providers/settings_provider.dart';
 import 'package:mornye/providers/weekly_releases_provider.dart';
 import 'package:mornye/screens/home_tab.dart';
 import 'package:mornye/screens/weekly_releases_screen.dart';
+import 'package:mornye/services/music_articles_service.dart';
 import 'package:mornye/services/playable_media.dart';
 import 'package:mornye/services/weekly_releases.dart';
 import 'package:mornye/theme/app_theme.dart';
@@ -66,6 +68,8 @@ Widget _home({
     downloadQueueProvider.overrideWith(_Queue.new),
     recentAccessProvider.overrideWith(_Recent.new),
     libraryMixesProvider.overrideWith((ref) async => const []),
+    // No magazine is read from a test.
+    musicArticlesProvider.overrideWith((ref) async => const <MusicArticle>[]),
     playerUiEnabledProvider.overrideWithValue(true),
     currentMediaItemProvider.overrideWithBuild(
       (ref, notifier) => Stream<MediaItem?>.value(null),

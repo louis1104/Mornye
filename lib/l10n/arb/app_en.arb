@@ -16019,5 +16019,17 @@
   "searchAllSources": "All sources",
   "@searchAllSources": {
     "description": "Search source menu: search every enabled source at once and show one merged list"
+  },
+  "homeArticlesPress": "From the music press",
+  "@homeArticlesPress": {
+    "description": "Home, Discover: title of a shelf of articles from music magazines"
+  },
+  "homeArticlesMore": "Worth a read",
+  "@homeArticlesMore": {
+    "description": "Home, Discover: title of a second shelf of articles from music magazines"
+  },
+  "homeSectionAboutArticles": "Fresh articles from music magazines. They open in your browser.",
+  "@homeSectionAboutArticles": {
+    "description": "Edit Home: one line on the shelves of music articles"
   }
 }

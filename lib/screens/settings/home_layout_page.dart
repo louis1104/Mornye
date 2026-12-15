@@ -116,7 +116,7 @@ class HomeLayoutPage extends ConsumerWidget {
         extension.id: extension.displayName,
     };
     final shelvesByName = {for (final shelf in shelves) shelf.slotName: shelf};
-    final slots = layout.discoverSlots(shelvesByName.keys);
+    final slots = layout.discoverSlotsWithReading(shelvesByName.keys);
     final sectionsByName = HomeSection.values.asNameMap();
     final side = wideListInset(context);
     final form = MornyeSettingsForm.of(context);

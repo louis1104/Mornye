@@ -39,10 +39,15 @@ void main() {
       },
     );
 
-    test('only the recommendations and new releases are Discover sections', () {
+    test('only the recommendations, releases and reading are Discover', () {
       expect(
         HomeSection.values.where((section) => section.isDiscover).toList(),
-        [HomeSection.recommended, HomeSection.newReleases],
+        [
+          HomeSection.recommended,
+          HomeSection.newReleases,
+          HomeSection.articles,
+          HomeSection.articlesMore,
+        ],
       );
     });
 
@@ -83,16 +88,70 @@ void main() {
       expect(const HomeLayout().discoverSlots([shelfA, shelfB]), [
         HomeSection.recommended.name,
         HomeSection.newReleases.name,
+        HomeSection.articles.name,
+        HomeSection.articlesMore.name,
         shelfA,
         shelfB,
       ]);
     });
 
-    test('without any shelf are the two sections', () {
+    test('without any shelf are the four sections', () {
       expect(const HomeLayout().discoverSlots(const []), [
         HomeSection.recommended.name,
         HomeSection.newReleases.name,
+        HomeSection.articles.name,
+        HomeSection.articlesMore.name,
       ]);
+    });
+
+    test('set the reading shelves among the feeds until they are placed', () {
+      final shelves = [
+        for (var i = 1; i <= 5; i++) HomeLayout.shelfName('ext', 'shelf-$i'),
+      ];
+      final slots = const HomeLayout().discoverSlotsWithReading(shelves);
+      expect(slots, [
+        HomeSection.recommended.name,
+        HomeSection.newReleases.name,
+        shelves[0],
+        HomeSection.articles.name,
+        shelves[1],
+        shelves[2],
+        shelves[3],
+        HomeSection.articlesMore.name,
+        shelves[4],
+      ]);
+      // One shelf only: the reading follows it.
+      expect(const HomeLayout().discoverSlotsWithReading([shelfA]), [
+        HomeSection.recommended.name,
+        HomeSection.newReleases.name,
+        shelfA,
+        HomeSection.articles.name,
+        HomeSection.articlesMore.name,
+      ]);
+      // No feed at all: the shipped order.
+      expect(
+        const HomeLayout().discoverSlotsWithReading(const []),
+        const HomeLayout().discoverSlots(const []),
+      );
+    });
+
+    test('keep the reading shelves where the person put them', () {
+      final layout = const HomeLayout().withDiscoverOrder([
+        HomeSection.articles.name,
+        shelfA,
+        HomeSection.recommended.name,
+        HomeSection.newReleases.name,
+      ]);
+      final slots = layout.discoverSlotsWithReading([shelfA, shelfB]);
+      expect(slots.first, HomeSection.articles.name);
+      expect(slots.toSet(), {
+        HomeSection.articles.name,
+        HomeSection.articlesMore.name,
+        HomeSection.recommended.name,
+        HomeSection.newReleases.name,
+        shelfA,
+        shelfB,
+      });
     });
 
     test('follow the order the person gave, shelves among sections', () {
@@ -106,6 +165,8 @@ void main() {
       expect(layout.discoverSlots([shelfA, shelfB]), [
         shelfB,
         HomeSection.newReleases.name,
+        HomeSection.articles.name,
+        HomeSection.articlesMore.name,
         shelfA,
         HomeSection.recommended.name,
       ]);
@@ -125,11 +186,15 @@ void main() {
         fresh,
         HomeSection.recommended.name,
         HomeSection.newReleases.name,
+        HomeSection.articles.name,
+        HomeSection.articlesMore.name,
       ]);
       // A shelf the extension no longer returns leaves the list.
       expect(layout.discoverSlots(const []), [
         HomeSection.recommended.name,
         HomeSection.newReleases.name,
+        HomeSection.articles.name,
+        HomeSection.articlesMore.name,
       ]);
     });
 
@@ -148,6 +213,8 @@ void main() {
         HomeSection.recommended.name,
         shelfA,
         HomeSection.newReleases.name,
+        HomeSection.articles.name,
+        HomeSection.articlesMore.name,
       ]);
     });
 
@@ -184,6 +251,8 @@ void main() {
       expect(reordered.discoverSlots([shelfA, shelfB]), [
         shelfB,
         HomeSection.newReleases.name,
+        HomeSection.articles.name,
+        HomeSection.articlesMore.name,
         shelfA,
         HomeSection.recommended.name,
       ]);

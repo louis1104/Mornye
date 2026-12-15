@@ -1,3 +1,5 @@
+import 'dart:math' as math;
+
 import 'package:flutter/foundation.dart';
 
 /// A part of Home the person can move or hide, in the order Home ships.
@@ -45,12 +47,22 @@ enum HomeSection {
   newReleases,
 
   /// The most played songs, or Library albums without a listening record.
-  onRepeat;
+  onRepeat,
+
+  /// Articles of the music magazines, to read in the browser.
+  articles,
+
+  /// A second shelf of music reading, from further down the magazines' feeds.
+  articlesMore;
+
+  /// Whether the section is one of the shelves of music reading.
+  bool get isReading => this == articles || this == articlesMore;
 
   /// Whether the section belongs to the Discover half of Home, with the
   /// feeds of the extensions, and not to Listen, which holds the person's own
   /// music.
-  bool get isDiscover => this == recommended || this == newReleases;
+  bool get isDiscover =>
+      this == recommended || this == newReleases || isReading;
 
   /// Whether the section exists at all in the style, with the built-in
   /// [player] or with another app playing, and with the [radio] tab on.
@@ -198,6 +210,36 @@ class HomeLayout {
       ordered.insert(at, name);
     }
     return ordered;
+  }
+
+  /// [discoverSlots] with the shelves of music reading set among the shelves
+  /// of the feeds, until the person places them: the first after the first
+  /// feed shelf, the second after the fourth.
+  List<String> discoverSlotsWithReading(Iterable<String> shelfNames) {
+    final slots = discoverSlots(shelfNames);
+    final shelves = shelfNames.toSet();
+    for (final (section, after) in [
+      (HomeSection.articles, 1),
+      (HomeSection.articlesMore, 4),
+    ]) {
+      if (order.contains(section.name) || !slots.remove(section.name)) {
+        continue;
+      }
+      final feedSlots = [
+        for (final slot in slots)
+          if (shelves.contains(slot)) slot,
+      ];
+      var at = feedSlots.isEmpty
+          ? slots.length
+          : slots.indexOf(feedSlots[math.min(after, feedSlots.length) - 1]) +
+                1;
+      // The second shelf never comes before the first.
+      if (section == HomeSection.articlesMore) {
+        at = math.max(at, slots.indexOf(HomeSection.articles.name) + 1);
+      }
+      slots.insert(at, section.name);
+    }
+    return slots;
   }
 
   /// Sets the order of the places of Discover (see [discoverSlots]). Listen

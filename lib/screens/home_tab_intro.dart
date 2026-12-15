@@ -1,6 +1,9 @@
 part of 'home_tab.dart';
 
 const _homeShelfLimit = 10;
+
+/// Articles on each of the two shelves of music reading.
+const _homeArticlesPerShelf = 10;
 const _homeShelfCoverSize = 120.0;
 const _homeMixCoverSize = 152.0;
 const _homeDesktopShelfCoverSize = 168.0;
@@ -548,6 +551,14 @@ class _HomeSections extends ConsumerWidget {
       final recommended = reads(HomeSection.recommended)
           ? shelf(loads, homeRecommendationsProvider) ?? const <Track>[]
           : const <Track>[];
+      // Music reading comes from the internet and only Discover shows it,
+      // so it is not among the loads Home waits for.
+      final readsArticles =
+          reads(HomeSection.articles) || reads(HomeSection.articlesMore);
+      final articles = readsArticles && !offline
+          ? ref.watch(musicArticlesProvider.select((s) => s.value)) ??
+                const <MusicArticle>[]
+          : const <MusicArticle>[];
       // Shown or not, played albums keep the Continue listening card away.
       final readsRecentlyPlayed =
           mornye &&
@@ -742,6 +753,30 @@ class _HomeSections extends ConsumerWidget {
             ),
             child: _HomeNewReleasesShelf(
               releases: newReleases,
+              inset: mornye ? inset + 8 : inset,
+            ),
+          ),
+        if (reads(HomeSection.articles) && articles.length >= 3)
+          HomeSection.articles: _HomeSection(
+            title: l10n.homeArticlesPress,
+            inset: inset,
+            shelf: true,
+            child: MusicArticlesShelf(
+              articles: articles.take(_homeArticlesPerShelf).toList(),
+              inset: mornye ? inset + 8 : inset,
+            ),
+          ),
+        if (reads(HomeSection.articlesMore) &&
+            articles.length >= _homeArticlesPerShelf + 3)
+          HomeSection.articlesMore: _HomeSection(
+            title: l10n.homeArticlesMore,
+            inset: inset,
+            shelf: true,
+            child: MusicArticlesShelf(
+              articles: articles
+                  .skip(_homeArticlesPerShelf)
+                  .take(_homeArticlesPerShelf)
+                  .toList(),
               inset: mornye ? inset + 8 : inset,
             ),
           ),

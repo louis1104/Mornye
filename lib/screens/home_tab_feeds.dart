@@ -67,8 +67,10 @@ class _HomeModeSwitch extends ConsumerWidget {
               IconButton(
                 icon: const AppIcon(Icons.refresh),
                 tooltip: l10n.homeDiscoverRefresh,
-                onPressed: () =>
-                    ref.read(extensionFeedsProvider.notifier).refresh(),
+                onPressed: () {
+                  ref.read(extensionFeedsProvider.notifier).refresh();
+                  ref.invalidate(musicArticlesProvider);
+                },
               ),
           ],
         ],
@@ -96,7 +98,7 @@ Widget _homeDiscover({
   final loading = ref.watch(
     extensionFeedsProvider.select((s) => s.loading.isNotEmpty),
   );
-  final slots = layout.discoverSlots([
+  final slots = layout.discoverSlotsWithReading([
     for (final shelf in allShelves) shelf.slotName,
   ]);
   final widgets = <String, Widget>{
