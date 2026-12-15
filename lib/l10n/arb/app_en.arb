@@ -4506,39 +4506,6 @@
     "description": "Shown when the Library Artists page fails to load, above a Retry button"
   },
   "libraryGenresLoadFailed": "Couldn't read your genres",
-  "libraryGenresViewList": "List",
-  "@libraryGenresViewList": {
-    "description": "Switch on the Library Genres page: genres as one alphabetical list"
-  },
-  "libraryGenresViewTree": "Tree",
-  "@libraryGenresViewTree": {
-    "description": "Switch on the Library Genres page: genres as a tree of families, genres and subgenres with their songs"
-  },
-  "libraryGenreTreeOpen": "Open {genre}",
-  "@libraryGenreTreeOpen": {
-    "description": "Tooltip of the arrow that opens the songs of one genre of the Genres tree",
-    "placeholders": {
-      "genre": {
-        "type": "String"
-      }
-    }
-  },
-  "libraryGenreTreeUnsorted": "Not in a subgenre",
-  "@libraryGenreTreeUnsorted": {
-    "description": "Heading over the songs of a genre in the Genres tree that carry only that genre and none of its subgenres"
-  },
-  "libraryGenresReportCopy": "Copy genre report",
-  "@libraryGenresReportCopy": {
-    "description": "Tooltip of the button on the Genres page that copies a list of every genre tag and where it sits in the genre list"
-  },
-  "libraryGenresReportCopied": "Genre report copied",
-  "@libraryGenresReportCopied": {
-    "description": "Message after the genre report was copied to the clipboard"
-  },
-  "libraryGenreTreeShowAll": "Show all songs",
-  "@libraryGenreTreeShowAll": {
-    "description": "Row at the end of a genre's first songs in the Genres tree that opens all of them"
-  },
   "@libraryGenresLoadFailed": {
     "description": "Shown when the Library Genres page fails to load, above a Retry button"
   },
@@ -13084,42 +13051,6 @@
   "homeDiscoverRefresh": "Refresh Discover",
   "@homeDiscoverRefresh": {
     "description": "Home, Discover: button that reads the extension feeds again"
-  },
-  "albumWheelOpen": "Spin the records",
-  "@albumWheelOpen": {
-    "description": "Home, Discover: button that opens the wheel of random albums"
-  },
-  "albumWheelLibrary": "Downloaded library",
-  "@albumWheelLibrary": {
-    "description": "Album wheel: choice of the albums downloaded to this device as the wheel's source"
-  },
-  "albumWheelTitle": "Spin the records",
-  "@albumWheelTitle": {
-    "description": "Title of the screen with a wheel of random albums"
-  },
-  "albumWheelPickGenre": "What are you in the mood for?",
-  "@albumWheelPickGenre": {
-    "description": "Album wheel: heading above the genres to pick before the wheel turns"
-  },
-  "albumWheelAnyGenre": "Anything",
-  "@albumWheelAnyGenre": {
-    "description": "Album wheel: the choice that puts albums of every genre on the wheel"
-  },
-  "albumWheelChangeGenre": "Change genre",
-  "@albumWheelChangeGenre": {
-    "description": "Album wheel: tooltip of the chip that goes back to the genres"
-  },
-  "albumWheelOpenAlbum": "Open album",
-  "@albumWheelOpenAlbum": {
-    "description": "Album wheel: button that opens the album in the middle of the wheel"
-  },
-  "albumWheelShuffle": "Shuffle the wheel",
-  "@albumWheelShuffle": {
-    "description": "Album wheel: tooltip of the button that puts the albums in a new random order"
-  },
-  "albumWheelEmpty": "No albums to spin yet. Open Discover, let the feeds load, then come back.",
-  "@albumWheelEmpty": {
-    "description": "Album wheel: message when the feeds hold no albums"
   },
   "homeDiscoverEmptyTitle": "Nothing to discover yet",
   "@homeDiscoverEmptyTitle": {

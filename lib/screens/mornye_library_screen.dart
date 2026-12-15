@@ -21,7 +21,6 @@ import 'package:mornye/routes/mornye_zoom_route.dart';
 import 'package:mornye/widgets/album_related_shelves.dart'
     show openLibraryAlbum;
 import 'package:mornye/providers/library_song_reads.dart';
-import 'package:mornye/screens/album_wheel_screen.dart';
 import 'package:mornye/screens/library_artist_screen.dart';
 import 'package:mornye/screens/library_directory_screen.dart';
 import 'package:mornye/screens/library_mix_screen.dart';
@@ -1047,14 +1046,6 @@ class _MornyeLibraryScreenState extends ConsumerState<MornyeLibraryScreen>
           },
         )
       else if (!_artists && !_genres) ...[
-        IconButton(
-          tooltip: context.l10n.albumWheelOpen,
-          icon: const Icon(Icons.album_outlined),
-          onPressed: () => pushPage<void>(
-            context,
-            (_) => const AlbumWheelScreen(library: true),
-          ),
-        ),
         // Recently Added keeps its own order.
         if (!_recent)
           Builder(
