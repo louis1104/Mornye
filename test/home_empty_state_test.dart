@@ -108,6 +108,10 @@ Widget _home({
       reads?.add('libraryAlbums');
       return libraryAlbums?.call() ?? Future.value(const []);
     }),
+    homeNewAlbumsProvider.overrideWith((ref) async => const []),
+    homeFinishedAlbumsProvider.overrideWith((ref) async => const []),
+    homeFavoriteArtistAlbumsProvider.overrideWith((ref) async => const []),
+    homeAlbumPadProvider.overrideWith((ref) async => const []),
     homeIncompleteAlbumCountProvider.overrideWith((ref) async {
       reads?.add('unfinished');
       return 0;
