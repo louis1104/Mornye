@@ -115,8 +115,8 @@ class MaterialPlayerLayout extends StatelessWidget {
                             // corner in proportion.
                             tween: Tween(
                               end: artSize < 96
-                                  ? (resting ? 16 : 12)
-                                  : (resting ? 40 : 20),
+                                  ? (resting ? 14 : 10)
+                                  : (resting ? 28 : 16),
                             ),
                             duration: motion.duration,
                             curve: motion.curve,
@@ -348,7 +348,7 @@ class MaterialPlayerLayout extends StatelessWidget {
               PlayerLyricsControlsCollapse(
                 hidden: immersive && showLyrics,
                 child: Padding(
-                  padding: const EdgeInsets.only(top: 12),
+                  padding: const EdgeInsets.only(top: 8),
                   child: PlayerQueueSwipeRegion(
                     onOpenQueue: onOpenQueue,
                     child: Column(
@@ -426,7 +426,7 @@ class MaterialPlayerLayout extends StatelessWidget {
     return [
       if (showMetadata) ...[
         Padding(
-          padding: const EdgeInsets.symmetric(horizontal: 28),
+          padding: const EdgeInsets.symmetric(horizontal: 24),
           child: Column(
             crossAxisAlignment: CrossAxisAlignment.start,
             children: [
@@ -448,22 +448,23 @@ class MaterialPlayerLayout extends StatelessWidget {
                             PlayerMetadataTitle(
                               mediaItem: mediaItem,
                               metadata: metadata,
+                              // A calm semi-bold title, not a poster headline.
                               style:
                                   (compact
                                           ? Theme.of(
                                               context,
-                                            ).textTheme.titleLarge
+                                            ).textTheme.titleMedium
                                           : Theme.of(
                                               context,
-                                            ).textTheme.headlineSmall)
+                                            ).textTheme.titleLarge)
                                       ?.copyWith(
-                                        fontWeight: FontWeight.bold,
+                                        fontWeight: FontWeight.w600,
                                         color: colorScheme.onSurface,
                                       ),
                               textAlign: TextAlign.start,
                               maxLines: compact ? 1 : 2,
                             ),
-                            SizedBox(height: compact ? 4 : 6),
+                            SizedBox(height: compact ? 2 : 4),
                             if (showSourceLabel)
                               PlaybackSourceLabel(
                                 item: mediaItem,
@@ -472,7 +473,7 @@ class MaterialPlayerLayout extends StatelessWidget {
                             if (!kind.isSong)
                               PlayerKindSubtitle(
                                 item: mediaItem,
-                                style: Theme.of(context).textTheme.titleMedium
+                                style: Theme.of(context).textTheme.titleSmall
                                     ?.copyWith(
                                       color: colorScheme.onSurfaceVariant,
                                     ),
@@ -496,7 +497,7 @@ class MaterialPlayerLayout extends StatelessWidget {
                                     artistId: track?.artistId,
                                     style: Theme.of(context)
                                         .textTheme
-                                        .titleMedium
+                                        .titleSmall
                                         ?.copyWith(
                                           color: colorScheme.onSurfaceVariant,
                                         ),
@@ -516,14 +517,14 @@ class MaterialPlayerLayout extends StatelessWidget {
                         _AlbumButton(
                           mediaItem: mediaItem,
                           color: colorScheme.onSurfaceVariant,
-                          iconSize: compact ? 22 : 26,
+                          iconSize: compact ? 20 : 22,
                         ),
                       PlayerFavoriteSlot(
                         mediaItem: mediaItem,
                         heart: true,
                         color: colorScheme.onSurface,
-                        iconSize: compact ? 22 : 26,
-                        padding: const EdgeInsets.all(6),
+                        iconSize: compact ? 20 : 22,
+                        padding: const EdgeInsets.all(5),
                       ),
                     ],
                   ),
@@ -546,7 +547,7 @@ class MaterialPlayerLayout extends StatelessWidget {
             ],
           ),
         ),
-        SizedBox(height: compact ? 12 : 24),
+        SizedBox(height: compact ? 8 : 16),
       ],
       if (showControls) ...[
         PlayerPlaybackControls(
@@ -609,7 +610,7 @@ class _AlbumButton extends ConsumerWidget {
             source: mediaItem.extras?['source']?.toString() ?? '',
           ),
           child: Padding(
-            padding: const EdgeInsets.all(6),
+            padding: const EdgeInsets.all(5),
             child: Icon(
               CupertinoIcons.square_stack,
               size: iconSize,

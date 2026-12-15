@@ -34,6 +34,7 @@ class AudioOutputButton extends StatefulWidget {
     this.color,
     this.backgroundColor,
     this.width = 48,
+    this.height = 48,
     this.onPickerChanged,
     this.output,
   });
@@ -44,6 +45,9 @@ class AudioOutputButton extends StatefulWidget {
   /// does beside its shuffle and repeat group; transparent when null.
   final Color? backgroundColor;
   final double width;
+
+  /// The pill's height, with [backgroundColor].
+  final double height;
   final ValueChanged<bool>? onPickerChanged;
 
   /// The Cast session; [CastOutput.instance] when null.
@@ -221,6 +225,7 @@ class _AudioOutputButtonState extends State<AudioOutputButton> {
     if (widget.backgroundColor case final background?) {
       return ExpressiveIconButton(
         tooltip: context.l10n.nowPlayingAudioOutput,
+        size: widget.height,
         width: widget.width,
         foregroundColor: widget.color,
         backgroundColor: background,

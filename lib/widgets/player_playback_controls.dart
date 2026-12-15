@@ -159,7 +159,7 @@ class PlayerPlaybackControls extends ConsumerWidget {
                         children: [
                           SliderTheme(
                             data: SliderThemeData(
-                              trackHeight: 4,
+                              trackHeight: mornye ? 4 : 3,
                               activeTrackColor: mornye
                                   ? colorScheme.onSurface
                                   : colorScheme.primary,
@@ -173,10 +173,11 @@ class PlayerPlaybackControls extends ConsumerWidget {
                               thumbColor: mornye
                                   ? colorScheme.onSurface
                                   : colorScheme.primary,
-                              // A 7dp thumb was hard to grab; 10dp with a 24dp overlay
-                              // gives the drag gesture a full-size target.
-                              thumbShape: const RoundSliderThumbShape(
-                                enabledThumbRadius: 10,
+                              // A 7dp thumb was hard to grab; Mornye keeps a
+                              // 10dp one, and Material a slimmer 8dp thumb
+                              // with the same 24dp overlay around it.
+                              thumbShape: RoundSliderThumbShape(
+                                enabledThumbRadius: mornye ? 10 : 8,
                               ),
                               overlayShape: const RoundSliderOverlayShape(
                                 overlayRadius: 24,
@@ -192,7 +193,7 @@ class PlayerPlaybackControls extends ConsumerWidget {
                               edgeAligned: edgeAligned,
                             ),
                           ),
-                          if (!mornye) const SizedBox(height: 8),
+                          if (!mornye) const SizedBox(height: 4),
                           // Mornye sets the times and the pill between them
                           // close under the track, inside its touch band.
                           Transform.translate(
@@ -310,7 +311,7 @@ class PlayerPlaybackControls extends ConsumerWidget {
                 ? 0
                 : compact
                 ? 8
-                : transportTopPadding + (mornye ? 0 : 8),
+                : transportTopPadding + (mornye ? 0 : -2),
           ),
           // The reference app sets previous and next 87 pt either side of
           // play, whatever the timeline's width, with the modes' glyphs
@@ -395,6 +396,9 @@ class PlayerPlaybackControls extends ConsumerWidget {
                 playing: isPlaying,
                 loading: isLoading,
                 compact: compact,
+                // The phone player's transport is a slim group at its own
+                // width; a computer's lines up with the timeline's ends.
+                slim: !compact && !edgeAligned,
                 // Shuffle and repeat line up with the timeline's ends. Without
                 // them, the full-size transport spans the timeline alone.
                 fill:
@@ -493,7 +497,7 @@ class PlayerPlaybackControls extends ConsumerWidget {
                     )
                   else if (skip != null)
                     ExpressiveIconButton(
-                      iconSize: 40,
+                      iconSize: 30,
                       foregroundColor: colorScheme.onSurface,
                       tooltip: l10n.playerSkipBack(skip.back),
                       icon: SkipSecondsIcon(seconds: skip.back, forward: false),
@@ -509,7 +513,7 @@ class PlayerPlaybackControls extends ConsumerWidget {
                     )
                   else
                     ExpressiveIconButton(
-                      iconSize: 32,
+                      iconSize: 26,
                       foregroundColor: colorScheme.onSurface,
                       tooltip: previousTooltip,
                       icon: const Icon(Icons.skip_previous),
@@ -535,8 +539,8 @@ class PlayerPlaybackControls extends ConsumerWidget {
                     // A softer, smaller play button: a tonal disc instead of a
                     // loud primary one.
                     ExpressiveIconButton(
-                      size: 56,
-                      iconSize: 32,
+                      size: 48,
+                      iconSize: 28,
                       selected: isPlaying,
                       backgroundColor: colorScheme.primaryContainer,
                       foregroundColor: colorScheme.onPrimaryContainer,
@@ -565,7 +569,7 @@ class PlayerPlaybackControls extends ConsumerWidget {
                     )
                   else if (skip != null)
                     ExpressiveIconButton(
-                      iconSize: 40,
+                      iconSize: 30,
                       foregroundColor: colorScheme.onSurface,
                       tooltip: l10n.playerSkipForward(skip.forward),
                       icon: SkipSecondsIcon(
@@ -584,7 +588,7 @@ class PlayerPlaybackControls extends ConsumerWidget {
                     )
                   else
                     ExpressiveIconButton(
-                      iconSize: 32,
+                      iconSize: 26,
                       foregroundColor: colorScheme.onSurface,
                       tooltip: nextTooltip,
                       icon: const Icon(Icons.skip_next),
@@ -775,7 +779,10 @@ class PlayerPlaybackModeToolbar extends StatefulWidget {
   const PlayerPlaybackModeToolbar({super.key, required this.colorScheme});
 
   /// Width of each segment at rest; the footer's lone buttons match it.
-  static const segmentWidth = 56.0;
+  static const segmentWidth = 48.0;
+
+  /// Height of the footer's pills, the lone buttons' included.
+  static const segmentHeight = 40.0;
 
   final ColorScheme colorScheme;
 
@@ -791,7 +798,7 @@ class _PlayerPlaybackModeToolbarState extends State<PlayerPlaybackModeToolbar>
   @override
   Widget build(BuildContext context) {
     final tokens = context.tokens;
-    final height = tokens.minTouchTarget;
+    const height = PlayerPlaybackModeToolbar.segmentHeight;
     final outer = Radius.circular(height / 2);
     final inner = Radius.circular(tokens.radiusThumb);
     final expressive = materialExpressiveEnabled(context);
@@ -892,7 +899,7 @@ class _PlaybackModeSegment extends ConsumerWidget {
               child: Center(
                 child: AppIcon(
                   icon,
-                  size: 24,
+                  size: 22,
                   color: Color.lerp(
                     colorScheme.onSurfaceVariant,
                     colorScheme.onPrimaryContainer,

@@ -984,7 +984,7 @@ class _NowPlayingScreenState extends ConsumerState<NowPlayingScreen> {
                         )
                       else if (!mornye)
                         Padding(
-                          padding: const EdgeInsets.symmetric(horizontal: 28),
+                          padding: const EdgeInsets.symmetric(horizontal: 24),
                           child: Row(
                             mainAxisAlignment: MainAxisAlignment.spaceBetween,
                             children: [
@@ -994,16 +994,19 @@ class _NowPlayingScreenState extends ConsumerState<NowPlayingScreen> {
                                 PlayerStationFavoriteButton(
                                   mediaItem: mediaItem,
                                   width: PlayerPlaybackModeToolbar.segmentWidth,
+                                  size: PlayerPlaybackModeToolbar.segmentHeight,
                                   color: colorScheme.onSurfaceVariant,
                                 ),
                                 PlayerSleepButton(
                                   colorScheme: colorScheme,
                                   width: PlayerPlaybackModeToolbar.segmentWidth,
+                                  size: PlayerPlaybackModeToolbar.segmentHeight,
                                 ),
                               ] else if (kind.isSpoken)
                                 PlayerSleepButton(
                                   colorScheme: colorScheme,
                                   width: PlayerPlaybackModeToolbar.segmentWidth,
+                                  size: PlayerPlaybackModeToolbar.segmentHeight,
                                 )
                               else ...[
                                 // Filled pills like the shuffle and repeat
@@ -1014,6 +1017,8 @@ class _NowPlayingScreenState extends ConsumerState<NowPlayingScreen> {
                                       ? context.l10n.nowPlayingTabPlayer
                                       : context.l10n.nowPlayingTabLyrics,
                                   selected: _showsPage(1),
+                                  size: PlayerPlaybackModeToolbar.segmentHeight,
+                                  iconSize: 22,
                                   width: PlayerPlaybackModeToolbar.segmentWidth,
                                   foregroundColor: _showsPage(1)
                                       ? colorScheme.onPrimaryContainer
@@ -1033,6 +1038,7 @@ class _NowPlayingScreenState extends ConsumerState<NowPlayingScreen> {
                                 backgroundColor:
                                     colorScheme.surfaceContainerHigh,
                                 width: PlayerPlaybackModeToolbar.segmentWidth,
+                                height: PlayerPlaybackModeToolbar.segmentHeight,
                               ),
                             ],
                           ),

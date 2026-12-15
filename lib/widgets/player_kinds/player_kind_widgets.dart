@@ -404,6 +404,7 @@ class PlayerStationFavoriteButton extends ConsumerStatefulWidget {
     this.iconSize,
     this.padding = const EdgeInsets.all(8),
     this.width,
+    this.size = 48,
   });
 
   final MediaItem mediaItem;
@@ -413,6 +414,9 @@ class PlayerStationFavoriteButton extends ConsumerStatefulWidget {
 
   /// The Material button's width, as a footer segment.
   final double? width;
+
+  /// The Material button's height.
+  final double size;
 
   @override
   ConsumerState<PlayerStationFavoriteButton> createState() =>
@@ -453,6 +457,7 @@ class _PlayerStationFavoriteButtonState
               onPressed: _saving ? null : _toggle,
             )
           : ExpressiveIconButton(
+              size: widget.size,
               width: widget.width,
               selected: saved,
               // As a footer segment, a filled pill like its neighbours.
@@ -521,6 +526,7 @@ class PlayerSleepButton extends ConsumerWidget {
     super.key,
     required this.colorScheme,
     this.width,
+    this.size = 48,
     this.mornyeColor = Colors.white,
   });
 
@@ -528,6 +534,9 @@ class PlayerSleepButton extends ConsumerWidget {
 
   /// The Material pill's width, as a footer segment.
   final double? width;
+
+  /// The Material pill's height.
+  final double size;
 
   /// The Mornye glyph's colour over the player's backdrop.
   final Color mornyeColor;
@@ -562,6 +571,7 @@ class PlayerSleepButton extends ConsumerWidget {
       key: const ValueKey('player-sleep-button'),
       tooltip: tooltip,
       selected: active,
+      size: size,
       width: width,
       foregroundColor: active
           ? colorScheme.onPrimaryContainer

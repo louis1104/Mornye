@@ -30,6 +30,7 @@ class ExpressivePlaybackTransport extends StatefulWidget {
     this.trailing,
     this.compact = false,
     this.dense = false,
+    this.slim = false,
     this.fill = false,
     this.mini = false,
     this.previousIcon,
@@ -62,6 +63,11 @@ class ExpressivePlaybackTransport extends StatefulWidget {
   /// a pointer rather than a thumb.
   final bool dense;
 
+  /// The phone player's size: 52dp high with 56dp side buttons, centered at
+  /// its own width instead of stretched across the timeline. Ignored by the
+  /// compact, dense and mini sizes.
+  final bool slim;
+
   /// Stretches the group, in its resting proportions, so the row spans the
   /// full width and [leading] and [trailing] line up with its ends.
   final bool fill;
@@ -82,18 +88,28 @@ class _ExpressivePlaybackTransportState
   static const _sideActionWidth = 48.0;
   static const _minTarget = 48.0;
 
+  bool get _slim =>
+      widget.slim && !widget.compact && !widget.dense && !widget.mini;
+
   @override
   Widget build(BuildContext context) {
     final compact = widget.compact;
     final dense = widget.dense;
     final mini = widget.mini;
-    final height = mini ? 44.0 : (dense ? 40.0 : (compact ? 56.0 : 72.0));
+    final slim = _slim;
+    final height = mini
+        ? 44.0
+        : (dense ? 40.0 : (compact ? 56.0 : (slim ? 52.0 : 72.0)));
     final restingWidths = mini
         ? [0.0, 60.0, 44.0]
         : dense
         ? [48.0, 64.0, 48.0]
-        : (compact ? [56.0, 80.0, 56.0] : [68.0, 104.0, 68.0]);
-    final sideIconSize = mini ? 24.0 : (dense ? 20.0 : (compact ? 28.0 : 32.0));
+        : (compact
+              ? [56.0, 80.0, 56.0]
+              : (slim ? [56.0, 80.0, 56.0] : [68.0, 104.0, 68.0]));
+    final sideIconSize = mini
+        ? 24.0
+        : (dense ? 20.0 : (compact ? 28.0 : (slim ? 26.0 : 32.0)));
     return LayoutBuilder(
       builder: (context, constraints) {
         final sideActions =
@@ -115,7 +131,7 @@ class _ExpressivePlaybackTransportState
             restingWidths.first * available / groupWidth,
           );
           widths = [side, math.max(_minTarget, available - 2 * side), side];
-        } else if (adapts && widget.fill) {
+        } else if (adapts && widget.fill && !slim) {
           final scale = available / groupWidth;
           widths = [for (final width in restingWidths) width * scale];
         }
@@ -138,7 +154,7 @@ class _ExpressivePlaybackTransportState
         final scheme = widget.colorScheme;
         final playIcon = widget.loading
             ? AppLoadingIndicator(
-                size: dense ? 20 : 32,
+                size: dense ? 20 : (slim ? 28 : 32),
                 color: scheme.onSurfaceVariant,
               )
             : null;
@@ -157,7 +173,9 @@ class _ExpressivePlaybackTransportState
             icon: playIcon ?? const AppIcon(Icons.play_arrow),
             selectedIcon: playIcon ?? const AppIcon(Icons.pause),
             selected: widget.playing,
-            iconSize: mini || dense ? 24 : (compact ? 32 : 40),
+            iconSize: mini || dense
+                ? 24
+                : (compact ? 32 : (slim ? 30 : 40)),
             round: true,
             background: scheme.primary,
             foreground: scheme.onPrimary,
@@ -255,7 +273,7 @@ class _ExpressivePlaybackTransportState
             onPressed: onPressed,
             size: widget.dense || widget.mini
                 ? M3EIconButtonSize.sm
-                : (widget.compact
+                : (widget.compact || _slim
                       ? M3EIconButtonSize.md
                       : M3EIconButtonSize.lg),
             shape: round
