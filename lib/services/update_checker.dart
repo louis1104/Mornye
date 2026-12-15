@@ -351,19 +351,24 @@ class UpdateChecker {
         return null;
       }
 
+      // A fork publishes what each of its builds makes, so a release can hold
+      // the Windows installer and no APK. Only a release this device can
+      // install counts, or the app would offer an update it cannot apply and
+      // offer it again at every start.
+      final fork = _forkBuildOf(_installedVersion) != null;
       Map<String, dynamic>? releaseData;
-      if (channel == 'preview') {
-        releaseData = releases.first;
-      } else {
-        for (final release in releases) {
-          if (release['prerelease'] != true) {
-            releaseData = release;
-            break;
-          }
-        }
+      for (final release in releases) {
+        if (channel != 'preview' && release['prerelease'] == true) continue;
+        if (fork && !_hasInstallableAsset(release)) continue;
+        releaseData = release;
+        break;
       }
       if (releaseData == null) {
-        _log.i('No stable release found');
+        _log.i(
+          fork
+              ? 'No release this device can install'
+              : 'No stable release found',
+        );
         return null;
       }
 
@@ -458,6 +463,20 @@ class UpdateChecker {
       _log.e('Error checking for updates: $e');
       return null;
     }
+  }
+
+  /// Whether [release] has a file this host can apply as an update.
+  bool _hasInstallableAsset(Map<String, dynamic> release) {
+    final assets = _collectReleaseAssets(
+      release['assets'] as List<dynamic>? ?? const [],
+    );
+    if (_host.os == UpdateHost.android.os) {
+      return _collectApkAssets(assets).isNotEmpty;
+    }
+    // A host that does not update itself (a deb, Flatpak, a plain bundle) is
+    // pointed to the release page: any release will do.
+    if (_host.installKind == UpdateInstallKind.releasePage) return true;
+    return selectDesktopAsset(assets, _host) != null;
   }
 
   static bool _isNewerVersion(String latest, String current) {

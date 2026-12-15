@@ -131,6 +131,58 @@ void main() {
     expect(await latestFor('5.5.1-fork.100', '5.5.2-fork.1'), '5.5.2-fork.1');
   });
 
+  test('a fork build skips releases it has no file to install from', () async {
+    Map<String, Object?> holding(String version, List<String> names) => {
+      ...release(version),
+      'assets': [
+        for (final name in names)
+          {
+            'name': name,
+            'browser_download_url': 'https://example.test/$name',
+            'digest': 'sha256:${List.filled(64, 'a').join()}',
+          },
+      ],
+    };
+    final windows = holding('5.5.1-fork.12', [
+      'Mornye-v5.5.1-fork.12-windows-x64-setup.exe',
+    ]);
+    final phone = holding('5.5.1-fork.10', [
+      'Mornye-Fork-v5.5.1-fork.10-arm64.apk',
+    ]);
+    Future<UpdateInfo?> check(
+      String installed,
+      List<Map<String, Object?>> releases, {
+      UpdateHost? host,
+    }) => UpdateChecker(
+      installedVersion: installed,
+      host: host ?? UpdateHost.android,
+      supportedAbis: ['arm64-v8a'],
+      client: MockClient((_) async => http.Response(jsonEncode(releases), 200)),
+    ).checkForUpdate();
+
+    // The phone takes the newest release that holds an APK, not the newest.
+    final offered = await check('5.5.1-fork.9', [windows, phone]);
+    expect(offered?.version, '5.5.1-fork.10');
+    expect(offered?.apkDownloadUrl, contains('arm64.apk'));
+    // Once on it, a release that only holds a Windows installer asks nothing.
+    expect(await check('5.5.1-fork.10', [windows, phone]), isNull);
+    expect(await check('5.5.1-fork.9', [windows]), isNull);
+
+    // A computer does the same with its own installer.
+    const computer = UpdateHost(os: 'windows', arch: 'x64');
+    final forComputer = await check('5.5.1-fork.9', [
+      holding('5.5.1-fork.14', ['Mornye-Fork-v5.5.1-fork.14-arm64.apk']),
+      windows,
+    ], host: computer);
+    expect(forComputer?.version, '5.5.1-fork.12');
+    expect(forComputer?.installKind, UpdateInstallKind.windowsInstaller);
+
+    // Other builds are told about every release, even one without a file.
+    final upstream = await check('5.0.0', [holding('5.0.5', [])]);
+    expect(upstream?.version, '5.0.5');
+    expect(upstream?.apkDownloadUrl, isNull);
+  });
+
   test('discovers Mornye release assets after the app rename', () async {
     final renamedRelease = release('5.2.1')
       ..['assets'] = [
