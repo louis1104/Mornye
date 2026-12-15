@@ -692,7 +692,7 @@ void main() {
       // The toolbar sits on the row in both styles. Mornye sets its title and
       // timeline lower, where the reference phone has them.
       expect(915 - idle.toolbar.bottom, 36);
-      expect(idle.title.top, closeTo(mornye ? 568 : 509, 0.5));
+      expect(idle.title.top, closeTo(mornye ? 568 : 561, 0.5));
       expect(tester.takeException(), isNull);
     });
   }
@@ -3905,19 +3905,14 @@ void main() {
           TextDirection.ltr,
         );
     // Round outer ends and small inner corners, selected or not.
+    const outer = Radius.circular(PlayerPlaybackModeToolbar.segmentHeight / 2);
     expect(
       corners(segments.first),
-      const BorderRadius.horizontal(
-        left: Radius.circular(24),
-        right: Radius.circular(8),
-      ),
+      const BorderRadius.horizontal(left: outer, right: Radius.circular(8)),
     );
     expect(
       corners(segments.last),
-      const BorderRadius.horizontal(
-        left: Radius.circular(8),
-        right: Radius.circular(24),
-      ),
+      const BorderRadius.horizontal(left: Radius.circular(8), right: outer),
     );
     // Shuffle is on and repeat is off.
     expect(segments.first.color, isNot(segments.last.color));

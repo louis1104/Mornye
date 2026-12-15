@@ -311,7 +311,12 @@ class PlayerPlaybackControls extends ConsumerWidget {
                 ? 0
                 : compact
                 ? 8
-                : transportTopPadding + (mornye ? 0 : -2),
+                : mornye
+                ? transportTopPadding
+                // Material sets the transport a little closer than it was
+                // given, and never closer than 8, so no layout can ask for
+                // a negative gap.
+                : (transportTopPadding - 2).clamp(8.0, 64.0).toDouble(),
           ),
           // The reference app sets previous and next 87 pt either side of
           // play, whatever the timeline's width, with the modes' glyphs

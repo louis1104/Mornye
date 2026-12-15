@@ -66,6 +66,8 @@ Widget _home({
   bool player = true,
   List<MusicArticle> articles = const [],
   bool offline = false,
+  // A Scaffold is what shows a SnackBar, as the app's own shell does.
+  bool scaffold = false,
 }) => ProviderScope(
   overrides: [
     if (offline) homeOfflineProvider.overrideWith((ref) => Stream.value(true)),
@@ -131,7 +133,9 @@ Widget _home({
     theme: mornye ? MornyeTheme.build(Brightness.dark) : AppTheme.dark(),
     localizationsDelegates: AppLocalizations.localizationsDelegates,
     supportedLocales: AppLocalizations.supportedLocales,
-    home: const HomeTab(mode: HomeTabMode.browse),
+    home: scaffold
+        ? const Scaffold(body: HomeTab(mode: HomeTabMode.browse))
+        : const HomeTab(mode: HomeTabMode.browse),
   ),
 );
 
@@ -447,7 +451,12 @@ void main() {
 
       await _open(
         tester,
-        _home(mornye: false, settings: discover, articles: articles(12)),
+        _home(
+          mornye: false,
+          settings: discover,
+          articles: articles(12),
+          scaffold: true,
+        ),
       );
       await tester.tap(find.text('Article 1'));
       await tester.pump();
