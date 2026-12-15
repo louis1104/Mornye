@@ -1,0 +1,2 @@
+# Test files the Fork subset workflow runs, one path per line.
+test/now_playing_lyrics_transition_test.dart

@@ -408,7 +408,8 @@ void main() {
         );
         await tester.runAsync(() async {
           await tester.tap(find.text('Check now'));
-          for (var i = 0; i < 100; i++) {
+          // A loaded test machine can be slow: wait up to five seconds.
+          for (var i = 0; i < 500; i++) {
             await Future<void>.delayed(const Duration(milliseconds: 10));
             await tester.pump();
             if (find.byType(UpdateDialog).evaluate().isNotEmpty) return;

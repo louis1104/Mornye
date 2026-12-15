@@ -162,7 +162,7 @@ jobs:
       # The app reads this release: "Update available" in the app, then one
       # tap installs it.
       - name: Publish the update
-        if: steps.installer.outcome == 'success'
+        if: steps.installer.outcome == 'success' && github.ref == 'refs/heads/my-build'
         env:
           GH_TOKEN: ${{ github.token }}
         run: |

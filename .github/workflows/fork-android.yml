@@ -192,7 +192,7 @@ jobs:
       # tap installs it. Only a build signed with the fork key is published,
       # as a phone refuses an update signed with another one.
       - name: Publish the update
-        if: env.FORK_SIGNED == 'true'
+        if: env.FORK_SIGNED == 'true' && github.ref == 'refs/heads/my-build'
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
@@ -208,7 +208,7 @@ jobs:
 
       # Keeps the newest six releases; older ones and their tags are removed.
       - name: Remove old releases
-        if: env.FORK_SIGNED == 'true'
+        if: env.FORK_SIGNED == 'true' && github.ref == 'refs/heads/my-build'
         continue-on-error: true
         env:
           GH_TOKEN: ${{ github.token }}
