@@ -41,7 +41,7 @@ class MergedSearch {
     final pool = plausible.isNotEmpty
         ? plausible
         : (candidates.toList()
-            ..sort((a, b) => b.plausibility.compareTo(a.plausibility)))
+                ..sort((a, b) => b.plausibility.compareTo(a.plausibility)))
               .take(20)
               .toList();
 
