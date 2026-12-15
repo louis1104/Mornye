@@ -231,8 +231,7 @@ class HomeLayout {
       ];
       var at = feedSlots.isEmpty
           ? slots.length
-          : slots.indexOf(feedSlots[math.min(after, feedSlots.length) - 1]) +
-                1;
+          : slots.indexOf(feedSlots[math.min(after, feedSlots.length) - 1]) + 1;
       // The second shelf never comes before the first.
       if (section == HomeSection.articlesMore) {
         at = math.max(at, slots.indexOf(HomeSection.articles.name) + 1);

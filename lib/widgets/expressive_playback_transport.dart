@@ -173,9 +173,7 @@ class _ExpressivePlaybackTransportState
             icon: playIcon ?? const AppIcon(Icons.play_arrow),
             selectedIcon: playIcon ?? const AppIcon(Icons.pause),
             selected: widget.playing,
-            iconSize: mini || dense
-                ? 24
-                : (compact ? 32 : (slim ? 30 : 40)),
+            iconSize: mini || dense ? 24 : (compact ? 32 : (slim ? 30 : 40)),
             round: true,
             background: scheme.primary,
             foreground: scheme.onPrimary,

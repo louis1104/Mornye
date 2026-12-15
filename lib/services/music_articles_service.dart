@@ -63,11 +63,7 @@ const defaultMusicArticleFeeds = [
     name: 'NPR Music',
     url: 'https://feeds.npr.org/1039/rss.xml',
   ),
-  MusicArticleFeed(
-    id: 'dj-mag',
-    name: 'DJ Mag',
-    url: 'https://djmag.com/feed',
-  ),
+  MusicArticleFeed(id: 'dj-mag', name: 'DJ Mag', url: 'https://djmag.com/feed'),
   MusicArticleFeed(
     id: 'magic',
     name: 'Magic RPM',
@@ -157,11 +153,8 @@ DateTime? parseFeedDate(String? text) {
   return DateTime.tryParse(value)?.toUtc();
 }
 
-String _plain(String markup) => html
-    .parseFragment(markup)
-    .text!
-    .replaceAll(RegExp(r'\s+'), ' ')
-    .trim();
+String _plain(String markup) =>
+    html.parseFragment(markup).text!.replaceAll(RegExp(r'\s+'), ' ').trim();
 
 String _shortened(String text, int limit) {
   if (text.length <= limit) return text;
@@ -180,7 +173,10 @@ String? _httpUrl(String? value) {
 }
 
 final _imageTag = RegExp(r'<img\b[^>]*>', caseSensitive: false);
-final _attribute = RegExp(r'([\w:-]+)\s*=\s*(?:"([^"]*)"|' "'([^']*)')");
+final _attribute = RegExp(
+  r'([\w:-]+)\s*=\s*(?:"([^"]*)"|'
+  "'([^']*)')",
+);
 
 /// The first real picture in a piece of markup: not a tracking pixel. Read
 /// with patterns, since a full article's markup is long.
@@ -242,9 +238,8 @@ final _bareAmpersand = RegExp(r'&(?![A-Za-z#][A-Za-z0-9]*;)');
 
 /// [body] without what makes a feed invalid XML more often than not: HTML
 /// entities XML does not know, as "&nbsp;", and ampersands that stand alone.
-String _repaired(String body) => body
-    .replaceAll(_strayEntity, ' ')
-    .replaceAll(_bareAmpersand, '&amp;');
+String _repaired(String body) =>
+    body.replaceAll(_strayEntity, ' ').replaceAll(_bareAmpersand, '&amp;');
 
 XmlDocument? _document(String body) {
   try {
@@ -285,9 +280,9 @@ List<MusicArticle> parseMusicFeed(String body, MusicArticleFeed feed) {
     final content =
         item.getElement('content:encoded')?.innerText ??
         item.getElement('content')?.innerText;
-    final summary = _plain(description ?? '')
-        .replaceAll(RegExp(r'The post .* appeared first on .*$'), '')
-        .trim();
+    final summary = _plain(
+      description ?? '',
+    ).replaceAll(RegExp(r'The post .* appeared first on .*$'), '').trim();
     articles.add(
       MusicArticle(
         title: title,
@@ -328,9 +323,7 @@ class MusicArticlesService {
     Duration maxAge = const Duration(days: 21),
     int perFeed = 6,
   }) async {
-    final answers = await Future.wait([
-      for (final feed in feeds) _read(feed),
-    ]);
+    final answers = await Future.wait([for (final feed in feeds) _read(feed)]);
     if (answers.every((answer) => answer == null)) {
       throw StateError('No music feed could be read');
     }

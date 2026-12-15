@@ -415,9 +415,8 @@ void main() {
       tester,
     ) async {
       final launched = <Object?>[];
-      final messenger = TestDefaultBinaryMessengerBinding
-          .instance
-          .defaultBinaryMessenger;
+      final messenger =
+          TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger;
       const channel = MethodChannel('plugins.flutter.io/url_launcher');
       messenger.setMockMethodCallHandler(channel, (call) async {
         if (call.method == 'launch') {
@@ -440,9 +439,8 @@ void main() {
     });
 
     testWidgets('shows the address when no browser opens it', (tester) async {
-      final messenger = TestDefaultBinaryMessengerBinding
-          .instance
-          .defaultBinaryMessenger;
+      final messenger =
+          TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger;
       const channel = MethodChannel('plugins.flutter.io/url_launcher');
       messenger.setMockMethodCallHandler(channel, (call) async => false);
       addTearDown(() => messenger.setMockMethodCallHandler(channel, null));

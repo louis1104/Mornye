@@ -113,13 +113,16 @@ void main() {
         _feed,
       );
 
-      expect([for (final a in articles) a.imageUrl], [
-        'https://mag.example/1.png',
-        'https://mag.example/2.jpg',
-        'https://mag.example/3.webp',
-        null,
-        null,
-      ]);
+      expect(
+        [for (final a in articles) a.imageUrl],
+        [
+          'https://mag.example/1.png',
+          'https://mag.example/2.jpg',
+          'https://mag.example/3.webp',
+          null,
+          null,
+        ],
+      );
     });
 
     test('falls back to the guid for the link', () {
