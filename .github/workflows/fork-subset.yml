@@ -1,0 +1,57 @@
+# Fork only: analyzes and runs the test files listed in .github/fork-subset.txt
+# on a push to a branch named try/<anything>. It answers in minutes what the
+# whole suite of Fork checks answers in half an hour, and publishes nothing.
+name: Fork subset
+
+on:
+  push:
+    branches:
+      - "try/**"
+
+concurrency:
+  group: fork-subset-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+jobs:
+  subset:
+    name: Analyze and run the listed tests
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: Setup Flutter
+        uses: subosito/flutter-action@1a449444c387b1966244ae4d4f8c696479add0b2 # v2
+        with:
+          channel: "stable"
+          flutter-version-file: .fvmrc
+          cache: true
+
+      - name: Cache pub dependencies
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ~/.pub-cache
+          key: pub-${{ runner.os }}-${{ hashFiles('pubspec.lock') }}
+          restore-keys: pub-${{ runner.os }}-
+
+      - name: Prepare Flutter framework patch
+        run: dart scripts/prepare_flutter_sdk.dart
+
+      - name: Get Flutter dependencies
+        run: |
+          flutter pub get
+          dart scripts/gen_l10n.dart
+          python3 scripts/gen_genre_taxonomy.py
+
+      - name: Analyze
+        run: flutter analyze
+
+      - name: Run the listed tests
+        run: |
+          grep -v -e '^#' -e '^$' .github/fork-subset.txt > /tmp/run.txt
+          echo "$(wc -l < /tmp/run.txt) test files"
+          flutter test --reporter expanded $(cat /tmp/run.txt)
