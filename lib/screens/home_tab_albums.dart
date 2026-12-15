@@ -170,10 +170,9 @@ final homeFinishedAlbumsProvider =
           includeLocal: includeLocal,
         );
         if (album == null || album.trackCount < 3) continue;
-        final played =
-            (await ListeningStatisticsStore.instance.loadAlbumPlays(
-              track.album,
-            )).length;
+        final played = (await ListeningStatisticsStore.instance.loadAlbumPlays(
+          track.album,
+        )).length;
         if (homeAlbumFinished(played: played, total: album.trackCount)) {
           finished.add(album);
         }
@@ -304,9 +303,9 @@ class _HomeAlbumPadState extends State<_HomeAlbumPad> {
   Widget build(BuildContext context) {
     final l10n = context.l10n;
     final colorScheme = Theme.of(context).colorScheme;
-    final label = Theme.of(context).textTheme.labelSmall?.copyWith(
-      color: colorScheme.onSurfaceVariant,
-    );
+    final label = Theme.of(
+      context,
+    ).textTheme.labelSmall?.copyWith(color: colorScheme.onSurfaceVariant);
     final picked = homeAlbumPadPick(widget.points, _at.dx, _at.dy);
     return Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
