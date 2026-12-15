@@ -56,14 +56,23 @@ class _SearchProviderDropdown extends ConsumerWidget {
         ? resolvedCurrentProvider
         : null;
 
+    // With several sources, searching them all at once is the default.
+    final canMerge = mergeableSearchExtensions(extensions).length >= 2;
+    final searchesEverySource =
+        canMerge && searchesAllSources(rawCurrentProvider, extensions);
+
     Extension? currentExt;
-    if (currentProvider != null && currentProvider.isNotEmpty) {
+    if (!searchesEverySource &&
+        currentProvider != null &&
+        currentProvider.isNotEmpty) {
       currentExt = searchProviders
           .where((e) => e.id == currentProvider)
           .firstOrNull;
     }
 
-    IconData displayIcon = Icons.search;
+    IconData displayIcon = searchesEverySource
+        ? Icons.travel_explore
+        : Icons.search;
     String? iconPath;
     if (currentExt != null) {
       iconPath = currentExt.iconPath;
@@ -127,11 +136,18 @@ class _SearchProviderDropdown extends ConsumerWidget {
           onProviderChanged?.call();
         },
         items: [
+          if (canMerge)
+            AppMenuItem(
+              value: allSourcesSearchId,
+              label: context.l10n.searchAllSources,
+              selected: searchesEverySource,
+              leading: const Icon(Icons.travel_explore, size: 20),
+            ),
           for (final ext in searchProviders)
             AppMenuItem(
               value: ext.id,
               label: ext.displayName,
-              selected: currentProvider == ext.id,
+              selected: !searchesEverySource && currentProvider == ext.id,
               leading: ext.iconPath != null && ext.iconPath!.isNotEmpty
                   ? ClipRRect(
                       borderRadius: BorderRadius.circular(4),
