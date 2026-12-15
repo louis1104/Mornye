@@ -261,14 +261,15 @@ void main() {
       expect(find.text(_title), findsNothing);
       expect(find.text('Example song'), findsOneWidget);
       expect(find.text('Example artist'), findsOneWidget);
-      // Only a song with a preview offers one.
+      // Every song offers a preview: one without a link of its own is
+      // looked up in the extensions when pressed.
       expect(find.byType(PreviewButton), findsNWidgets(2));
       expect(
         find.descendant(
           of: find.byType(PreviewButton),
           matching: find.byType(AppIconButton),
         ),
-        findsOneWidget,
+        findsNWidgets(2),
       );
     });
   }
