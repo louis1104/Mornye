@@ -19,11 +19,7 @@ class PlayerQuickLinks extends ConsumerWidget {
   final Color color;
   final double iconSize;
 
-  Widget _link(
-    String tooltip,
-    IconData icon,
-    VoidCallback onTap,
-  ) => Tooltip(
+  Widget _link(String tooltip, IconData icon, VoidCallback onTap) => Tooltip(
     message: tooltip,
     child: Semantics(
       button: true,
