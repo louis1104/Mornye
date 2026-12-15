@@ -82,6 +82,7 @@ class _FakeClient implements LinkClientApi {
   final pushed = StreamController<Map<String, dynamic>>.broadcast();
   final posts = <Map<String, dynamic>>[];
   final replies = <Map<String, dynamic>>[];
+  final postTimes = <int>[];
   var _requests = 0;
 
   @override
@@ -113,6 +114,8 @@ class _FakeClient implements LinkClientApi {
   Future<Object?> post(String op, Map<String, dynamic> body) async {
     final wire = linkJsonRoundTrip(body)! as Map<String, dynamic>;
     posts.add({...wire, '_op': op});
+    postTimes.add(DateTime.now().millisecondsSinceEpoch);
+    _dbg('post #${posts.length} items=${_itemsOf(wire)}');
     final reply =
         linkJsonRoundTrip(
               await _router.dispatch(
@@ -147,11 +150,28 @@ const _timing = LinkSoundSyncSettings(
   messageDebounce: Duration(milliseconds: 10),
 );
 
+String Function()? _debug;
+
+void _dbg(String message) {
+  // ignore: avoid_print
+  print('DBG ${DateTime.now().millisecondsSinceEpoch % 100000} $message');
+}
+
+String _itemsOf(Map<String, dynamic> wire) {
+  final items = wire['items'];
+  if (items is! List) return '?';
+  return [
+    for (final item in items)
+      if (item is Map) '${item['key']}:${item['updatedMs']}',
+  ].join(',');
+}
+
 Future<void> _eventually(bool Function() condition) async {
   for (var attempt = 0; attempt < 300; attempt++) {
     if (condition()) return;
     await Future<void>.delayed(const Duration(milliseconds: 10));
   }
+  _dbg('TIMEOUT ${_debug?.call()}');
   fail('Timed out waiting for profile sync');
 }
 
@@ -364,15 +384,27 @@ void main() {
       final desk = await _side(clock);
       final phone = await _side(clock, enabled: true);
       await _edit(phone, name: 'Ann', photo: _png(1));
-      _connect(phone, desk);
+      final client = _connect(phone, desk);
+      _debug = () =>
+          'posts=${client.posts.length} phone=${phone.store.profile.name}/'
+          '${phone.store.profile.nameEditedMs}/${phone.store.profile.photoPath} '
+          'desk=${desk.store.profile.name}/${desk.store.profile.nameEditedMs}/'
+          '${desk.store.profile.photoPath}';
       await _eventually(() => desk.store.profile.photoPath != null);
+      _dbg('step1 ok ${_debug!()}');
 
+      _dbg('edit name');
       await _edit(phone, name: 'Ann C');
+      _dbg('edit name saved');
       await _eventually(() => desk.store.profile.name == 'Ann C');
+      _dbg('step2 ok');
       expect(await _photo(desk), _png(1));
 
+      _dbg('edit remove');
       await _edit(phone, removePhoto: true);
+      _dbg('edit remove saved');
       await _eventually(() => desk.store.profile.photoPath == null);
+      _dbg('step3 ok');
       expect(desk.store.profile.name, 'Ann C');
     });
 
