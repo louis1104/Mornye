@@ -524,6 +524,20 @@ class _HomeSections extends ConsumerWidget {
           : null;
       // What was heard and the mixes built from it belong to the built-in
       // player; with another app playing, Home keeps to the Library.
+      final newAlbums = reads(HomeSection.newAlbums)
+          ? shelf(loads, homeNewAlbumsProvider) ?? const <LibraryBrowseEntry>[]
+          : const <LibraryBrowseEntry>[];
+      final finishedAlbums = showPlayer && reads(HomeSection.finishedAlbums)
+          ? shelf(loads, homeFinishedAlbumsProvider) ??
+                const <LibraryBrowseEntry>[]
+          : const <LibraryBrowseEntry>[];
+      final favoriteAlbums = reads(HomeSection.favoriteArtistAlbums)
+          ? shelf(loads, homeFavoriteArtistAlbumsProvider) ??
+                const <LibraryBrowseEntry>[]
+          : const <LibraryBrowseEntry>[];
+      final padPoints = reads(HomeSection.albumPad)
+          ? shelf(loads, homeAlbumPadProvider) ?? const <HomeAlbumPadPoint>[]
+          : const <HomeAlbumPadPoint>[];
       final onRepeat = showPlayer && reads(HomeSection.onRepeat)
           ? shelf(loads, homeOnRepeatProvider) ?? const <HomeRepeatTrack>[]
           : const <HomeRepeatTrack>[];
@@ -692,6 +706,42 @@ class _HomeSections extends ConsumerWidget {
             inset: inset,
             shelf: true,
             child: _HomeMixesShelf(mixes: mixes, inset: inset),
+          ),
+        if (newAlbums.isNotEmpty)
+          HomeSection.newAlbums: _HomeSection(
+            title: l10n.homeNewAlbums,
+            inset: inset,
+            shelf: true,
+            child: _HomeLibraryAlbumsShelf(
+              albums: newAlbums,
+              inset: mornye ? inset + 8 : inset,
+            ),
+          ),
+        if (finishedAlbums.isNotEmpty)
+          HomeSection.finishedAlbums: _HomeSection(
+            title: l10n.homeFinishedAlbums,
+            inset: inset,
+            shelf: true,
+            child: _HomeLibraryAlbumsShelf(
+              albums: finishedAlbums,
+              inset: mornye ? inset + 8 : inset,
+            ),
+          ),
+        if (favoriteAlbums.isNotEmpty)
+          HomeSection.favoriteArtistAlbums: _HomeSection(
+            title: l10n.homeFavoriteArtistAlbums,
+            inset: inset,
+            shelf: true,
+            child: _HomeLibraryAlbumsShelf(
+              albums: favoriteAlbums,
+              inset: mornye ? inset + 8 : inset,
+            ),
+          ),
+        if (padPoints.isNotEmpty)
+          HomeSection.albumPad: _HomeSection(
+            title: l10n.homeAlbumPad,
+            inset: inset,
+            child: _HomeAlbumPad(points: padPoints),
           ),
         if (recentlyAdded != null && recentlyAdded.items.isNotEmpty)
           HomeSection.recentlyAdded: _HomeSection(

@@ -12190,6 +12190,67 @@
   "@homeRecentlyPlayed": {
     "description": "Mornye Home: heading of the shelf of what was played lately"
   },
+  "homeNewAlbums": "New in your Library",
+  "@homeNewAlbums": {
+    "description": "Home section header for the newest albums of the Library"
+  },
+  "homeFinishedAlbums": "Albums you finished",
+  "@homeFinishedAlbums": {
+    "description": "Home section header for albums played through lately"
+  },
+  "homeFavoriteArtistAlbums": "From your favorite artists",
+  "@homeFavoriteArtistAlbums": {
+    "description": "Home section header for Library albums of the favorite artists"
+  },
+  "homeAlbumPad": "Pick an album",
+  "@homeAlbumPad": {
+    "description": "Home section header for the pad that picks an album of the Library"
+  },
+  "homeAlbumPadOlder": "Older",
+  "@homeAlbumPadOlder": {
+    "description": "Album pad: the left edge, albums from earlier years"
+  },
+  "homeAlbumPadNewer": "Newer",
+  "@homeAlbumPadNewer": {
+    "description": "Album pad: the right edge, albums from later years"
+  },
+  "homeAlbumPadLong": "Long",
+  "@homeAlbumPadLong": {
+    "description": "Album pad: the top edge, albums with many songs"
+  },
+  "homeAlbumPadShort": "Short",
+  "@homeAlbumPadShort": {
+    "description": "Album pad: the bottom edge, albums with few songs"
+  },
+  "homeAlbumPadRandom": "Pick at random",
+  "@homeAlbumPadRandom": {
+    "description": "Album pad: moves the marker to a random place"
+  },
+  "homeAlbumPadTracks": "{count, plural, =1{1 song} other{{count} songs}}",
+  "@homeAlbumPadTracks": {
+    "description": "Album pad: how many songs the picked album has",
+    "placeholders": {
+      "count": {
+        "type": "int"
+      }
+    }
+  },
+  "homeSectionAboutNewAlbums": "The albums most recently added to your Library",
+  "@homeSectionAboutNewAlbums": {
+    "description": "Edit Home: what the New in your Library section shows"
+  },
+  "homeSectionAboutFinishedAlbums": "Albums you played through in the last weeks, to play again",
+  "@homeSectionAboutFinishedAlbums": {
+    "description": "Edit Home: what the Albums you finished section shows"
+  },
+  "homeSectionAboutFavoriteArtistAlbums": "Albums in your Library by the artists you favorited",
+  "@homeSectionAboutFavoriteArtistAlbums": {
+    "description": "Edit Home: what the From your favorite artists section shows"
+  },
+  "homeSectionAboutAlbumPad": "Touch a pad to pick an album: older to newer, short to long",
+  "@homeSectionAboutAlbumPad": {
+    "description": "Edit Home: what the Pick an album section shows"
+  },
   "homeRecentlyAdded": "Recently added",
   "@homeRecentlyAdded": {
     "description": "Home section header for the newest downloaded and scanned tracks"

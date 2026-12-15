@@ -189,6 +189,7 @@ import 'package:mornye/screens/library_directory_screen.dart';
 
 export 'package:mornye/screens/extension_collection_screens.dart';
 
+part 'home_tab_albums.dart';
 part 'home_tab_context.dart';
 part 'home_tab_desktop.dart';
 part 'home_tab_helpers.dart';

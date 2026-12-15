@@ -120,3 +120,52 @@ class _LibraryPageTabsState extends State<_LibraryPageTabs>
     );
   }
 }
+
+/// A row above the Library's pages that opens the downloads still going,
+/// apart from the titles, while there are any.
+class _LibraryDownloadsLink extends StatelessWidget {
+  const _LibraryDownloadsLink({required this.count, required this.onTap});
+
+  final int count;
+  final VoidCallback onTap;
+
+  @override
+  Widget build(BuildContext context) {
+    final colors = Theme.of(context).colorScheme;
+    return Material(
+      color: colors.secondaryContainer,
+      borderRadius: BorderRadius.circular(16),
+      child: InkWell(
+        borderRadius: BorderRadius.circular(16),
+        onTap: onTap,
+        child: Padding(
+          padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 12),
+          child: Row(
+            children: [
+              AppIcon(
+                Icons.download_for_offline_outlined,
+                color: colors.onSecondaryContainer,
+              ),
+              const SizedBox(width: 12),
+              Expanded(
+                child: Text(
+                  context.l10n.libraryDownloads,
+                  style: Theme.of(context).textTheme.titleSmall?.copyWith(
+                    color: colors.onSecondaryContainer,
+                  ),
+                ),
+              ),
+              Text(
+                '$count',
+                style: Theme.of(context).textTheme.titleSmall?.copyWith(
+                  color: colors.onSecondaryContainer,
+                ),
+              ),
+              AppIcon(Icons.chevron_right, color: colors.onSecondaryContainer),
+            ],
+          ),
+        ),
+      ),
+    );
+  }
+}
