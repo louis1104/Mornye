@@ -37,7 +37,6 @@ class _AlbumWheelScreenState extends ConsumerState<AlbumWheelScreen> {
 
   /// Whether a genre, or any, has been picked: the wheel shows then.
   bool _picked = false;
-  String? _genreKey;
   String _genreName = '';
   List<WheelAlbum> _order = const [];
   int _index = 0;
@@ -65,7 +64,6 @@ class _AlbumWheelScreenState extends ConsumerState<AlbumWheelScreen> {
     _controller?.dispose();
     setState(() {
       _picked = true;
-      _genreKey = key;
       _genreName = name;
       _order = albums;
       _index = 0;
