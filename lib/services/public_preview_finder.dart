@@ -51,10 +51,8 @@ Map<String, dynamic> _map(Object? value) =>
 
 final _catalogues = <_Catalogue>[
   _Catalogue(
-    search: (term) => Uri.https('api.deezer.com', '/search', {
-      'q': term,
-      'limit': '15',
-    }),
+    search: (term) =>
+        Uri.https('api.deezer.com', '/search', {'q': term, 'limit': '15'}),
     byIsrc: (isrc) => Uri.https('api.deezer.com', '/track/isrc:$isrc'),
     rows: (json) => json is Map && json['data'] != null
         ? _maps(json['data'])

@@ -58,10 +58,7 @@ void main() {
               },
             ]),
     );
-    expect(
-      await finder.findSong(title: 'Creep', artist: 'Radiohead'),
-      isNull,
-    );
+    expect(await finder.findSong(title: 'Creep', artist: 'Radiohead'), isNull);
   });
 
   test('the second catalogue answers when the first has no preview', () async {

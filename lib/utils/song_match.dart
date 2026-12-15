@@ -87,10 +87,9 @@ double searchPlausibility(
     query,
   ).split(' ').where((word) => word.isNotEmpty).toList();
   if (words.isEmpty) return 1;
-  final haystack = foldForMatch('$name $artist $album $extra')
-      .split(' ')
-      .where((w) => w.isNotEmpty)
-      .toSet();
+  final haystack = foldForMatch(
+    '$name $artist $album $extra',
+  ).split(' ').where((w) => w.isNotEmpty).toSet();
   var found = 0;
   for (var i = 0; i < words.length; i++) {
     final word = words[i];
