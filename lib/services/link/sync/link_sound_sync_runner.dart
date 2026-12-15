@@ -325,6 +325,8 @@ class LinkPreferenceSyncRunner extends Notifier<void> {
     };
     try {
       final mine = await sync.exchange(const []);
+      // ignore: avoid_print
+      print('DBG ${DateTime.now().millisecondsSinceEpoch % 100000} run force=$force captured=${mine.captured}');
       if (!force && mine.captured == 0) return;
       final body = {
         'device': mine.device,
@@ -349,6 +351,8 @@ class LinkPreferenceSyncRunner extends Notifier<void> {
       );
       if (carrier != null) (items, _) = await carrier.receive(reply, items);
       final applied = await sync.exchange(items);
+      // ignore: avoid_print
+      print('DBG ${DateTime.now().millisecondsSinceEpoch % 100000} tail captured=${applied.captured} applied=${applied.applied}');
       if (applied.applied > 0) {
         _log.i('Applied ${applied.applied} $label from the computer');
       }
