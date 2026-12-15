@@ -5009,6 +5009,92 @@
   "@libraryLoudnessDone": {
     "description": "Snackbar when no song of the Library lacks ReplayGain tags"
   },
+  "streamProbeTitle": "Full-length stream test",
+  "@streamProbeTitle": {
+    "description": "Title of the page that tests whether a streaming source gives whole songs"
+  },
+  "streamProbeSubtitle": "Looks for eight songs of your Library and reads each stream to its end",
+  "@streamProbeSubtitle": {
+    "description": "Subtitle of the stream test button"
+  },
+  "streamProbeRun": "Run the test",
+  "@streamProbeRun": {
+    "description": "Button that starts the stream test"
+  },
+  "streamProbeRunning": "Testing...",
+  "@streamProbeRunning": {
+    "description": "Button label while the stream test runs"
+  },
+  "streamProbeEmpty": "Your Library has no downloaded or scanned song of a minute or more",
+  "@streamProbeEmpty": {
+    "description": "Stream test: nothing to test"
+  },
+  "streamProbeResults": "Results",
+  "@streamProbeResults": {
+    "description": "Heading of the stream test results"
+  },
+  "streamProbeSummary": "{full} of {total} streams were whole",
+  "@streamProbeSummary": {
+    "description": "Stream test summary",
+    "placeholders": {
+      "full": {
+        "type": "int"
+      },
+      "total": {
+        "type": "int"
+      }
+    }
+  },
+  "streamProbeFull": "Whole song",
+  "@streamProbeFull": {
+    "description": "Stream test verdict: every byte arrived"
+  },
+  "streamProbeWrongLength": "Found, but not as long as the song",
+  "@streamProbeWrongLength": {
+    "description": "Stream test verdict: a listing exists with another length"
+  },
+  "streamProbeTruncated": "Cut short: the stream ended early",
+  "@streamProbeTruncated": {
+    "description": "Stream test verdict: fewer bytes than announced"
+  },
+  "streamProbeNoMatch": "Nothing found for this song",
+  "@streamProbeNoMatch": {
+    "description": "Stream test verdict: no listing matches"
+  },
+  "streamProbeFailed": "The search or the stream failed",
+  "@streamProbeFailed": {
+    "description": "Stream test verdict: an error"
+  },
+  "streamProbeFound": "Found: {title} ({found} s, your file {song} s)",
+  "@streamProbeFound": {
+    "description": "Stream test: the listing found and the two lengths",
+    "placeholders": {
+      "title": {
+        "type": "String"
+      },
+      "found": {
+        "type": "String"
+      },
+      "song": {
+        "type": "String"
+      }
+    }
+  },
+  "streamProbeBytes": "{received} of {expected} MB, {format}",
+  "@streamProbeBytes": {
+    "description": "Stream test: bytes read against bytes announced",
+    "placeholders": {
+      "received": {
+        "type": "String"
+      },
+      "expected": {
+        "type": "String"
+      },
+      "format": {
+        "type": "String"
+      }
+    }
+  },
   "libraryPlaybackNormalization": "Volume normalization",
   "@libraryPlaybackNormalization": {
     "description": "Toggle title for ReplayGain playback normalization in the built-in player"
