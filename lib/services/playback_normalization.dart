@@ -54,10 +54,7 @@ class PlaybackNormalizationCache {
         : peak != null && peak > 0
         ? min(maxBoostVolume, max(1.0, 1.0 / peak))
         : maxBoostVolume;
-    return pow(
-      10.0,
-      (gain + preampDb) / 20.0,
-    ).toDouble().clamp(0.0, ceiling);
+    return pow(10.0, (gain + preampDb) / 20.0).toDouble().clamp(0.0, ceiling);
   }
 
   /// The highest volume [boost] allows: +12 dB, the equalizer's input range.
@@ -66,11 +63,7 @@ class PlaybackNormalizationCache {
   Future<
     ({double? track, double? album, double? trackPeak, double? albumPeak})?
   >
-  _gainsFor(
-    String path, {
-    String? cacheKey,
-    String? displayName,
-  }) async {
+  _gainsFor(String path, {String? cacheKey, String? displayName}) async {
     final key = cacheKey ?? path;
     final cached = _gains[key];
     if (cached != null) return cached;

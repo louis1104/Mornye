@@ -37,13 +37,15 @@ Future<List<UnifiedLibraryItem>> loadLibraryItemsWithoutReplayGain({
       final source = row['source'] as String? ?? '';
       final json = Map<String, dynamic>.from(row['item'] as Map);
       if (source == 'local') {
-        items.add(UnifiedLibraryItem.fromLocalLibrary(
-          LocalLibraryItem.fromJson(json),
-        ));
+        items.add(
+          UnifiedLibraryItem.fromLocalLibrary(LocalLibraryItem.fromJson(json)),
+        );
       } else if (source == 'downloaded') {
-        items.add(UnifiedLibraryItem.fromDownloadHistory(
-          DownloadHistoryItem.fromJson(json),
-        ));
+        items.add(
+          UnifiedLibraryItem.fromDownloadHistory(
+            DownloadHistoryItem.fromJson(json),
+          ),
+        );
       }
     }
     if (page.rows.length < _loudnessScanPageSize) break;
