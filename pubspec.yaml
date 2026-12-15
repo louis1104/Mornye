@@ -121,6 +121,9 @@ dependencies:
   smtc_windows: ^1.1.0
 
 dependency_overrides:
+  # youtube_explode_dart asks for xml 6 and uses it only to read captions;
+  # the app's own code is on xml 7.
+  xml: ^7.1.0
   # Keep Android NSD callback cleanup safe when Mornye Link loses a peer.
   bonsoir_android:
     path: third_party/bonsoir_android
