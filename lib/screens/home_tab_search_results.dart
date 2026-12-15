@@ -933,7 +933,7 @@ extension _HomeTabSearchResultsUI on _HomeTabState {
   String _getSearchHint() {
     final settings = ref.read(settingsProvider);
     final extState = ref.read(extensionProvider);
-    final searchProvider = HomeSearchProviderPolicy.resolveProvider(
+    final searchProvider = HomeSearchProviderPolicy.resolveSearchTarget(
       settings.searchProvider,
       extState.extensions,
     );

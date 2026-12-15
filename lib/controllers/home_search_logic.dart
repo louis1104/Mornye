@@ -169,6 +169,18 @@ class HomeSearchProviderPolicy {
     return defaultExtension(extensions)?.id;
   }
 
+  /// What a search is run against: [allSourcesSearchId] when it asks every
+  /// source at once, otherwise the extension [resolveProvider] picks.
+  static String? resolveSearchTarget(
+    String? explicitSearchProvider,
+    List<Extension> extensions,
+  ) {
+    if (searchesAllSources(explicitSearchProvider, extensions)) {
+      return allSourcesSearchId;
+    }
+    return resolveProvider(explicitSearchProvider, extensions);
+  }
+
   static bool hasProvider(
     String? explicitSearchProvider,
     List<Extension> extensions,
@@ -186,7 +198,9 @@ class HomeSearchProviderPolicy {
     }
 
     final canonicalFilter = canonicalFilterId(filter);
-    if (currentSearchProvider == null || currentSearchProvider.isEmpty) {
+    if (currentSearchProvider == null ||
+        currentSearchProvider.isEmpty ||
+        currentSearchProvider == allSourcesSearchId) {
       return switch (canonicalFilter) {
         'track' || 'artist' || 'album' || 'playlist' => canonicalFilter,
         _ => null,

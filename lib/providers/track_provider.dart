@@ -4,6 +4,7 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:mornye/models/track.dart';
 import 'package:mornye/models/artist_concert.dart';
 import 'package:mornye/services/extension_link_resolver.dart';
+import 'package:mornye/services/merged_search.dart';
 import 'package:mornye/services/platform_bridge.dart';
 import 'package:mornye/utils/logger.dart';
 import 'package:mornye/utils/string_utils.dart';
@@ -357,6 +358,14 @@ class TrackNotifier extends Notifier<TrackState> {
     final settings = ref.read(settingsProvider);
     final extensionState = ref.read(extensionProvider);
 
+    if (searchesAllSources(
+      settings.searchProvider,
+      extensionState.extensions,
+    )) {
+      await searchAllSources(query, selectedFilter: requestFilter);
+      return;
+    }
+
     String? resolvedProvider;
     final explicitProvider = settings.searchProvider?.trim();
     if (explicitProvider != null && explicitProvider.isNotEmpty) {
@@ -454,6 +463,108 @@ class TrackNotifier extends Notifier<TrackState> {
       );
     }
   }
+
+  /// How long one source may take before the others' answers are shown
+  /// without it.
+  static const _sourceTimeout = Duration(seconds: 12);
+
+  /// Searches every source that can at once and shows one list: listings that
+  /// do not answer the search are dropped, and what several sources have is
+  /// shown once. Answers appear as the sources give them.
+  Future<void> searchAllSources(String query, {String? selectedFilter}) async {
+    final requestId = ++_currentRequestId;
+    final currentFilter = selectedFilter ?? state.selectedSearchFilter;
+    final kind = currentFilter == null || currentFilter == 'all'
+        ? null
+        : canonicalExtensionSearchFilterId(currentFilter);
+    final sources = mergeableSearchExtensions(
+      ref.read(extensionProvider).extensions,
+    );
+
+    state = TrackState(
+      isLoading: true,
+      hasSearchText: state.hasSearchText,
+      isShowingRecentAccess: state.isShowingRecentAccess,
+      selectedSearchFilter: currentFilter,
+    );
+
+    final answers = <int, SourceAnswer>{};
+    final failures = <Object>[];
+    var pending = sources.length;
+
+    void publish() {
+      if (!_isRequestValid(requestId)) return;
+      final order = answers.keys.toList()..sort();
+      final merged = MergedSearch.merge(query, [
+        for (final index in order) answers[index]!,
+      ]);
+      final allFailed = pending == 0 && failures.length == sources.length;
+      state = TrackState(
+        tracks: merged,
+        isLoading: pending > 0,
+        error: allFailed && merged.isEmpty ? failures.first.toString() : null,
+        hasSearchText: state.hasSearchText,
+        isShowingRecentAccess: state.isShowingRecentAccess,
+        selectedSearchFilter: currentFilter,
+      );
+    }
+
+    await Future.wait([
+      for (var index = 0; index < sources.length; index++)
+        () async {
+          final source = sources[index];
+          try {
+            final filterId = kind == null
+                ? null
+                : source.searchBehavior?.filterIdForKind(kind);
+            // A source that declares filters but has none for this kind has
+            // nothing to give for it.
+            final declaresFilters =
+                source.searchBehavior?.filters.isNotEmpty ?? false;
+            if (kind != null && declaresFilters && filterId == null) {
+              answers[index] = (sourceId: source.id, tracks: const <Track>[]);
+              return;
+            }
+            final results = await PlatformBridge.customSearchWithExtension(
+              source.id,
+              query,
+              options: filterId == null ? null : {'filter': filterId},
+              cancelPrevious: true,
+            ).timeout(_sourceTimeout);
+            final tracks = <Track>[];
+            for (final result in results) {
+              try {
+                final track = Track.fromBackendMap(result, source: source.id);
+                if (_isOfKind(track, kind)) tracks.add(track);
+              } catch (error) {
+                _log.e('Failed to parse a ${source.id} result: $error', error);
+              }
+            }
+            answers[index] = (sourceId: source.id, tracks: tracks);
+          } catch (error) {
+            _log.w('Search failed in ${source.id}: $error');
+            failures.add(error);
+          } finally {
+            pending--;
+            publish();
+          }
+        }(),
+    ]);
+
+    if (_isRequestValid(requestId)) {
+      _log.i(
+        'Merged search completed: sources=${sources.length}, '
+        'answered=${answers.length}, tracks=${state.tracks.length}',
+      );
+    }
+  }
+
+  /// Whether a result is of the [kind] the search asked for (null: any).
+  static bool _isOfKind(Track track, String? kind) => switch (kind) {
+    null => true,
+    'track' => !track.isCollection,
+    _ => track.itemType == kind,
+  };
 
   Future<void> customSearch(
     String extensionId,

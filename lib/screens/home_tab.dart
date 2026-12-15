@@ -450,7 +450,7 @@ class _HomeTabState extends ConsumerState<HomeTab>
     String? currentSearchProvider,
     List<Extension> extensions,
   ) {
-    final resolvedSearchProvider = HomeSearchProviderPolicy.resolveProvider(
+    final resolvedSearchProvider = HomeSearchProviderPolicy.resolveSearchTarget(
       currentSearchProvider,
       extensions,
     );
@@ -579,12 +579,13 @@ class _HomeTabState extends ConsumerState<HomeTab>
     final extState = ref.read(extensionProvider);
     if (!extState.isInitialized && extState.error == null) return true;
 
-    final searchProvider = HomeSearchProviderPolicy.resolveProvider(
+    final searchProvider = HomeSearchProviderPolicy.resolveSearchTarget(
       settings.searchProvider,
       extState.extensions,
     );
 
     if (searchProvider == null || searchProvider.isEmpty) return false;
+    if (searchProvider == allSourcesSearchId) return true;
 
     final extension = extState.extensions
         .where((e) => e.id == searchProvider && e.enabled)
@@ -660,7 +661,7 @@ class _HomeTabState extends ConsumerState<HomeTab>
     if (!mounted || generation != _searchGeneration) return;
 
     final settings = ref.read(settingsProvider);
-    final searchProvider = HomeSearchProviderPolicy.resolveProvider(
+    final searchProvider = HomeSearchProviderPolicy.resolveSearchTarget(
       settings.searchProvider,
       extState.extensions,
     );
@@ -706,7 +707,11 @@ class _HomeTabState extends ConsumerState<HomeTab>
         searchProvider.isNotEmpty &&
         extState.extensions.any((e) => e.id == searchProvider && e.enabled);
 
-    if (isExtensionEnabled) {
+    if (searchProvider == allSourcesSearchId) {
+      await ref
+          .read(trackProvider.notifier)
+          .searchAllSources(query, selectedFilter: selectedFilter);
+    } else if (isExtensionEnabled) {
       Map<String, dynamic>? options;
       if (selectedFilter != null) {
         options = {'filter': selectedFilter};
@@ -1230,7 +1235,7 @@ class _HomeTabState extends ConsumerState<HomeTab>
   /// Centers the search field with the scope control at the trailing edge.
   Widget _buildDesktopSearchToolbarSliver() {
     final extensions = ref.watch(extensionProvider.select((s) => s.extensions));
-    final providerId = HomeSearchProviderPolicy.resolveProvider(
+    final providerId = HomeSearchProviderPolicy.resolveSearchTarget(
       ref.watch(settingsProvider.select((s) => s.searchProvider)),
       extensions,
     );

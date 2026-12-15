@@ -65,6 +65,48 @@ Extension? defaultSearchExtension(List<Extension> extensions) {
       extensions.where((ext) => ext.enabled && ext.hasCustomSearch).firstOrNull;
 }
 
+/// The id stored as the search provider when a search asks every source at
+/// once.
+const allSourcesSearchId = 'all-sources';
+
+/// Search icons of extensions that find things other than music: their
+/// results do not belong beside songs in a merged search.
+const _nonMusicSearchIcons = {
+  'video',
+  'movie',
+  'podcast',
+  'book',
+  'audiobook',
+};
+
+/// The extensions a search of every source asks: the enabled ones whose
+/// search finds music, the primary one first.
+List<Extension> mergeableSearchExtensions(List<Extension> extensions) {
+  final sources = [
+    for (final ext in extensions)
+      if (ext.enabled &&
+          ext.hasCustomSearch &&
+          !_nonMusicSearchIcons.contains(ext.searchBehavior?.icon))
+        ext,
+  ];
+  return [
+    ...sources.where((ext) => ext.searchBehavior?.primary == true),
+    ...sources.where((ext) => ext.searchBehavior?.primary != true),
+  ];
+}
+
+/// Whether a search with the stored choice [explicit] asks every source at
+/// once: when the person chose that, or chose nothing (or a source that is
+/// gone) and several sources can search.
+bool searchesAllSources(String? explicit, List<Extension> extensions) {
+  if (mergeableSearchExtensions(extensions).length < 2) return false;
+  final chosen = explicit?.trim() ?? '';
+  if (chosen.isEmpty || chosen == allSourcesSearchId) return true;
+  return !extensions.any(
+    (ext) => ext.enabled && ext.hasCustomSearch && ext.id == chosen,
+  );
+}
+
 class Extension {
   final String id;
   final String name;

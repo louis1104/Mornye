@@ -16015,5 +16015,9 @@
   "linkPairRequestCancelled": "The request was cancelled.",
   "@linkPairRequestCancelled": {
     "description": "Mornye Link pairing: the pairing request was stopped on this phone before the other device answered"
+  },
+  "searchAllSources": "All sources",
+  "@searchAllSources": {
+    "description": "Search source menu: search every enabled source at once and show one merged list"
   }
 }
