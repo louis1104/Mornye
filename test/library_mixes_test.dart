@@ -860,10 +860,10 @@ void main() {
 
     test('a subgenre is the genre just under its family', () {
       expect(librarySubgenres('Shoegaze').map((n) => n.name), ['Shoegaze']);
-      expect(
-        librarySubgenres('shoegazing; Post Punk').map((n) => n.name),
-        ['Shoegaze', 'Post-Punk'],
-      );
+      expect(librarySubgenres('shoegazing; Post Punk').map((n) => n.name), [
+        'Shoegaze',
+        'Post-Punk',
+      ]);
       expect(librarySubgenres('Rock Opera').map((n) => n.name), ['Art Rock']);
       expect(librarySubgenres('Rock'), isEmpty);
       expect(librarySubgenres('Reggae'), isEmpty);

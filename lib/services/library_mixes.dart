@@ -862,11 +862,7 @@ class _MixBuilder {
     );
     // Subgenres come last too, so the mixes before them stay as they were,
     // and open the shelf's turns just after the discoveries.
-    final subgenres = make(
-      _subgenreOrder(),
-      _subgenreMix,
-      _maxSubgenreMixes,
-    );
+    final subgenres = make(_subgenreOrder(), _subgenreMix, _maxSubgenreMixes);
     // Every kind gets a turn before any gets more, so a full shelf is
     // varied before it is deep.
     final mixes = [
@@ -1076,9 +1072,10 @@ class _MixBuilder {
     for (final song in songs) {
       final tag = tagsById[song.id] ?? '';
       for (final node in byTag[tag] ??= librarySubgenres(tag)) {
-        found.putIfAbsent(node.key, () => (node: node, songs: [])).songs.add(
-          song,
-        );
+        found
+            .putIfAbsent(node.key, () => (node: node, songs: []))
+            .songs
+            .add(song);
       }
     }
     return {
