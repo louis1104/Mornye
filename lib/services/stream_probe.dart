@@ -106,6 +106,7 @@ class StreamProbe {
   void close() => _yt.close();
 
   Future<StreamProbeResult> run(StreamProbeTrack track) async {
+    var step = 'search';
     try {
       final found = await _yt.search.search('${track.artist} ${track.title}');
       final listings = [
@@ -126,6 +127,7 @@ class StreamProbe {
         );
       }
       final video = found[index];
+      step = 'stream list';
       final manifest = await _yt.videos.streams.getManifest(
         video.id,
         ytClients: [YoutubeApiClient.androidVr, YoutubeApiClient.safari],
@@ -147,6 +149,7 @@ class StreamProbe {
         );
       }
       final expected = best.size.totalBytes;
+      step = 'download';
       var received = 0;
       await for (final chunk in _yt.videos.streams.get(best)) {
         received += chunk.length;
@@ -172,7 +175,7 @@ class StreamProbe {
       return StreamProbeResult(
         track: track,
         verdict: StreamProbeVerdict.failed,
-        note: error.toString().split('\n').first,
+        note: '$step: ${error.toString().split('\n').first}',
       );
     }
   }
