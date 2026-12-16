@@ -157,12 +157,13 @@ final homeRecentlyPlayedProvider =
 /// Albums read for the day's picks; a larger Library moves the window daily.
 const _homeAlbumPool = 300;
 
-/// Where the day's window starts among [albumCount] albums.
+/// Where the day's window of [pool] albums starts among [albumCount] albums.
 @visibleForTesting
-int homeLibraryAlbumPoolOffset(int albumCount, String day) =>
-    albumCount <= _homeAlbumPool
-    ? 0
-    : stableTextHash(day) % (albumCount - _homeAlbumPool + 1);
+int homeLibraryAlbumPoolOffset(
+  int albumCount,
+  String day, {
+  int pool = _homeAlbumPool,
+}) => albumCount <= pool ? 0 : stableTextHash(day) % (albumCount - pool + 1);
 
 /// The day's albums from [pool]. Each album has its own place in the day's
 /// order, so a Library change swaps a cover instead of the whole shelf.

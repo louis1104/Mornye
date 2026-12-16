@@ -11,6 +11,7 @@ import 'package:mornye/services/sqlite_helpers.dart' show normalizeLookupText;
 import 'package:mornye/utils/artist_utils.dart' show splitArtistTagValues;
 import 'package:mornye/utils/file_access.dart'
     show isContentUri, stripCueTrackSuffix;
+import 'package:mornye/utils/genre_taxonomy.dart';
 
 /// A Library with fewer playable songs than this gets no mixes.
 const libraryMixMinLibrary = 30;
@@ -34,7 +35,7 @@ const _maxArtistMixes = 2;
 const _minAnchorSongs = 5;
 
 /// The artists played most that the day's artist mixes are picked from.
-const _anchorChoices = 4;
+const _anchorChoices = 8;
 
 /// The artists played most whose unplayed songs make the Deep Cuts mix.
 const _deepCutArtists = 10;
@@ -75,7 +76,17 @@ const _maxOverlap = 0.6;
 const _maxRadios = 2;
 
 /// The artists played most that the day's stations are seeded from.
-const _radioChoices = 6;
+const _radioChoices = 10;
+
+/// The most subgenre mixes (such as Shoegaze, under Rock) a shelf holds, and
+/// how many of the subgenres played most they are picked from each day.
+const _maxSubgenreMixes = 2;
+const _subgenreChoices = 6;
+
+/// The genres played most that always get a mix, and how many of the ones
+/// after them take turns for the other places of the shelf.
+const _steadyGenres = 2;
+const _genreTurns = 7;
 
 /// Songs the artist a station is named after needs.
 const _minRadioSeedSongs = 8;
@@ -582,6 +593,39 @@ String? libraryGenreFamilyLabel(String key) {
 /// its own family, `tag:` and its normalized words.
 List<String> libraryGenreFamilies(String? tag) => _familiesOf(tag, null);
 
+/// The subgenres a tag such as `Shoegaze; Rock` names, from Mornye's genre
+/// list, each once: the genre or subgenre just under its family, so `Rock
+/// Opera` counts as `Art Rock`. A family itself (`Rock`, `Reggae`), a name
+/// the list does not know and a tag that is only numbers name none.
+List<GenreNode> librarySubgenres(String? tag) {
+  final protected = (tag ?? '')
+      .replaceAll(_rhythmAndBlues, 'RnB')
+      .replaceAll(_drumAndBass, 'DnB');
+  final found = <GenreNode>[];
+  for (final part in protected.split(_tagSeparators)) {
+    final text = part.trim();
+    if (text.isEmpty || text.length > 40 || _numeric.hasMatch(text)) continue;
+    final node = GenreTaxonomy.shipped.find(text);
+    if (node == null || node.depth < 1) continue;
+    final level = node.path[min(node.depth, 2)];
+    if (_isFamilyName(level.name) || found.contains(level)) continue;
+    found.add(level);
+  }
+  return found;
+}
+
+/// Whether [name] is what a broad family is called, such as `Reggae`, so a
+/// mix of it would only repeat the family's own.
+bool _isFamilyName(String name) {
+  final text = name.toLowerCase().replaceAll(_nonWord, '');
+  for (final (key, label, _) in _genreFamilies) {
+    if (key == text || label.toLowerCase().replaceAll(_nonWord, '') == text) {
+      return true;
+    }
+  }
+  return false;
+}
+
 List<String> _familiesOf(String? tag, Map<String, String>? labels) {
   final protected = (tag ?? '')
       .replaceAll(_rhythmAndBlues, 'RnB')
@@ -768,13 +812,20 @@ class _MixBuilder {
 
     final favorites = make([_favorites], (build) => build(), 1);
     final ranked = _families();
+    // The genres played most lead; the next ones take turns by day.
+    final order = [
+      ...ranked.take(_steadyGenres),
+      ...(ranked.skip(_steadyGenres).take(_genreTurns).toList()
+        ..shuffle(_random(LibraryMixKind.genre, 'turns'))),
+      ...ranked.skip(_steadyGenres + _genreTurns),
+    ];
     final tried = <String>{};
     LibraryMix? genreMix(String family) {
       tried.add(family);
       return _genreMix(family);
     }
 
-    final genres = make(ranked, genreMix, _maxGenreMixes);
+    final genres = make(order, genreMix, _maxGenreMixes);
     final found = make(
       [_fresh, _rediscover, _discover, _deepCuts, _yearMix],
       (build) => build(),
@@ -809,12 +860,20 @@ class _MixBuilder {
       _radio,
       _maxRadios,
     );
+    // Subgenres come last too, so the mixes before them stay as they were,
+    // and open the shelf's turns just after the discoveries.
+    final subgenres = make(
+      _subgenreOrder(),
+      _subgenreMix,
+      _maxSubgenreMixes,
+    );
     // Every kind gets a turn before any gets more, so a full shelf is
     // varied before it is deep.
     final mixes = [
       ...favorites,
       ...genres.take(_leadGenreMixes),
       ...found,
+      ...subgenres.take(1),
       ...decades.take(1),
       ...artists.take(1),
       ...radios.take(1),
@@ -822,6 +881,7 @@ class _MixBuilder {
       ...decades.skip(1),
       ...artists.skip(1),
       ...radios.skip(1),
+      ...subgenres.skip(1),
       ...extra,
     ].take(libraryMixMaxCount).toList();
     // Favorites lead and the two mixes played most follow. Discoveries, which
@@ -1003,6 +1063,59 @@ class _MixBuilder {
     );
   }
 
+  Map<String, ({GenreNode node, List<PlayableMedia> songs})>? _subgenreIndex;
+
+  /// The songs of each subgenre of the genre list, by its key, with enough
+  /// songs for a mix. A song tagged with several subgenres is in each.
+  Map<String, ({GenreNode node, List<PlayableMedia> songs})> _subgenres() =>
+      _subgenreIndex ??= _readSubgenres();
+
+  Map<String, ({GenreNode node, List<PlayableMedia> songs})> _readSubgenres() {
+    final found = <String, ({GenreNode node, List<PlayableMedia> songs})>{};
+    final byTag = <String, List<GenreNode>>{};
+    for (final song in songs) {
+      final tag = tagsById[song.id] ?? '';
+      for (final node in byTag[tag] ??= librarySubgenres(tag)) {
+        found.putIfAbsent(node.key, () => (node: node, songs: [])).songs.add(
+          song,
+        );
+      }
+    }
+    return {
+      for (final MapEntry(:key, :value) in found.entries)
+        if (value.songs.length >= libraryMixMinSongs) key: value,
+    };
+  }
+
+  /// The subgenres played most, then the larger ones, and a different order
+  /// of the leading few each day.
+  List<String> _subgenreOrder() {
+    final found = _subgenres();
+    double score(String key) =>
+        found[key]!.songs.fold(0.0, (sum, song) => sum + plays(song)) +
+        0.01 * found[key]!.songs.length;
+    final ranked = found.keys.toList()
+      ..sort((a, b) {
+        final order = score(b).compareTo(score(a));
+        return order != 0 ? order : a.compareTo(b);
+      });
+    final leading = ranked.take(_subgenreChoices).toList()
+      ..shuffle(_random(LibraryMixKind.genre, 'subgenres'));
+    return [...leading, ...ranked.skip(_subgenreChoices)];
+  }
+
+  LibraryMix? _subgenreMix(String key) {
+    final found = _subgenres()[key];
+    if (found == null) return null;
+    return _mix(
+      kind: LibraryMixKind.genre,
+      key: 'sub:$key',
+      label: found.node.name,
+      pool: found.songs,
+      seeds: _seeds(found.songs, _random(LibraryMixKind.genre, 'sub:$key')),
+    );
+  }
+
   /// Artists by plays, then by songs, with enough songs to anchor a mix.
   List<String> _anchorArtists() {
     final heard = {
@@ -1032,12 +1145,7 @@ class _MixBuilder {
             artistSongs[artist]!.any((song) => plays(song) > 0))
           artist,
     ].take(_anchorChoices).toList();
-    if (heard.isEmpty) return heard;
-    final start = _random(
-      LibraryMixKind.artist,
-      'rotation',
-    ).nextInt(heard.length);
-    return [...heard.skip(start), ...heard.take(start)];
+    return heard..shuffle(_random(LibraryMixKind.artist, 'rotation'));
   }
 
   LibraryMix? _artistMix(String artist) {
@@ -1073,12 +1181,7 @@ class _MixBuilder {
             artistSongs[artist]!.any((song) => plays(song) > 0))
           artist,
     ].take(_radioChoices).toList();
-    if (heard.isEmpty) return heard;
-    final start = _random(
-      LibraryMixKind.artistRadio,
-      'rotation',
-    ).nextInt(heard.length);
-    return [...heard.skip(start), ...heard.take(start)];
+    return heard..shuffle(_random(LibraryMixKind.artistRadio, 'rotation'));
   }
 
   /// The cosine of two vectors, or null when either is missing or empty.

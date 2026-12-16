@@ -106,6 +106,75 @@ void main() {
     });
   });
 
+  group('shown lately', () {
+    final feed = [
+      ExploreSection(
+        uri: 'feed',
+        title: 'Feed',
+        items: [
+          for (var i = 0; i < 30; i++) _item('p$i'),
+          for (var i = 0; i < 10; i++) _item('a$i', type: 'album'),
+        ],
+      ),
+    ];
+    const day = '2026-11-04-1';
+
+    test('an empty history changes nothing', () {
+      expect(
+        pickTopPicks(feed, day, avoid: const {}).map((item) => item.id),
+        pickTopPicks(feed, day).map((item) => item.id),
+      );
+    });
+
+    test('picks shown lately wait while others are left', () {
+      final first = pickTopPicks(feed, day);
+      final avoid = {for (final item in first) homeTopPickKey(item)};
+      final next = pickTopPicks(feed, day, avoid: avoid);
+      expect(next, hasLength(first.length));
+      expect(next.map(homeTopPickKey).toSet().intersection(avoid), isEmpty);
+    });
+
+    test('they return when too little else is left', () {
+      final few = [
+        ExploreSection(
+          uri: 'few',
+          title: 'Few',
+          items: [for (var i = 0; i < 4; i++) _item('p$i')],
+        ),
+      ];
+      final all = {
+        for (final item in pickTopPicks(few, day)) homeTopPickKey(item),
+      };
+      expect(pickTopPicks(few, day, avoid: all), hasLength(4));
+      final some = {all.first};
+      final picked = pickTopPicks(few, day, avoid: some);
+      expect(picked, hasLength(4));
+      expect(homeTopPickKey(picked.last), all.first);
+    });
+
+    test('the history keeps the newest picks first, each once', () {
+      final history = homeTopPickHistory(
+        ['old|playlist|a', '|playlist|x', 'old|playlist|b'],
+        [_item('x'), _item('y', providerId: 'new')],
+        limit: 4,
+      );
+      expect(history, [
+        '|playlist|x',
+        'new|playlist|y',
+        'old|playlist|a',
+        'old|playlist|b',
+      ]);
+    });
+
+    test('picks last for a part of the day, four parts a day', () {
+      String slot(int hour) => homeTopPicksSlot(DateTime(2026, 11, 4, hour));
+      expect(slot(7), slot(11));
+      expect(slot(7), isNot(slot(13)));
+      expect(slot(13), isNot(slot(19)));
+      expect(int.tryParse(slot(7).replaceAll('-', '')), isNotNull);
+    });
+  });
+
   test('playlist IDs are scoped to their provider', () {
     final picks = pickTopPicks([
       ExploreSection(

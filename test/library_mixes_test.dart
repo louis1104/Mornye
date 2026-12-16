@@ -735,11 +735,11 @@ void main() {
       expect(mixes.where((mix) => mix.kind == LibraryMixKind.artist), isEmpty);
     });
 
-    test('one genre past the five played most joins, a new one each day', () {
+    test('the two genres played most stay, the others take turns', () {
       final songs = _wideLibrary();
-      const leading = ['hiphop', 'rock', 'country', 'electronic', 'folk'];
-      const others = {'jazz', 'metal', 'pop', 'reggae'};
-      final extra = <String>{};
+      const steady = ['hiphop', 'rock'];
+      final seen = <String>{};
+      final fives = <String>{};
       for (var d = 0; d < 12; d++) {
         final genres = [
           for (final mix in buildLibraryMixes(
@@ -751,13 +751,15 @@ void main() {
           ))
             if (mix.kind == LibraryMixKind.genre) mix.key,
         ];
-        expect(genres.toSet(), containsAll(leading));
+        expect(genres.toSet(), containsAll(steady));
+        // Five of the genres played most and one past them.
         expect(genres.length, 6);
-        final added = genres.toSet().difference(leading.toSet()).single;
-        expect(others, contains(added));
-        extra.add(added);
+        seen.addAll(genres);
+        fives.add((genres.toSet().toList()..sort()).join(','));
       }
-      expect(extra.length, greaterThan(1));
+      // Over the days, more than the five leading genres get a mix.
+      expect(seen.length, greaterThan(5));
+      expect(fives.length, greaterThan(1));
     });
 
     test('discoveries take turns with the mixes played less', () {
@@ -833,6 +835,83 @@ void main() {
       final copy = LibraryMix.fromJson(mix.toJson())!;
       expect(copy.toJson(), mix.toJson());
       expect(LibraryMix.fromJson({'kind': 'unknown'}), isNull);
+    });
+  });
+
+  group('subgenres', () {
+    final day = DateTime(2026, 10, 27, 9);
+    bool exists(String _) => true;
+
+    /// Rock and indie under their subgenres' names, so that no subgenre is
+    /// all of its family.
+    List<PlayableMedia> library() => [
+      for (var a = 0; a < 8; a++)
+        for (var s = 0; s < 5; s++) _song('shoe$a-$s', 'Haze $a', 'Shoegaze'),
+      for (var a = 0; a < 8; a++)
+        for (var s = 0; s < 5; s++) _song('dream$a-$s', 'Mist $a', 'Dream Pop'),
+      for (var a = 0; a < 8; a++)
+        for (var s = 0; s < 5; s++)
+          _song('post$a-$s', 'Wire $a', 'Post-Punk; Rock'),
+      for (var a = 0; a < 14; a++)
+        for (var s = 0; s < 6; s++) _song('plain$a-$s', 'Band $a', 'Rock'),
+      for (var a = 0; a < 6; a++)
+        for (var s = 0; s < 6; s++) _song('hh$a-$s', 'Rapper $a', 'Hip-Hop'),
+    ];
+
+    test('a subgenre is the genre just under its family', () {
+      expect(librarySubgenres('Shoegaze').map((n) => n.name), ['Shoegaze']);
+      expect(
+        librarySubgenres('shoegazing; Post Punk').map((n) => n.name),
+        ['Shoegaze', 'Post-Punk'],
+      );
+      expect(librarySubgenres('Rock Opera').map((n) => n.name), ['Art Rock']);
+      expect(librarySubgenres('Rock'), isEmpty);
+      expect(librarySubgenres('Reggae'), isEmpty);
+      expect(librarySubgenres('Sundanese'), isEmpty);
+      expect(librarySubgenres('(17)'), isEmpty);
+      expect(librarySubgenres(null), isEmpty);
+    });
+
+    test('a subgenre with songs enough is a mix named after it', () {
+      const known = {'Shoegaze', 'Dream Pop', 'Post-Punk'};
+      final names = <String>{};
+      for (var d = 0; d < 12; d++) {
+        final mixes = buildLibraryMixes(
+          LibraryMixRequest(
+            songs: library(),
+            at: day.add(Duration(days: d)),
+            exists: exists,
+          ),
+        );
+        final subs = [
+          for (final mix in mixes)
+            if (mix.key.startsWith('sub:')) mix,
+        ];
+        expect(subs.length, lessThanOrEqualTo(2));
+        for (final mix in subs) {
+          expect(mix.kind, LibraryMixKind.genre);
+          expect(mix.songIds.length, greaterThanOrEqualTo(libraryMixMinSongs));
+          expect(known, contains(mix.label));
+          expect(mix.key, 'sub:${mix.label.toLowerCase()}');
+          names.add(mix.label);
+        }
+      }
+      // Not every subgenre is a mix every day, and some are on some day.
+      expect(names, isNotEmpty);
+    });
+
+    test('a family is never a subgenre mix of its own', () {
+      final songs = [
+        for (var a = 0; a < 8; a++)
+          for (var s = 0; s < 5; s++) _song('reg$a-$s', 'Skank $a', 'Reggae'),
+        for (var a = 0; a < 6; a++)
+          for (var s = 0; s < 6; s++) _song('plain$a-$s', 'Band $a', 'Rock'),
+      ];
+      final mixes = buildLibraryMixes(
+        LibraryMixRequest(songs: songs, at: day, exists: exists),
+      );
+      expect(mixes, isNotEmpty);
+      expect(mixes.where((mix) => mix.key.startsWith('sub:')), isEmpty);
     });
   });
 

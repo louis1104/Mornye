@@ -147,6 +147,14 @@ void main() {
       };
       expect(offsets.every((offset) => offset >= 0 && offset <= 700), isTrue);
       expect(offsets.length, greaterThan(1));
+      // A larger window of 400 moves within its own room.
+      final wide = {
+        for (var day = 10; day < 30; day++)
+          homeLibraryAlbumPoolOffset(1000, '2026-11-$day', pool: 400),
+      };
+      expect(wide.every((offset) => offset >= 0 && offset <= 600), isTrue);
+      expect(wide.length, greaterThan(1));
+      expect(homeLibraryAlbumPoolOffset(400, '2026-11-19', pool: 400), 0);
     });
   });
 

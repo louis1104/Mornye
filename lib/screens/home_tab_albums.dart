@@ -6,8 +6,8 @@ const _homeAlbumShelfLimit = 16;
 /// Favorite artists the shelf of their albums reads from, a new few a day.
 const _homeFavoriteArtistsRead = 8;
 
-/// Albums read for the album pad. A larger Library keeps its first ones by
-/// name, which still gives the pad a spread of years and lengths.
+/// Albums read for the album pad. A larger Library moves the window by name
+/// each day, so the pad does not hold the first letters of the alphabet.
 const _homeAlbumPadPool = 400;
 
 /// Fewest albums with a year the pad needs to be worth showing.
@@ -251,11 +251,21 @@ LibraryBrowseEntry? homeAlbumPadPick(
 final homeAlbumPadProvider =
     FutureProvider.autoDispose<List<HomeAlbumPadPoint>>((ref) async {
       final includeLocal = _watchHomeLibrary(ref);
+      final counts = await ref.watch(
+        libraryCountsProvider(
+          LibraryCountsRequest.all(localLibraryEnabled: includeLocal),
+        ).future,
+      );
       final pool = await _homeAlbumsOf(
         QueueLibraryDbQuery(
           includeLocal: includeLocal,
           sortMode: 'a-z',
           limit: _homeAlbumPadPool,
+          offset: homeLibraryAlbumPoolOffset(
+            counts.albumCount,
+            listeningDay(DateTime.now()),
+            pool: _homeAlbumPadPool,
+          ),
         ),
       );
       return homeAlbumPadPoints(pool);
