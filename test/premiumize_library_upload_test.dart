@@ -18,7 +18,7 @@ class _Cloud {
   var _next = 0;
   final created = <String>[];
   final uploads = <String>[];
-  var failUploads = false;
+  bool failUploads = false;
 
   http.Response _json(Object body, [int status = 200]) =>
       http.Response(jsonEncode(body), status);
