@@ -51,10 +51,7 @@ final _audioExtension = RegExp(
   r'\.(flac|mp3|m4a|aac|ogg|oga|opus|wav|aiff?|alac|wma|ape|wv)$',
   caseSensitive: false,
 );
-final _imageExtension = RegExp(
-  r'\.(jpe?g|png|webp)$',
-  caseSensitive: false,
-);
+final _imageExtension = RegExp(r'\.(jpe?g|png|webp)$', caseSensitive: false);
 
 /// What the account says about itself.
 class PremiumizeAccount {
@@ -123,11 +120,7 @@ class PremiumizeClient {
     String path,
     Map<String, String> fields,
   ) async => _decode(
-    await _client.post(
-      Uri.https(_host, path),
-      headers: _headers,
-      body: fields,
-    ),
+    await _client.post(Uri.https(_host, path), headers: _headers, body: fields),
   );
 
   /// Checks the key and tells how the account stands.
@@ -211,9 +204,7 @@ class PremiumizeClient {
           });
     final request = http.MultipartRequest('POST', url)
       ..fields['token'] = token
-      ..files.add(
-        http.MultipartFile('file', counted, length, filename: name),
-      );
+      ..files.add(http.MultipartFile('file', counted, length, filename: name));
     final response = await http.Response.fromStream(
       await _client.send(request),
     );

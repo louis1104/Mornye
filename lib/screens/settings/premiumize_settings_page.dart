@@ -98,7 +98,9 @@ class _PremiumizeSettingsPageState
           : l10n.premiumizeConnectedFree;
     } on Object catch (error) {
       result = l10n.premiumizeCheckFailed(
-        error is PremiumizeException ? error.message : error.runtimeType.toString(),
+        error is PremiumizeException
+            ? error.message
+            : error.runtimeType.toString(),
       );
     } finally {
       client.close();
