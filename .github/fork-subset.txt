@@ -20,3 +20,4 @@ test/merged_search_test.dart
 test/song_match_test.dart
 test/public_preview_finder_test.dart
 test/update_checker_test.dart
+test/exclusive_output_settings_test.dart
