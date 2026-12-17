@@ -12,9 +12,7 @@ import 'package:mornye/services/premiumize_library_upload.dart';
 /// A small stand-in for the account's storage.
 class _Cloud {
   /// folder id -> {name -> entry json}
-  final folders = <String, Map<String, Map<String, Object?>>>{
-    '': {},
-  };
+  final folders = <String, Map<String, Map<String, Object?>>>{'': {}};
   var _next = 0;
   final created = <String>[];
   final uploads = <String>[];
@@ -95,27 +93,29 @@ void main() {
     return f.path;
   }
 
-  test('songs go under the Mornye folder in the folders of the device',
-      () async {
-    final a = await file('one.flac');
-    final b = await file('two.flac');
-    final c = await file('three.flac');
-    final result = await PremiumizeLibraryUploader(client: client).upload([
-      _song(a, 'Artist/Album', 'one.flac'),
-      _song(b, 'Artist/Album', 'two.flac'),
-      _song(c, 'Artist/Other', 'three.flac'),
-    ]);
-    expect(result.saved, 3);
-    expect(result.failed, 0);
-    expect(result.uploaded, [
-      'Mornye/Artist/Album/one.flac',
-      'Mornye/Artist/Album/two.flac',
-      'Mornye/Artist/Other/three.flac',
-    ]);
-    // Each folder is made once.
-    expect(cloud.created, ['Mornye', 'Artist', 'Album', 'Other']);
-    expect(cloud.uploads, ['one.flac', 'two.flac', 'three.flac']);
-  });
+  test(
+    'songs go under the Mornye folder in the folders of the device',
+    () async {
+      final a = await file('one.flac');
+      final b = await file('two.flac');
+      final c = await file('three.flac');
+      final result = await PremiumizeLibraryUploader(client: client).upload([
+        _song(a, 'Artist/Album', 'one.flac'),
+        _song(b, 'Artist/Album', 'two.flac'),
+        _song(c, 'Artist/Other', 'three.flac'),
+      ]);
+      expect(result.saved, 3);
+      expect(result.failed, 0);
+      expect(result.uploaded, [
+        'Mornye/Artist/Album/one.flac',
+        'Mornye/Artist/Album/two.flac',
+        'Mornye/Artist/Other/three.flac',
+      ]);
+      // Each folder is made once.
+      expect(cloud.created, ['Mornye', 'Artist', 'Album', 'Other']);
+      expect(cloud.uploads, ['one.flac', 'two.flac', 'three.flac']);
+    },
+  );
 
   test('a name already there is skipped, even by a new run', () async {
     final a = await file('one.flac');
@@ -131,17 +131,17 @@ void main() {
   test('a lyrics file beside a song goes along', () async {
     final a = await file('one.flac');
     await file('one.lrc', '[00:01.00]hi');
-    await PremiumizeLibraryUploader(client: client).upload([
-      _song(a, 'A', 'one.flac'),
-    ]);
+    await PremiumizeLibraryUploader(
+      client: client,
+    ).upload([_song(a, 'A', 'one.flac')]);
     expect(cloud.uploads, ['one.flac', 'one.lrc']);
   });
 
   test('characters a folder name cannot hold are replaced', () async {
     final a = await file('one.flac');
-    final result = await PremiumizeLibraryUploader(client: client).upload([
-      _song(a, 'AC/DC: Live?/Back', 'one.flac'),
-    ]);
+    final result = await PremiumizeLibraryUploader(
+      client: client,
+    ).upload([_song(a, 'AC/DC: Live?/Back', 'one.flac')]);
     expect(result.saved, 1);
     expect(result.uploaded.single, startsWith('Mornye/AC'));
     expect(cloud.created.any((n) => n.contains(':') || n.contains('?')), false);
