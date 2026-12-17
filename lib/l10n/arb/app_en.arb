@@ -16121,5 +16121,135 @@
   "homeSectionAboutArticles": "Fresh articles from music magazines. They open in your browser.",
   "@homeSectionAboutArticles": {
     "description": "Edit Home: one line on the shelves of music articles"
+  },
+  "premiumizeTitle": "Premiumize cloud",
+  "@premiumizeTitle": {
+    "description": "Settings: title of the page that uploads the Library to a Premiumize account"
+  },
+  "premiumizeSubtitle": "Keep your Library in your Premiumize storage and play it from there",
+  "@premiumizeSubtitle": {
+    "description": "Settings, Playback: one line on the Premiumize page"
+  },
+  "premiumizeKeyTitle": "Account key",
+  "@premiumizeKeyTitle": {
+    "description": "Premiumize: row that sets the key"
+  },
+  "premiumizeKeySaved": "Saved on this device. Tap to change or remove it.",
+  "@premiumizeKeySaved": {
+    "description": "Premiumize: the key is saved"
+  },
+  "premiumizeKeyMissing": "Not set. Copy the API key from your Premiumize account page.",
+  "@premiumizeKeyMissing": {
+    "description": "Premiumize: no key is saved"
+  },
+  "premiumizeKeyField": "API key",
+  "@premiumizeKeyField": {
+    "description": "Premiumize: the key text field"
+  },
+  "premiumizeKeySave": "Save",
+  "@premiumizeKeySave": {
+    "description": "Premiumize: button that saves the key"
+  },
+  "premiumizeKeyRemove": "Remove",
+  "@premiumizeKeyRemove": {
+    "description": "Premiumize: button that removes the saved key"
+  },
+  "premiumizeCheckTitle": "Check the connection",
+  "@premiumizeCheckTitle": {
+    "description": "Premiumize: row that tests the key"
+  },
+  "premiumizeConnectedPremium": "Connected. Premium until {date}.",
+  "@premiumizeConnectedPremium": {
+    "description": "Premiumize: the key works on a premium account",
+    "placeholders": {
+      "date": {
+        "type": "String"
+      }
+    }
+  },
+  "premiumizeConnectedFree": "Connected. This is a free account.",
+  "@premiumizeConnectedFree": {
+    "description": "Premiumize: the key works on a free account"
+  },
+  "premiumizeCheckFailed": "Not connected: {message}",
+  "@premiumizeCheckFailed": {
+    "description": "Premiumize: the key does not work",
+    "placeholders": {
+      "message": {
+        "type": "String"
+      }
+    }
+  },
+  "premiumizeUploadTitle": "Upload this Library",
+  "@premiumizeUploadTitle": {
+    "description": "Premiumize: row that uploads the songs on this device"
+  },
+  "premiumizeUploadSubtitle": "Copies the songs on this device to the Mornye folder of your storage, in the same folders. Nothing is replaced.",
+  "@premiumizeUploadSubtitle": {
+    "description": "Premiumize: what the upload does"
+  },
+  "premiumizeUploading": "Uploading to Premiumize",
+  "@premiumizeUploading": {
+    "description": "Premiumize: notification and row while the upload runs"
+  },
+  "premiumizeUploadProgress": "{done} of {total} songs",
+  "@premiumizeUploadProgress": {
+    "description": "Premiumize: upload progress",
+    "placeholders": {
+      "done": {
+        "type": "int"
+      },
+      "total": {
+        "type": "int"
+      }
+    }
+  },
+  "premiumizeUploadCancel": "Cancel",
+  "@premiumizeUploadCancel": {
+    "description": "Premiumize: button that stops the upload"
+  },
+  "premiumizeUploadDone": "{saved} uploaded, {skipped} already there, {failed} failed",
+  "@premiumizeUploadDone": {
+    "description": "Premiumize: how an upload ended",
+    "placeholders": {
+      "saved": {
+        "type": "int"
+      },
+      "skipped": {
+        "type": "int"
+      },
+      "failed": {
+        "type": "int"
+      }
+    }
+  },
+  "premiumizeUploadStopped": "Stopped: {message}",
+  "@premiumizeUploadStopped": {
+    "description": "Premiumize: why an upload stopped as a whole",
+    "placeholders": {
+      "message": {
+        "type": "String"
+      }
+    }
+  },
+  "premiumizeBrowseTitle": "Play from Premiumize",
+  "@premiumizeBrowseTitle": {
+    "description": "Premiumize: row that opens the uploaded Library"
+  },
+  "premiumizeBrowseSubtitle": "Browse the uploaded Library and stream songs from your storage",
+  "@premiumizeBrowseSubtitle": {
+    "description": "Premiumize: what the browser does"
+  },
+  "premiumizeBrowseEmpty": "Nothing is uploaded yet",
+  "@premiumizeBrowseEmpty": {
+    "description": "Premiumize: the Mornye folder is missing or empty"
+  },
+  "premiumizeBrowseBack": "Back",
+  "@premiumizeBrowseBack": {
+    "description": "Premiumize: row that goes up one folder"
+  },
+  "premiumizeNeedKey": "Save your key first",
+  "@premiumizeNeedKey": {
+    "description": "Premiumize: shown when there is no key"
   }
 }
