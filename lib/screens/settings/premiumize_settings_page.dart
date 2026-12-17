@@ -2,10 +2,8 @@ import 'dart:async';
 
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:material_ui/material_ui.dart';
-import 'package:mornye/controllers/clickable_metadata.dart' show pushPage;
 import 'package:mornye/l10n/l10n.dart';
 import 'package:mornye/providers/premiumize_provider.dart';
-import 'package:mornye/screens/settings/premiumize_library_page.dart';
 import 'package:mornye/services/premiumize_client.dart';
 import 'package:mornye/widgets/app_sliver_header.dart';
 import 'package:mornye/widgets/settings_group.dart';
@@ -198,15 +196,6 @@ class _PremiumizeSettingsPageState
                               notificationTitle: l10n.premiumizeUploading,
                             ),
                       ),
-              ),
-              SettingsItem(
-                icon: Icons.cloud_queue_outlined,
-                title: l10n.premiumizeBrowseTitle,
-                subtitle: l10n.premiumizeBrowseSubtitle,
-                onTap: () => pushPage<void>(
-                  context,
-                  (_) => const PremiumizeLibraryPage(),
-                ),
               ),
             ],
           ),
