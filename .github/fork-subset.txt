@@ -20,3 +20,5 @@ test/merged_search_test.dart
 test/song_match_test.dart
 test/public_preview_finder_test.dart
 test/update_checker_test.dart
+test/premiumize_client_test.dart
+test/premiumize_library_upload_test.dart
