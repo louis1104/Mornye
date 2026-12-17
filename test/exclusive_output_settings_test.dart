@@ -249,6 +249,14 @@ void main() {
     await pump(false);
     expect(findByTooltip('Play preview'), findsOneWidget);
     await pump(true);
+    final probe = ProviderScope.containerOf(
+      tester.element(find.byType(PreviewButton)),
+    );
+    // ignore: avoid_print
+    print(
+      'PROBE desktop=$isDesktopPlatform override=$debugDesktopPlatformOverride '
+      'exclusive=${probe.read(settingsProvider).exclusiveOutput}',
+    );
     expect(findByTooltip('Play preview'), findsNothing);
     expect(tester.takeException(), isNull);
   });
