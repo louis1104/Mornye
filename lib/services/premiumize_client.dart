@@ -166,7 +166,7 @@ class PremiumizeClient {
   Future<String> createFolder(String name, {String? parentId}) async {
     final json = await _post('/api/folder/create', {
       'name': name,
-      if (parentId != null) 'parent_id': parentId,
+      'parent_id': ?parentId,
     });
     final id = json['id']?.toString();
     if (id == null || id.isEmpty) {
