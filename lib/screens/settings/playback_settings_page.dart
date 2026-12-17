@@ -32,7 +32,6 @@ import 'package:mornye/widgets/app_snack_bar.dart';
 import 'package:mornye/services/suggestion_outcomes.dart';
 import 'package:mornye/screens/listening_statistics_screen.dart';
 import 'package:mornye/screens/equalizer_screen.dart';
-import 'package:mornye/screens/settings/premiumize_settings_page.dart';
 import 'package:mornye/screens/settings/stream_probe_page.dart';
 import 'package:mornye/screens/settings/windows_dolby_setting_item.dart';
 import 'package:mornye/theme/app_tokens.dart';
@@ -421,15 +420,6 @@ class _PlaybackSettingsPageState extends ConsumerState<PlaybackSettingsPage>
                   subtitle: context.l10n.streamProbeSubtitle,
                   onTap: () =>
                       pushPage<void>(context, (_) => const StreamProbePage()),
-                ),
-                SettingsItem(
-                  icon: Icons.cloud_sync_outlined,
-                  title: context.l10n.premiumizeTitle,
-                  subtitle: context.l10n.premiumizeSubtitle,
-                  onTap: () => pushPage<void>(
-                    context,
-                    (_) => const PremiumizeSettingsPage(),
-                  ),
                 ),
                 SettingsItem(
                   icon: Icons.equalizer,
