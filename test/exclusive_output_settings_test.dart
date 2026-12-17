@@ -215,6 +215,8 @@ void main() {
   });
 
   testWidgets('exclusive mode hides track previews', (tester) async {
+    // Settings the earlier tests saved must not replace the ones given.
+    SharedPreferences.setMockInitialValues({});
     const track = Track(
       id: 'track-1',
       name: 'Track',
