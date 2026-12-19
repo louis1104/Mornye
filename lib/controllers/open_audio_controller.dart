@@ -3,6 +3,7 @@ import 'dart:io';
 
 import 'package:file_picker/file_picker.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
+import 'package:mornye/controllers/import_opened_audio.dart';
 import 'package:mornye/providers/music_player_provider.dart';
 import 'package:mornye/providers/settings_provider.dart';
 import 'package:mornye/services/audio_file_open_service.dart';
@@ -128,6 +129,12 @@ class OpenAudioController extends Notifier<bool> {
           ),
       ], initialIndex: 0);
       if (!ref.mounted || request != _request) return;
+      unawaited(
+        importOpenedAudio(ref, [
+          for (final file in files)
+            if (!Platform.isIOS) file.source,
+        ]),
+      );
       final oldLeases = _iosLeases.toList();
       _iosLeases.clear();
       if (access != null) {
