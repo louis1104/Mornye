@@ -101,9 +101,7 @@ Future<void> _enrichImported(Ref ref, Set<String> paths) async {
       return settings;
     },
   );
-  const selection = ReEnrichFieldSelection(
-    mode: ReEnrichBatchMode.missingOnly,
-  );
+  const selection = ReEnrichFieldSelection(mode: ReEnrichBatchMode.missingOnly);
   final previews = await runner.preview(
     imported,
     selection,
