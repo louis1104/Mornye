@@ -359,12 +359,17 @@ class TrackNotifier extends Notifier<TrackState> {
         }
       }
 
+      // An extension claimed the link but gave nothing usable.
+      if (await _loadWebPlaylist(url, requestId)) return;
+      if (!_isRequestValid(requestId)) return;
       state = TrackState(
         isLoading: false,
         error: 'url_not_recognized',
         hasSearchText: state.hasSearchText,
       );
     } catch (e) {
+      if (!_isRequestValid(requestId)) return;
+      if (await _loadWebPlaylist(url, requestId)) return;
       if (!_isRequestValid(requestId)) return;
       state = TrackState(
         isLoading: false,
