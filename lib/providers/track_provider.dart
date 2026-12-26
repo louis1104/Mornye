@@ -6,6 +6,8 @@ import 'package:mornye/models/artist_concert.dart';
 import 'package:mornye/services/extension_link_resolver.dart';
 import 'package:mornye/services/merged_search.dart';
 import 'package:mornye/services/platform_bridge.dart';
+import 'package:mornye/services/csv_import_service.dart';
+import 'package:mornye/services/web_playlist_importer.dart';
 import 'package:mornye/utils/logger.dart';
 import 'package:mornye/utils/string_utils.dart';
 import 'package:mornye/utils/editorial_notes.dart';
@@ -185,6 +187,27 @@ class TrackNotifier extends Notifier<TrackState> {
     return const TrackState();
   }
 
+  /// Shows the songs of a public playlist or album link that no extension
+  /// handles, matched to downloadable tracks by title and artist. False when
+  /// the link is not one this app can read.
+  Future<bool> _loadWebPlaylist(String url, int requestId) async {
+    if (!WebPlaylistImporter.canHandle(url)) return false;
+    final playlist = await WebPlaylistImporter().fetch(url);
+    if (playlist == null || !_isRequestValid(requestId)) return false;
+    final matched = await CsvImportService.enrichTracksMetadata(
+      playlist.tracks,
+    );
+    if (!_isRequestValid(requestId)) return true;
+    if (matched.isEmpty) return false;
+    state = TrackState(
+      tracks: matched,
+      isLoading: false,
+      playlistName: playlist.name,
+      coverUrl: playlist.coverUrl,
+    );
+    return true;
+  }
+
   bool _isRequestValid(int requestId) =>
       ref.mounted && requestId == _currentRequestId;
 
@@ -212,6 +235,8 @@ class TrackNotifier extends Notifier<TrackState> {
       }
 
       if (extensionHandler == null) {
+        if (await _loadWebPlaylist(url, requestId)) return;
+        if (!_isRequestValid(requestId)) return;
         state = TrackState(
           isLoading: false,
           error: 'url_not_recognized',
