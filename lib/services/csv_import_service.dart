@@ -91,6 +91,10 @@ class CsvImportService {
     return compute(_hydratePlaylistInBackground, rows);
   }
 
+  /// [rows] matched to downloadable tracks by ISRC or text.
+  static Future<List<Track>> matchRows(List<Track> rows) =>
+      enrichTracksMetadata(rows);
+
   @visibleForTesting
   static Future<List<Track>> enrichTracksMetadata(
     List<Track> tracks, {

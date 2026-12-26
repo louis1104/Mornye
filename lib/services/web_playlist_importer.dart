@@ -160,7 +160,7 @@ class WebPlaylistImporter {
           ),
         );
       }
-      if (body['next'] == null) break;
+      if (body is Map && body['next'] == null) break;
     }
     if (rows.isEmpty) return null;
     final cover = meta['picture_xl'] ?? meta['cover_xl'];

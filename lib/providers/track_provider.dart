@@ -194,9 +194,7 @@ class TrackNotifier extends Notifier<TrackState> {
     if (!WebPlaylistImporter.canHandle(url)) return false;
     final playlist = await WebPlaylistImporter().fetch(url);
     if (playlist == null || !_isRequestValid(requestId)) return false;
-    final matched = await CsvImportService.enrichTracksMetadata(
-      playlist.tracks,
-    );
+    final matched = await CsvImportService.matchRows(playlist.tracks);
     if (!_isRequestValid(requestId)) return true;
     if (matched.isEmpty) return false;
     state = TrackState(
