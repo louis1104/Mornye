@@ -564,7 +564,6 @@ void main() {
       for (final (provider, title) in [
         (libraryMixesProvider, 'Genre'),
         (homeOnRepeatProvider, 'Repeated'),
-        (homeRecommendationsProvider, 'Suggested'),
       ]) {
         expect(find.textContaining('$title 1'), findsOneWidget);
         container.invalidate(provider);
@@ -635,6 +634,8 @@ void main() {
       expect(find.text('Mixes for you'), findsNothing);
       expect(find.text('Continue listening'), findsNothing);
       expect(tester.widget<AppSwitch>(switchOf('Shortcuts')).value, isTrue);
+      // Discover has its own list, further down the page.
+      await tester.scrollUntilVisible(find.text('Recommended for you'), 200);
       expect(
         tester.widget<AppSwitch>(switchOf('Recommended for you')).value,
         isFalse,

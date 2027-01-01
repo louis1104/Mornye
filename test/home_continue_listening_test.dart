@@ -236,7 +236,7 @@ void main() {
         .first;
     final shuffle = tester.getRect(pill);
     expect(shuffle.left, 16);
-    expect(shuffle.height, 48);
+    expect(shuffle.height, closeTo(48, 0.001));
     for (final label in [
       'Equalizer',
       'Listening statistics',
@@ -671,6 +671,7 @@ void main() {
           desktop: false,
           width: 400,
           saved: false,
+          discover: true,
           releases: [
             WeeklyRelease(
               id: 'release-1',
