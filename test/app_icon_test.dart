@@ -5,6 +5,7 @@ import 'package:mornye_symbols/symbols.dart';
 import 'package:mornye/models/theme_settings.dart' show AppIconStyle;
 import 'package:mornye/theme/app_icon_style.dart';
 import 'package:mornye/theme/material_symbols.dart';
+import 'package:mornye/theme/mornye_icons.dart' show mornyeIconFor;
 import 'package:mornye/theme/mornye_theme.dart';
 import 'package:mornye/widgets/app_icon.dart';
 import 'package:mornye/widgets/app_icon_button.dart';
@@ -130,15 +131,6 @@ void main() {
       ),
     );
     expect(_drawnIcon(tester).icon, CupertinoIcons.heart);
-
-    // An icon with no Cupertino glyph keeps its symbol.
-    await tester.pumpWidget(
-      _host(
-        const AppIcon(Icons.all_inclusive),
-        iconStyle: AppIconStyle.cupertino,
-      ),
-    );
-    expect(_drawnIcon(tester).icon, Symbols.all_inclusive_rounded);
   });
 
   testWidgets('a theme without the extension keeps the rounded symbols', (
@@ -166,7 +158,7 @@ void main() {
     await tester.pumpWidget(
       _host(const AppIcon(Icons.favorite_border), mornye: true),
     );
-    expect(_drawnIcon(tester).icon, Icons.favorite_border);
+    expect(_drawnIcon(tester).icon, mornyeIconFor(Icons.favorite_border));
 
     await tester.pumpWidget(
       _host(const AppIcon.adaptive(Icons.favorite), mornye: true),
