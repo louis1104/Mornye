@@ -1,5 +1,4 @@
 # Test files the Fork subset workflow runs, one path per line.
-test/appearance_settings_test.dart
-test/home_recommended_test.dart
 test/home_stage_songs_test.dart
 test/main_shell_rebuild_test.dart
+test/home_recommended_test.dart

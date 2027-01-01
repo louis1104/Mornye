@@ -4,7 +4,8 @@ import 'package:mornye/controllers/clickable_metadata.dart' show pushPage;
 import 'package:mornye/controllers/open_audio_controller.dart';
 import 'package:mornye/services/audio_file_open_service.dart';
 import 'package:device_info_plus/device_info_plus.dart';
-import 'package:flutter/foundation.dart' show ValueListenable, listEquals;
+import 'package:flutter/foundation.dart'
+    show ValueListenable, debugPrint, listEquals;
 import 'package:flutter/gestures.dart' show GestureBinding;
 import 'package:material_ui/material_ui.dart';
 import 'package:mornye/widgets/app_alert_dialog.dart';
@@ -530,6 +531,18 @@ class _MainShellState extends ConsumerState<MainShell>
   void _prepareLibraryWhenIdle(Duration start, [int part = 0]) {
     if (!mounted) return;
     final binding = WidgetsBinding.instance;
+    debugPrint(
+      'PROBE prepare part=$part mornye=${context.isMornye} '
+      'index=$_currentIndex leaving=$_tabLeaving '
+      'clients=${_pageController.hasClients} '
+      'navigator=${_libraryTabNavigatorKey.currentState != null} '
+      'fingers=${_fingers?.length} '
+      'transient=${binding.transientCallbackCount} '
+      'snow=${Snowfall.frameCallbacksOf(context)} '
+      'ahead=${QueueTab.aheadOf(ref)} '
+      'now=${binding.currentFrameTimeStamp} start=$start '
+      'page=${_pageController.hasClients ? _pageController.page : null}',
+    );
     if (context.isMornye ||
         _currentIndex != 0 ||
         _tabLeaving ||
