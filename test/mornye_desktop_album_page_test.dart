@@ -148,7 +148,8 @@ void main() {
     expect(tester.getCenter(artist).dy, closeTo(139, 2));
     // Genre and year under the artist in 12 pt; the counts go under the
     // songs.
-    final genre = find.text('Jazz');
+    // The genre is also a chip under the songs, which the header precedes.
+    final genre = find.text('Jazz').first;
     expect(tester.widget<Text>(genre).style?.fontSize, 12);
     expect(tester.getCenter(genre).dy, closeTo(164, 2));
     expect(find.text('2024'), findsOneWidget);

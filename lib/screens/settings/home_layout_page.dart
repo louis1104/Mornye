@@ -54,6 +54,9 @@ Future<void> confirmHomeReset(BuildContext context, WidgetRef ref) async {
   }
 }
 
+/// Tells the places of Discover apart when they are held as one text.
+const _slotSeparator = '\n';
+
 /// Where the person arranges Home: which sections show and in what order.
 /// Every change applies at once. The Material Home folds into the same list
 /// by itself; Settings, the Mornye style and TV open this page.
@@ -108,14 +111,21 @@ class HomeLayoutPage extends ConsumerWidget {
       radio: radio,
     );
     final computer = home.keepsShortcuts;
-    final layout = ref.watch(settingsProvider.select((s) => s.homeLayout));
     final shelves = ref.watch(extensionFeedShelvesProvider);
     final extensionNames = {
       for (final extension in ref.watch(homeFeedExtensionsProvider))
         extension.id: extension.displayName,
     };
     final shelvesByName = {for (final shelf in shelves) shelf.slotName: shelf};
-    final slots = layout.discoverSlotsWithReading(shelvesByName.keys);
+    // Only the places of Discover, so that a switch of Listen leaves them be.
+    final placed = ref.watch(
+      settingsProvider.select(
+        (s) => s.homeLayout
+            .discoverSlotsWithReading(shelvesByName.keys)
+            .join(_slotSeparator),
+      ),
+    );
+    final slots = placed.isEmpty ? <String>[] : placed.split(_slotSeparator);
     final sectionsByName = HomeSection.values.asNameMap();
     final sections = home.listed(ref.read(settingsProvider).homeLayout);
     final side = wideListInset(context);
@@ -179,15 +189,7 @@ class HomeLayoutPage extends ConsumerWidget {
           icon: Icons.dynamic_feed_outlined,
           title: shelf?.section.title ?? slot,
           subtitle: extensionNames[shelf?.extensionId] ?? '',
-          shown: layout.showsShelf(slot),
-          onShown: (shown) => ref
-              .read(settingsProvider.notifier)
-              .setHomeLayout(
-                ref
-                    .read(settingsProvider)
-                    .homeLayout
-                    .withShelfVisible(slot, shown),
-              ),
+          shelf: slot,
         );
       },
     );
@@ -335,8 +337,7 @@ class _SectionRow extends ConsumerWidget {
   const _SectionRow({
     super.key,
     this.section,
-    this.shown,
-    this.onShown,
+    this.shelf,
     required this.form,
     required this.index,
     required this.first,
@@ -347,10 +348,11 @@ class _SectionRow extends ConsumerWidget {
   });
 
   /// The section the row is of; null for a shelf of an extension's feed,
-  /// which brings [shown] and [onShown] instead.
+  /// which brings its [shelf] instead.
   final HomeSection? section;
-  final bool? shown;
-  final ValueChanged<bool>? onShown;
+
+  /// The place in Discover of the shelf the row is of.
+  final String? shelf;
 
   /// Passed in, since the drag proxy builds outside the form's scope.
   final bool form;
@@ -366,16 +368,21 @@ class _SectionRow extends ConsumerWidget {
   @override
   Widget build(BuildContext context, WidgetRef ref) {
     final section = this.section;
-    final shown =
-        this.shown ??
-        (section != null &&
-            ref.watch(settingsProvider.select((s) => s.homeShows(section))));
+    final shelf = this.shelf;
+    final shown = shelf != null
+        ? ref.watch(
+            settingsProvider.select((s) => s.homeLayout.showsShelf(shelf)),
+          )
+        : section != null &&
+              ref.watch(settingsProvider.select((s) => s.homeShows(section)));
     void onShown(bool visible) {
-      final custom = this.onShown;
-      if (custom != null) return custom(visible);
-      ref
-          .read(settingsProvider.notifier)
-          .setHomeSectionVisible(section!, visible);
+      final notifier = ref.read(settingsProvider.notifier);
+      if (shelf != null) {
+        final layout = ref.read(settingsProvider).homeLayout;
+        notifier.setHomeLayout(layout.withShelfVisible(shelf, visible));
+        return;
+      }
+      notifier.setHomeSectionVisible(section!, visible);
     }
 
     final theme = Theme.of(context);

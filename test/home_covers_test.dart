@@ -853,8 +853,6 @@ void main() {
         'New episodes',
         'Your stations',
         'Finish your collection',
-        'Recommended for you',
-        'New releases',
         'On repeat',
       ]);
       for (final item in [
@@ -863,13 +861,31 @@ void main() {
         'Connected to Example phone',
         'Latest episode',
         'Example station',
-        'Recommended song',
-        'New release',
         'Repeated',
       ]) {
         expect(find.text(item), findsOneWidget, reason: item);
       }
       expect(_key('home-unfinished-fill-albums'), findsOneWidget);
+    });
+
+    testWidgets('the Discover half holds the feeds, apart from Listen', (
+      tester,
+    ) async {
+      await _open(
+        tester,
+        height: 4000,
+        content: everything,
+        layout: const HomeLayout(mode: HomeMode.discover),
+      );
+      expect(tester.takeException(), isNull);
+      expect(
+        _headings(tester),
+        containsAll(['Recommended for you', 'New releases']),
+      );
+      expect(_headings(tester), isNot(contains('Quick play')));
+      for (final item in ['Recommended song', 'New release']) {
+        expect(find.text(item), findsOneWidget, reason: item);
+      }
     });
 
     testWidgets('the ones that ship turned off stay off', (tester) async {
@@ -1136,7 +1152,11 @@ void main() {
     testWidgets('a right click opens the menu of a recommended song', (
       tester,
     ) async {
-      await _open(tester, content: const _Content(everything: true));
+      await _open(
+        tester,
+        content: const _Content(everything: true),
+        layout: const HomeLayout(mode: HomeMode.discover),
+      );
       expect(find.byType(FeedPreviewMark), findsOneWidget);
       await _rightClick(tester, find.text('Recommended song'));
       expect(find.byKey(const ValueKey('song-menu')), findsOneWidget);

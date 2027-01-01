@@ -53,6 +53,10 @@ const _done = ValueKey('home-edit-done');
 const _reset = ValueKey('home-reset');
 
 /// The Material Home with Quick play and Recently added on it.
+/// A phone, with the height that the Listen and Discover switch leaves for the
+/// list on which the handles are.
+const _phone = Size(400, 900);
+
 Future<void> _open(
   WidgetTester tester, {
   bool desktop = false,
@@ -241,7 +245,7 @@ void main() {
   testWidgets('leaving Home cancels an unfinished reorder', (tester) async {
     final visible = ValueNotifier(true);
     addTearDown(visible.dispose);
-    await _open(tester, size: const Size(400, 800), visible: visible);
+    await _open(tester, size: _phone, visible: visible);
     await _edit(tester);
     final before = _at(tester, added);
     final finger = await tester.startGesture(tester.getCenter(_grip(added)));
@@ -264,7 +268,7 @@ void main() {
   testWidgets('a cancelled handle drag restores the saved order', (
     tester,
   ) async {
-    await _open(tester, size: const Size(400, 800));
+    await _open(tester, size: _phone);
     await _edit(tester);
     final before = _at(tester, added);
     final from = tester.getCenter(_grip(added));
@@ -540,7 +544,7 @@ void main() {
 
   testWidgets('a row dragged by its handle moves its section', (tester) async {
     // The height of a phone, on which the list scrolls.
-    await _open(tester, size: const Size(400, 800));
+    await _open(tester, size: _phone);
     expect(
       _top(tester, 'Quick play'),
       lessThan(_top(tester, 'Recently added')),

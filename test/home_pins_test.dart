@@ -145,7 +145,16 @@ Future<void> _open(
 /// Scrolls [label] into view: a phone's pins sit after the shortcuts in a
 /// sideways row.
 Future<void> _reveal(WidgetTester tester, String label) async {
-  await tester.ensureVisible(find.text(label));
+  final target = find.text(label);
+  if (target.evaluate().isEmpty) {
+    // Under the switch between Listen and Discover, and not built yet.
+    await tester.scrollUntilVisible(
+      target,
+      120,
+      scrollable: find.byType(Scrollable).first,
+    );
+  }
+  await tester.ensureVisible(target);
   await _settle(tester);
 }
 
@@ -440,11 +449,11 @@ void main() {
       final pin = tester.element(find.text('Second Album'));
       final vertical = Scrollable.of(pin, axis: Axis.vertical).position;
       await tester.tap(find.text('Second Album'));
-      await tester.scrollUntilVisible(
-        find.text('Edit Home'),
-        220,
-        scrollable: find.byWidget(vertical.context.storageContext.widget),
-      );
+      // Discover takes the shelves of Listen away, as scrolling far enough
+      // does on a longer Home.
+      vertical.jumpTo(0);
+      await _settle(tester);
+      await tester.tap(find.text('Discover'));
       await _settle(tester);
       expect(pin.mounted, isFalse);
       exists.complete(true);

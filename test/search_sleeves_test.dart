@@ -778,8 +778,9 @@ void main() {
       matching: find.text(what),
     );
     expect(enterDoes(_l10n.dialogDownload), findsOneWidget);
-    // These songs have no preview.
-    expect(find.text('Space'), findsNothing);
+    // These songs have no preview of their own, and one is looked up for
+    // them when Space is pressed.
+    expect(find.text('Space'), findsOneWidget);
 
     // Past the six songs stand the artists, whose button opens them.
     for (var i = 0; i < 6; i++) {

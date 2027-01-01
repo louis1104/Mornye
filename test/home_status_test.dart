@@ -344,7 +344,7 @@ void main() {
     test('an open Home counts and picks for the new day after midnight', () {
       TestWidgetsFlutterBinding.ensureInitialized();
       SharedPreferences.setMockInitialValues({
-        'home_top_picks_v3': _picks('2026-11-23', 'Monday album'),
+        'home_top_picks_v3': _picks('2026-11-23-3', 'Monday album'),
       });
       debugHomeDayTurns = true;
       addTearDown(() => debugHomeDayTurns = false);
@@ -372,7 +372,7 @@ void main() {
         SharedPreferences.getInstance().then(
           (prefs) => prefs.setString(
             'home_top_picks_v3',
-            _picks('2026-11-24', 'Tuesday album'),
+            _picks('2026-11-24-0', 'Tuesday album'),
           ),
         );
         time.elapse(const Duration(minutes: 1));

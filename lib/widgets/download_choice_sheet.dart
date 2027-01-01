@@ -243,17 +243,27 @@ class _DownloadChoiceSheetState extends ConsumerState<DownloadChoiceSheet> {
       ),
     );
 
+    // On a page of a menu the way back is in the header, as on every page.
+    final inner = SheetPageScope.innerOf(context) != null;
+    final artist = widget.artist;
     return SafeArea(
       top: false,
       child: Column(
         mainAxisSize: MainAxisSize.min,
         crossAxisAlignment: CrossAxisAlignment.stretch,
         children: [
-          _Header(
-            title: widget.title,
-            artist: widget.artist,
-            cover: widget.cover,
-          ),
+          if (inner) ...[
+            const AppSheetHandle(),
+            SheetPageHeader(
+              title: widget.title,
+              subtitle: artist == null || artist.isEmpty ? null : artist,
+            ),
+          ] else
+            _Header(
+              title: widget.title,
+              artist: widget.artist,
+              cover: widget.cover,
+            ),
           Flexible(
             child: SingleChildScrollView(
               child: Column(
