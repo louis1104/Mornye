@@ -126,7 +126,6 @@ Widget _home({
           homeLayout: discover
               ? const HomeLayout(mode: HomeMode.discover)
               : layout,
-
         ),
       ),
     ),

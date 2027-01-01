@@ -6,6 +6,7 @@ const _homeShelfLimit = 10;
 /// not fill the widest window.
 int _homeSongShelfLimit(Ref ref) =>
     _homeCoversIn(ref) ? 2 * _homeShelfLimit : _homeShelfLimit;
+
 /// Articles on each of the two shelves of music reading.
 const _homeArticlesPerShelf = 10;
 const _homeShelfCoverSize = 120.0;
@@ -1042,7 +1043,9 @@ class _HomeSectionsState extends ConsumerState<_HomeSections> {
             shelf: true,
             child: Consumer(
               builder: (context, ref, _) => _HomeLibraryAlbumsShelf(
-                albums: ref.watch(homeFavoriteArtistAlbumsProvider).value ?? const [],
+                albums:
+                    ref.watch(homeFavoriteArtistAlbumsProvider).value ??
+                    const [],
                 inset: mornye ? inset + 8 : inset,
               ),
             ),

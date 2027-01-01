@@ -108,7 +108,10 @@ class PreviewButton extends ConsumerWidget {
     try {
       await ref
           .read(previewPlayerProvider.notifier)
-          .toggle(link, refresh: () => ref.read(previewLinkRefreshProvider)(track));
+          .toggle(
+            link,
+            refresh: () => ref.read(previewLinkRefreshProvider)(track),
+          );
     } catch (_) {
       if (!context.mounted) return;
       ScaffoldMessenger.of(

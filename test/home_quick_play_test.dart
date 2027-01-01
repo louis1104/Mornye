@@ -332,99 +332,102 @@ void main() {
         // little under its cards to scroll them away. Mornye still has it.
         skip: !mornye,
         (tester) async {
-        final controller = _PendingPlayer();
-        await _open(
-          tester,
-          ProviderScope(
-            overrides: [
-              musicPlayerControllerProvider.overrideWithValue(controller),
-              homeRecommendationsProvider.overrideWith(
-                (ref) async => [for (final song in _nine) song.toTrack()],
-              ),
-            ],
-            child: _home,
-          ),
-          mornye: mornye,
-          height: 440,
-        );
-        final container = ProviderScope.containerOf(
-          tester.element(find.byType(HomeTab)),
-        );
-        final before = container.read(playbackResumeProvider.future);
-        await tester.tap(findByTooltip('Play').first);
-        await tester.pump();
-        expect(controller.requests, 1);
-        final saved = tester.element(find.text('Saved song'));
-        final vertical = await _scrollToEnd(tester, saved);
-        expect(saved.mounted, isTrue);
-        controller.result.complete(true);
-        await _settle(tester);
-        expect(
-          container.read(playbackResumeProvider.future),
-          isNot(same(before)),
-        );
-        expect(saved.mounted, isFalse);
-        vertical.jumpTo(0);
-        await _settle(tester);
-        expect(find.text('Saved song'), findsOneWidget);
-        expect(tester.takeException(), isNull);
-      });
+          final controller = _PendingPlayer();
+          await _open(
+            tester,
+            ProviderScope(
+              overrides: [
+                musicPlayerControllerProvider.overrideWithValue(controller),
+                homeRecommendationsProvider.overrideWith(
+                  (ref) async => [for (final song in _nine) song.toTrack()],
+                ),
+              ],
+              child: _home,
+            ),
+            mornye: mornye,
+            height: 440,
+          );
+          final container = ProviderScope.containerOf(
+            tester.element(find.byType(HomeTab)),
+          );
+          final before = container.read(playbackResumeProvider.future);
+          await tester.tap(findByTooltip('Play').first);
+          await tester.pump();
+          expect(controller.requests, 1);
+          final saved = tester.element(find.text('Saved song'));
+          final vertical = await _scrollToEnd(tester, saved);
+          expect(saved.mounted, isTrue);
+          controller.result.complete(true);
+          await _settle(tester);
+          expect(
+            container.read(playbackResumeProvider.future),
+            isNot(same(before)),
+          );
+          expect(saved.mounted, isFalse);
+          vertical.jumpTo(0);
+          await _settle(tester);
+          expect(find.text('Saved song'), findsOneWidget);
+          expect(tester.takeException(), isNull);
+        },
+      );
     }
 
     for (final shuffle in [false, true]) {
       final action = shuffle ? 'Shuffle library' : 'Quick 1';
-      testWidgets('$action reports failure after its row scrolls away', skip: true, (
-        tester,
-      ) async {
-        final player = _PendingPlayer();
-        final play = Completer<void>();
-        await _open(
-          tester,
-          ProviderScope(
-            overrides: [
-              musicPlayerControllerProvider.overrideWithValue(player),
-              playbackProvider.overrideWith(
-                () => LibraryPlaybackRecorder(pending: play.future),
-              ),
-              homeRecommendationsProvider.overrideWith(
-                (ref) async => [_song('Suggestion').toTrack()],
-              ),
-              homeNewReleasesProvider.overrideWith(
-                (ref) => Stream.value([
-                  WeeklyRelease(
-                    id: 'release',
-                    name: 'Release',
-                    artist: 'Artist',
-                    providerId: 'example',
-                    date: DateTime(2026, 11),
-                  ),
-                ]),
-              ),
-            ],
-            child: _home,
-          ),
-          saved: false,
-          height: 440,
-        );
-        final tile = tester.element(find.text(action));
-        await tester.tap(find.text(action));
-        // The ripple keeps its row until it has gone.
-        await _settle(tester);
-        await _scrollToEnd(tester, tile);
-        expect(tile.mounted, isFalse);
-        if (shuffle) {
-          player.result.complete(false);
-        } else {
-          play.completeError(StateError('File missing'));
-        }
-        await _settle(tester);
-        expect(
-          find.textContaining(
-            shuffle ? 'Your library is empty' : 'Cannot open file',
-          ),
-          findsOneWidget,
-        );
-      });
+      testWidgets(
+        '$action reports failure after its row scrolls away',
+        skip: true,
+        (tester) async {
+          final player = _PendingPlayer();
+          final play = Completer<void>();
+          await _open(
+            tester,
+            ProviderScope(
+              overrides: [
+                musicPlayerControllerProvider.overrideWithValue(player),
+                playbackProvider.overrideWith(
+                  () => LibraryPlaybackRecorder(pending: play.future),
+                ),
+                homeRecommendationsProvider.overrideWith(
+                  (ref) async => [_song('Suggestion').toTrack()],
+                ),
+                homeNewReleasesProvider.overrideWith(
+                  (ref) => Stream.value([
+                    WeeklyRelease(
+                      id: 'release',
+                      name: 'Release',
+                      artist: 'Artist',
+                      providerId: 'example',
+                      date: DateTime(2026, 11),
+                    ),
+                  ]),
+                ),
+              ],
+              child: _home,
+            ),
+            saved: false,
+            height: 440,
+          );
+          final tile = tester.element(find.text(action));
+          await tester.tap(find.text(action));
+          // The ripple keeps its row until it has gone.
+          await _settle(tester);
+          await _scrollToEnd(tester, tile);
+          expect(tile.mounted, isFalse);
+          if (shuffle) {
+            player.result.complete(false);
+          } else {
+            play.completeError(StateError('File missing'));
+          }
+          await _settle(tester);
+          expect(
+            find.textContaining(
+              shuffle ? 'Your library is empty' : 'Cannot open file',
+            ),
+            findsOneWidget,
+          );
+        },
+      );
     }
 
     for (final (device, width, mornye) in [
@@ -440,129 +443,130 @@ void main() {
         // through. It needs a Discover version.
         skip: true,
         (tester) async {
-        final firstSections = [
-          HomeSection.recentlyAdded,
-          HomeSection.quickPlay,
-          HomeSection.recommended,
-          HomeSection.continueListening,
-          HomeSection.newReleases,
-        ];
-        final order = [
-          ...firstSections,
-          ...HomeSection.values.where(
-            (section) => !firstSections.contains(section),
-          ),
-        ];
-        final layout = const HomeLayout()
-            .withOrder(order)
-            .withVisible(HomeSection.topPicks, false);
-        var release = 0;
-        await _open(
-          tester,
-          ProviderScope(
-            overrides: [
-              homeRecentlyAddedProvider.overrideWith(
-                (ref) async => (items: _nine, trackCount: _nine.length),
-              ),
-              homeRecommendationsProvider.overrideWith(
-                (ref) async => [for (final song in _nine) song.toTrack()],
-              ),
-              homeNewReleasesProvider.overrideWith(
-                (ref) => Stream.value([
-                  WeeklyRelease(
-                    id: 'release',
-                    name: 'Last shelf album ${++release}',
-                    artist: 'Artist',
-                    providerId: 'example',
-                    date: DateTime(2026, 11),
-                  ),
-                ]),
-              ),
-            ],
-            child: _home,
-          ),
-          mornye: mornye,
-          width: width,
-          height: 640,
-          settings: _noFeed.copyWith(homeLayout: layout),
-        );
-        const headings = [
-          'Recently added',
-          'Quick play',
-          'Recommended for you',
-          'Continue listening',
-          'New releases',
-        ];
-        expect(
-          headings.where((title) => find.text(title).evaluate().isNotEmpty),
-          [
+          final firstSections = [
+            HomeSection.recentlyAdded,
+            HomeSection.quickPlay,
+            HomeSection.recommended,
+            HomeSection.continueListening,
+            HomeSection.newReleases,
+          ];
+          final order = [
+            ...firstSections,
+            ...HomeSection.values.where(
+              (section) => !firstSections.contains(section),
+            ),
+          ];
+          final layout = const HomeLayout()
+              .withOrder(order)
+              .withVisible(HomeSection.topPicks, false);
+          var release = 0;
+          await _open(
+            tester,
+            ProviderScope(
+              overrides: [
+                homeRecentlyAddedProvider.overrideWith(
+                  (ref) async => (items: _nine, trackCount: _nine.length),
+                ),
+                homeRecommendationsProvider.overrideWith(
+                  (ref) async => [for (final song in _nine) song.toTrack()],
+                ),
+                homeNewReleasesProvider.overrideWith(
+                  (ref) => Stream.value([
+                    WeeklyRelease(
+                      id: 'release',
+                      name: 'Last shelf album ${++release}',
+                      artist: 'Artist',
+                      providerId: 'example',
+                      date: DateTime(2026, 11),
+                    ),
+                  ]),
+                ),
+              ],
+              child: _home,
+            ),
+            mornye: mornye,
+            width: width,
+            height: 640,
+            settings: _noFeed.copyWith(homeLayout: layout),
+          );
+          const headings = [
             'Recently added',
             'Quick play',
-            if (width >= 600 || !mornye) 'Recommended for you',
-          ],
-        );
-        expect(find.textContaining('Last shelf album'), findsNothing);
+            'Recommended for you',
+            'Continue listening',
+            'New releases',
+          ];
+          expect(
+            headings.where((title) => find.text(title).evaluate().isNotEmpty),
+            [
+              'Recently added',
+              'Quick play',
+              if (width >= 600 || !mornye) 'Recommended for you',
+            ],
+          );
+          expect(find.textContaining('Last shelf album'), findsNothing);
 
-        // A new album on a distant shelf leaves the mounted songs alone.
-        final container = ProviderScope.containerOf(
-          tester.element(find.byType(HomeTab)),
-        );
-        final titles = find.textContaining(RegExp(r'^Quick \d'));
-        final before = tester.widgetList<Text>(titles).toList();
-        expect(before, isNotEmpty);
-        container.invalidate(homeNewReleasesProvider);
-        await _settle(tester);
-        expect(release, 2);
-        expect(tester.widgetList<Text>(titles), before);
+          // A new album on a distant shelf leaves the mounted songs alone.
+          final container = ProviderScope.containerOf(
+            tester.element(find.byType(HomeTab)),
+          );
+          final titles = find.textContaining(RegExp(r'^Quick \d'));
+          final before = tester.widgetList<Text>(titles).toList();
+          expect(before, isNotEmpty);
+          container.invalidate(homeNewReleasesProvider);
+          await _settle(tester);
+          expect(release, 2);
+          expect(tester.widgetList<Text>(titles), before);
 
-        final recent = find.byKey(
-          const PageStorageKey(HomeSection.recentlyAdded),
-        );
-        ScrollPosition recentPosition() => tester
-            .state<ScrollableState>(
-              find.descendant(of: recent, matching: find.byType(Scrollable)),
-            )
-            .position;
-        final vertical = Scrollable.of(
-          tester.element(find.text('Recently added')),
-          axis: Axis.vertical,
-        ).position;
-        recentPosition().jumpTo(180);
-        await tester.pump();
-        await tester.scrollUntilVisible(
-          find.text('Last shelf album 2'),
-          260,
-          scrollable: find.byWidget(vertical.context.storageContext.widget),
-        );
-        expect(find.text('Recently added'), findsNothing);
-        vertical.jumpTo(0);
-        await _settle(tester);
-        expect(recentPosition().pixels, 180);
+          final recent = find.byKey(
+            const PageStorageKey(HomeSection.recentlyAdded),
+          );
+          ScrollPosition recentPosition() => tester
+              .state<ScrollableState>(
+                find.descendant(of: recent, matching: find.byType(Scrollable)),
+              )
+              .position;
+          final vertical = Scrollable.of(
+            tester.element(find.text('Recently added')),
+            axis: Axis.vertical,
+          ).position;
+          recentPosition().jumpTo(180);
+          await tester.pump();
+          await tester.scrollUntilVisible(
+            find.text('Last shelf album 2'),
+            260,
+            scrollable: find.byWidget(vertical.context.storageContext.widget),
+          );
+          expect(find.text('Recently added'), findsNothing);
+          vertical.jumpTo(0);
+          await _settle(tester);
+          expect(recentPosition().pixels, 180);
 
-        final settings = container.read(settingsProvider.notifier);
-        settings.setHomeLayout(
-          layout.withOrder([order[1], order[0], ...order.skip(2)]),
-        );
-        await _settle(tester);
-        expect(
-          _top(tester, 'Quick play'),
-          lessThan(_top(tester, 'Recently added')),
-        );
-        expect(recentPosition().pixels, 180);
-        final originalHeight = tester.getSize(recent).height;
-        settings.setHomeSectionVisible(HomeSection.recentlyAdded, false);
-        await tester.pump();
-        await tester.pump(const Duration(milliseconds: 80));
-        final shrinkingHeight = tester.getSize(recent).height;
-        expect(shrinkingHeight, greaterThan(0));
-        expect(shrinkingHeight, lessThan(originalHeight));
-        await _settle(tester);
-        expect(find.text('Recently added'), findsNothing);
-        settings.setHomeSectionVisible(HomeSection.recentlyAdded, true);
-        await _settle(tester);
-        expect(recentPosition().pixels, 180);
-        expect(tester.takeException(), isNull);
-      });
+          final settings = container.read(settingsProvider.notifier);
+          settings.setHomeLayout(
+            layout.withOrder([order[1], order[0], ...order.skip(2)]),
+          );
+          await _settle(tester);
+          expect(
+            _top(tester, 'Quick play'),
+            lessThan(_top(tester, 'Recently added')),
+          );
+          expect(recentPosition().pixels, 180);
+          final originalHeight = tester.getSize(recent).height;
+          settings.setHomeSectionVisible(HomeSection.recentlyAdded, false);
+          await tester.pump();
+          await tester.pump(const Duration(milliseconds: 80));
+          final shrinkingHeight = tester.getSize(recent).height;
+          expect(shrinkingHeight, greaterThan(0));
+          expect(shrinkingHeight, lessThan(originalHeight));
+          await _settle(tester);
+          expect(find.text('Recently added'), findsNothing);
+          settings.setHomeSectionVisible(HomeSection.recentlyAdded, true);
+          await _settle(tester);
+          expect(recentPosition().pixels, 180);
+          expect(tester.takeException(), isNull);
+        },
+      );
     }
 
     testWidgets('Quick play and Recently added update independently', (
@@ -887,38 +891,39 @@ void main() {
       // Recommended for you moved to the Discover half of Home.
       skip: true,
       (tester) async {
-      await _open(
-        tester,
-        ProviderScope(overrides: [recommended], child: _home),
-        width: 1280,
-        saved: false,
-      );
-      expect(tester.takeException(), isNull);
-      final theme = Theme.of(tester.element(find.text('Quick play')));
-      expect(
-        tester.widget<Text>(find.text('Quick play')).style?.fontSize,
-        theme.textTheme.titleLarge?.fontSize,
-      );
-      // A heading that opens a page gives under a press.
-      expect(
-        find.ancestor(
-          of: find.text('Recommended for you'),
-          matching: find.byType(ExpressivePressable),
-        ),
-        findsOneWidget,
-      );
-      expect(tester.getSize(tileOf('Newest').first).width, 148);
-      expect(radiusOf(tester, 'Newest'), 16);
-      await tester.ensureVisible(find.text('Edit Home'));
-      expect(
-        tester
-            .renderObject<RenderParagraph>(find.text('Edit Home'))
-            .text
-            .style
-            ?.color,
-        theme.colorScheme.onSurfaceVariant,
-      );
-    });
+        await _open(
+          tester,
+          ProviderScope(overrides: [recommended], child: _home),
+          width: 1280,
+          saved: false,
+        );
+        expect(tester.takeException(), isNull);
+        final theme = Theme.of(tester.element(find.text('Quick play')));
+        expect(
+          tester.widget<Text>(find.text('Quick play')).style?.fontSize,
+          theme.textTheme.titleLarge?.fontSize,
+        );
+        // A heading that opens a page gives under a press.
+        expect(
+          find.ancestor(
+            of: find.text('Recommended for you'),
+            matching: find.byType(ExpressivePressable),
+          ),
+          findsOneWidget,
+        );
+        expect(tester.getSize(tileOf('Newest').first).width, 148);
+        expect(radiusOf(tester, 'Newest'), 16);
+        await tester.ensureVisible(find.text('Edit Home'));
+        expect(
+          tester
+              .renderObject<RenderParagraph>(find.text('Edit Home'))
+              .text
+              .style
+              ?.color,
+          theme.colorScheme.onSurfaceVariant,
+        );
+      },
+    );
 
     testWidgets('TV keeps its shelf, tiles and grid of shortcuts', (
       tester,

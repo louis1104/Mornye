@@ -85,7 +85,6 @@ Widget _home({
   bool offline = false,
   // A Scaffold is what shows a SnackBar, as the app's own shell does.
   bool scaffold = false,
-
 }) => ProviderScope(
   overrides: [
     if (offline) homeOfflineProvider.overrideWith((ref) => Stream.value(true)),

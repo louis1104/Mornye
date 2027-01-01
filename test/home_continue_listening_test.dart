@@ -133,7 +133,6 @@ Future<void> _open(
       playing: playing,
       items: items,
     ),
-
   );
   await tester.pump();
   await tester.pump();
