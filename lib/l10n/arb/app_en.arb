@@ -24321,5 +24321,38 @@
   "premiumizeNeedKey": "Save your key first",
   "@premiumizeNeedKey": {
     "description": "Premiumize: shown when there is no key"
+  },
+  "downloadChooseSource": "Where from",
+  "@downloadChooseSource": {
+    "description": "Heading of the first step of the download menu: which extension gets the song"
+  },
+  "downloadChooseQuality": "How good",
+  "@downloadChooseQuality": {
+    "description": "Heading of the second step of the download menu: the quality"
+  },
+  "downloadChooseLastUsed": "Last used",
+  "@downloadChooseLastUsed": {
+    "description": "Small word on the quality picked last time from that extension"
+  },
+  "downloadChooseSummary": "You get {quality} from {source}.",
+  "@downloadChooseSummary": {
+    "description": "Line above the Download button saying what it will do",
+    "placeholders": {
+      "quality": {
+        "type": "String"
+      },
+      "source": {
+        "type": "String"
+      }
+    }
+  },
+  "downloadChooseSummarySaved": "Downloads from {source} at your saved quality.",
+  "@downloadChooseSummarySaved": {
+    "description": "Line above the Download button when the extension offers no choice of quality",
+    "placeholders": {
+      "source": {
+        "type": "String"
+      }
+    }
   }
 }

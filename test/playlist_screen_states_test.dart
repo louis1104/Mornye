@@ -14,7 +14,7 @@ import 'package:mornye/screens/playlist_screen.dart';
 import 'package:mornye/services/platform_bridge.dart';
 import 'package:mornye/theme/mornye_theme.dart';
 import 'package:mornye/widgets/cover_viewer.dart';
-import 'package:mornye/widgets/download_from/download_from_sheet.dart';
+import 'package:mornye/widgets/download_choice_sheet.dart';
 import 'package:mornye/widgets/download_service_picker.dart';
 import 'package:mornye/widgets/track_card.dart';
 
@@ -239,21 +239,13 @@ void main() {
       await tester.tap(find.textContaining('Download').last);
       await pumpFrames(tester);
       // As Download all: the source the playlist came from.
-      if (mornye) {
-        final picker = tester.widget<DownloadServicePicker>(
-          find.byType(DownloadServicePicker),
-        );
-        expect(picker.recommendedService, 'example-provider');
-        picker.onSelect('best', 'example');
-      } else {
-        final sheet = tester.widget<DownloadFromSheet>(
-          find.byType(DownloadFromSheet),
-        );
-        expect(sheet.recommended, 'example-provider');
-        sheet.onPicked('best', 'example');
-        await tester.binding.handlePopRoute();
-        await pumpFrames(tester);
-      }
+      final sheet = tester.widget<DownloadChoiceSheet>(
+        find.byType(DownloadChoiceSheet),
+      );
+      expect(sheet.recommended, 'example-provider');
+      sheet.onPicked('best', 'example');
+      await tester.binding.handlePopRoute();
+      await pumpFrames(tester);
       expect(queue.playlists, ['Renamed Playlist']);
       await tester.pumpWidget(const SizedBox());
       await tester.pump(const Duration(seconds: 1));

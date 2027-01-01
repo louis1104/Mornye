@@ -29,6 +29,7 @@ import 'package:mornye/widgets/playlist_pocket/playlist_pocket_sheet.dart';
 import 'package:mornye/widgets/settings_group.dart';
 import 'package:mornye/models/settings.dart';
 import 'package:mornye/widgets/desktop/desktop_sheet_controls.dart';
+import 'package:mornye/widgets/download_choice_sheet.dart';
 import 'package:mornye/widgets/download_service_picker.dart';
 import 'package:mornye/widgets/expressive_button.dart';
 import 'package:mornye/widgets/app_alert_dialog.dart' show AppDialogAction;
@@ -148,7 +149,7 @@ void main() {
   setUp(() => debugDesktopPlatformOverride = true);
   tearDown(() => debugDesktopPlatformOverride = null);
 
-  group('download picker', () {
+  group('download menu', () {
     void open(
       BuildContext context,
       WidgetRef ref,
@@ -160,78 +161,59 @@ void main() {
       onSelect: onSelect,
     );
 
-    testWidgets('Mornye computer lists services and qualities as plain '
-        'rows', (tester) async {
-      (String, String)? chosen;
-      await _pump(
-        tester,
-        mornye: true,
-        open: (context, ref) => open(
-          context,
-          ref,
-          (quality, service) => chosen = (quality, service),
-        ),
-      );
-      final picker = find.byKey(const ValueKey('download-picker-desktop'));
-      expect(picker, findsOneWidget);
-      expect(find.byType(DesktopSheetChoiceRow), findsNWidgets(2));
-      expect(
-        tester.getSize(find.byType(DesktopSheetChoiceRow).first).height,
-        DesktopSheetChoiceRow.height,
-      );
-      expect(find.byType(DesktopPlainRow), findsNWidgets(2));
-      _expectNoFilledButtons(tester, picker);
-      final title = tester.widget<Text>(find.text('Example song'));
-      expect(title.style?.fontSize, 13);
+    for (final mornye in [true, false]) {
+      testWidgets('asks where from and how good, and downloads on the '
+          'button (mornye: $mornye)', (tester) async {
+        (String, String)? chosen;
+        await _pump(
+          tester,
+          mornye: mornye,
+          open: (context, ref) => open(
+            context,
+            ref,
+            (quality, service) => chosen = (quality, service),
+          ),
+        );
+        expect(find.byType(DownloadChoiceSheet), findsOneWidget);
+        expect(find.text('Example song'), findsOneWidget);
+        expect(find.text('Where from'), findsOneWidget);
+        expect(find.text('First source'), findsOneWidget);
+        expect(find.text('Second source'), findsOneWidget);
 
-      // A service row chooses; a quality row downloads from it.
-      await tester.tap(find.text('Second source'));
-      await tester.pump();
-      expect(
-        tester
-            .widget<DesktopSheetChoiceRow>(
-              find.widgetWithText(DesktopSheetChoiceRow, 'Second source'),
-            )
-            .selected,
-        isTrue,
-      );
-      await tester.tap(find.byType(DesktopPlainRow).first);
-      await tester.pumpAndSettle();
-      expect(chosen?.$2, 'second');
-      expect(picker, findsNothing);
-    });
+        await tester.tap(find.text('First source'));
+        await tester.pump();
+        expect(find.text('How good'), findsOneWidget);
+        // Choosing does not download: only the button does.
+        await tester.tap(find.text('MP3 320'));
+        await tester.pump();
+        expect(chosen, isNull);
+        expect(find.text('You get MP3 320 from First source.'), findsOneWidget);
+        await tester.tap(find.byKey(const ValueKey('download-choice-button')));
+        await tester.pumpAndSettle();
+        expect(chosen, ('MP3_320', 'first'));
+        expect(find.byType(DownloadChoiceSheet), findsNothing);
+      });
+    }
 
-    testWidgets('Mornye computer Cancel closes without a choice', (
+    testWidgets('a source without qualities downloads at the saved one', (
       tester,
     ) async {
       (String, String)? chosen;
       await _pump(
         tester,
-        mornye: true,
+        mornye: false,
         open: (context, ref) => open(
           context,
           ref,
           (quality, service) => chosen = (quality, service),
         ),
       );
-      await tester.tap(find.widgetWithText(DesktopPushButton, 'Cancel'));
+      await tester.tap(find.text('Second source'));
+      await tester.pump();
+      expect(find.text('This provider has no quality choices'), findsOneWidget);
+      await tester.tap(find.byKey(const ValueKey('download-choice-button')));
       await tester.pumpAndSettle();
-      expect(find.byType(DownloadServicePicker), findsNothing);
-      expect(chosen, isNull);
-    });
-
-    testWidgets('Material keeps its chips and grouped rows', (tester) async {
-      await _pump(
-        tester,
-        mornye: false,
-        open: (context, ref) => open(context, ref, (_, _) {}),
-      );
-      expect(
-        find.byKey(const ValueKey('download-picker-desktop')),
-        findsNothing,
-      );
-      expect(find.byType(DesktopSheetChoiceRow), findsNothing);
-      expect(find.byType(DesktopPushButton), findsNothing);
+      expect(chosen?.$2, 'second');
     });
   });
 
