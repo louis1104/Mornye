@@ -597,6 +597,11 @@ class _HomeSectionsState extends ConsumerState<_HomeSections> {
       bool hasItems<T>(ProviderListenable<AsyncValue<List<T>>> provider) =>
           populated(provider, (items) => items?.isNotEmpty ?? false);
 
+      // The album shelves do not hold Home back: they come in as they are
+      // read, and Home shows meanwhile.
+      bool arrives<T>(ProviderListenable<AsyncValue<List<T>>> provider) =>
+          ref.watch(provider.select((s) => s.value?.isNotEmpty ?? false));
+
       final hasRecentlyAdded =
           reads(HomeSection.recentlyAdded) &&
           populated(
@@ -610,16 +615,16 @@ class _HomeSectionsState extends ConsumerState<_HomeSections> {
       final picks = refreshed ? HomeSection.mixes : HomeSection.topPicks;
       final takesPicks = mornye || refreshed && showPlayer;
       final hasNewAlbums =
-          reads(HomeSection.newAlbums) && hasItems(homeNewAlbumsProvider);
+          reads(HomeSection.newAlbums) && arrives(homeNewAlbumsProvider);
       final hasFinishedAlbums =
           showPlayer &&
           reads(HomeSection.finishedAlbums) &&
-          hasItems(homeFinishedAlbumsProvider);
+          arrives(homeFinishedAlbumsProvider);
       final hasFavoriteAlbums =
           reads(HomeSection.favoriteArtistAlbums) &&
-          hasItems(homeFavoriteArtistAlbumsProvider);
+          arrives(homeFavoriteArtistAlbumsProvider);
       final hasAlbumPad =
-          reads(HomeSection.albumPad) && hasItems(homeAlbumPadProvider);
+          reads(HomeSection.albumPad) && arrives(homeAlbumPadProvider);
       final dayAlbums =
           takesPicks && reads(picks) ||
               !recordsListening && reads(HomeSection.onRepeat)
