@@ -108,7 +108,7 @@ class HomeLayoutPage extends ConsumerWidget {
       radio: radio,
     );
     final computer = home.keepsShortcuts;
-    final layout = settings.homeLayout;
+    final layout = ref.watch(settingsProvider.select((s) => s.homeLayout));
     final shelves = ref.watch(extensionFeedShelvesProvider);
     final extensionNames = {
       for (final extension in ref.watch(homeFeedExtensionsProvider))
@@ -159,6 +159,7 @@ class HomeLayoutPage extends ConsumerWidget {
         if (section != null) {
           return _SectionRow(
             key: ValueKey(slot),
+            section: section,
             form: form,
             index: index,
             first: first,
@@ -166,10 +167,6 @@ class HomeLayoutPage extends ConsumerWidget {
             icon: homeSectionIcon(section),
             title: homeSectionName(l10n, section),
             subtitle: homeSectionAbout(l10n, section),
-            shown: settings.homeShows(section),
-            onShown: (shown) => ref
-                .read(settingsProvider.notifier)
-                .setHomeSectionVisible(section, shown),
           );
         }
         final shelf = shelvesByName[slot];
@@ -337,7 +334,9 @@ class _HomeLayoutPreview extends ConsumerWidget {
 class _SectionRow extends ConsumerWidget {
   const _SectionRow({
     super.key,
-    required this.section,
+    this.section,
+    this.shown,
+    this.onShown,
     required this.form,
     required this.index,
     required this.first,
@@ -347,7 +346,11 @@ class _SectionRow extends ConsumerWidget {
     required this.subtitle,
   });
 
-  final HomeSection section;
+  /// The section the row is of; null for a shelf of an extension's feed,
+  /// which brings [shown] and [onShown] instead.
+  final HomeSection? section;
+  final bool? shown;
+  final ValueChanged<bool>? onShown;
 
   /// Passed in, since the drag proxy builds outside the form's scope.
   final bool form;
@@ -362,12 +365,18 @@ class _SectionRow extends ConsumerWidget {
 
   @override
   Widget build(BuildContext context, WidgetRef ref) {
-    final shown = ref.watch(
-      settingsProvider.select((s) => s.homeShows(section)),
-    );
-    void onShown(bool visible) => ref
-        .read(settingsProvider.notifier)
-        .setHomeSectionVisible(section, visible);
+    final section = this.section;
+    final shown =
+        this.shown ??
+        (section != null &&
+            ref.watch(settingsProvider.select((s) => s.homeShows(section))));
+    void onShown(bool visible) {
+      final custom = this.onShown;
+      if (custom != null) return custom(visible);
+      ref
+          .read(settingsProvider.notifier)
+          .setHomeSectionVisible(section!, visible);
+    }
 
     final theme = Theme.of(context);
     final colorScheme = theme.colorScheme;

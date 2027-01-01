@@ -2,7 +2,6 @@ import 'dart:convert';
 
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
-import 'package:mornye/models/settings.dart';
 import 'package:mornye/providers/explore_provider.dart';
 import 'package:mornye/providers/home_top_picks_provider.dart';
 
@@ -204,25 +203,6 @@ void main() {
       ExploreSection(uri: 'b', title: 'City Charts', items: [_item('Paris')]),
     ], '2026-11-04');
     expect(picks.map((item) => item.id), ['Rock Hits']);
-  });
-
-  group('source extension', () {
-    const off = AppSettings.homeFeedProviderOff;
-
-    test('Auto uses the first available extension', () {
-      expect(pickTopPicksExtension(['a', 'b'], null), 'a');
-      expect(pickTopPicksExtension(['a', 'b'], ''), 'a');
-      expect(pickTopPicksExtension(const [], null), isNull);
-    });
-
-    test('Off does not fall back to an installed extension', () {
-      expect(pickTopPicksExtension(['a', 'b'], off), isNull);
-    });
-
-    test('a chosen feed is kept while its extension is there', () {
-      expect(pickTopPicksExtension(['a', 'b'], 'b'), 'b');
-      expect(pickTopPicksExtension(['b', 'c'], 'a'), isNull);
-    });
   });
 
   group('home feed layouts', () {

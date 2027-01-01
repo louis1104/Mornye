@@ -1210,7 +1210,7 @@ class _HomeSectionsState extends ConsumerState<_HomeSections> {
         offline: offline,
         inset: inset,
         shelfInset: mornye ? inset + 8 : inset,
-        sliverMotion: sliverMotion,
+        sliverMotion: widget.sliverMotion,
       );
     }
 

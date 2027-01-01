@@ -6,7 +6,6 @@ import 'package:mornye/providers/settings_provider.dart';
 import 'package:mornye/services/library_database.dart';
 import 'package:mornye/services/library_queue_store.dart'
     show genreSongSeparator;
-import 'package:mornye/services/sqlite_helpers.dart' show normalizeLookupText;
 import 'package:mornye/utils/genre_tags.dart';
 import 'package:mornye/utils/genre_taxonomy.dart';
 

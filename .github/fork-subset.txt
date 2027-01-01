@@ -14,3 +14,11 @@ test/home_empty_state_test.dart
 test/home_context_test.dart
 test/home_continue_listening_test.dart
 test/update_checker_test.dart
+test/desktop_sheet_contents_test.dart
+test/playlist_screen_states_test.dart
+test/home_top_picks_test.dart
+test/home_library_albums_test.dart
+test/home_top_picks_shelf_test.dart
+test/home_search_narrow_layout_test.dart
+test/home_quick_play_test.dart
+test/library_mixes_test.dart
