@@ -7,7 +7,7 @@ import 'package:audio_service/audio_service.dart' show MediaItem;
 import 'package:mornye/widgets/open_audio_button.dart';
 import 'package:mornye/utils/logger.dart';
 import 'package:flutter/foundation.dart'
-    show ValueListenable, listEquals, setEquals;
+    show ValueListenable, debugPrint, listEquals, setEquals;
 import 'package:material_ui/material_ui.dart';
 import 'package:liquid_glass_widgets/liquid_glass_widgets.dart'
     show GlassBackdropGroup;
@@ -266,6 +266,12 @@ class QueueTab extends ConsumerStatefulWidget implements WideContentPage {
   static Object? aheadOf(WidgetRef ref) {
     final settings = ref.read(settingsProvider);
     final local = settings.localLibraryEnabled;
+    debugPrint(
+      'PROBE ahead history=${ref.read(downloadHistoryProvider.exists)} '
+      'queue=${ref.read(downloadQueueProvider.exists)} '
+      'collections=${ref.read(libraryCollectionsProvider.exists)} '
+      'local=$local localExists=${ref.read(localLibraryProvider.exists)}',
+    );
     if (!ref.read(downloadHistoryProvider.exists) ||
         !ref.read(downloadQueueProvider.exists) ||
         !ref.read(libraryCollectionsProvider.exists) ||

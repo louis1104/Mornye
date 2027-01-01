@@ -537,7 +537,6 @@ class _MainShellState extends ConsumerState<MainShell>
       'clients=${_pageController.hasClients} '
       'navigator=${_libraryTabNavigatorKey.currentState != null} '
       'fingers=${_fingers?.length} '
-      'transient=${binding.transientCallbackCount} '
       'snow=${Snowfall.frameCallbacksOf(context)} '
       'ahead=${QueueTab.aheadOf(ref)} '
       'now=${binding.currentFrameTimeStamp} start=$start '

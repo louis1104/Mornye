@@ -257,6 +257,8 @@ Future<_Home> _open(
           return runtime;
         }),
         previewPlayerProvider.overrideWith(() => home.preview),
+        // No source has a preview for a song that came without one.
+        previewLinkRefreshProvider.overrideWithValue((track) async => null),
         downloadQueueProvider.overrideWith(() => home.queue),
         downloadHistoryProvider.overrideWith(_History.new),
         downloadHistoryBatchExistsProvider.overrideWith(
