@@ -6,7 +6,9 @@ import 'package:mornye/models/track.dart';
 import 'package:mornye/providers/music_player_provider.dart';
 import 'package:mornye/services/platform_bridge.dart';
 import 'package:mornye/services/playback_deck.dart';
+import 'package:mornye/services/public_preview_finder.dart';
 import 'package:mornye/utils/logger.dart';
+import 'package:mornye/utils/song_match.dart';
 
 final _log = AppLogger('PreviewPlayer');
 
@@ -39,9 +41,16 @@ Future<String> _playablePreviewUrl(String url) async {
 /// Reads a song's preview link again; null when there is none to offer.
 typedef PreviewLinkRefresh = Future<String?> Function();
 
+/// The public catalogues asked for a preview when no extension has one.
+final publicPreviewFinderProvider = Provider<PublicPreviewFinder>(
+  (ref) => PublicPreviewFinder(),
+);
+
 /// Asks the extension a song came from for its preview link again, then the
-/// other extensions for the same song. A link is a snapshot, and a service
-/// can let it expire minutes after the search that gave it.
+/// other extensions for the same song, and last the public catalogues, so a
+/// preview plays even with no extension that offers one. A link is a
+/// snapshot, and a service can let it expire minutes after the search that
+/// gave it.
 final previewLinkRefreshProvider =
     Provider<Future<String?> Function(Track track)>(
       (ref) => (track) async {
@@ -93,24 +102,35 @@ final previewLinkRefreshProvider =
         } catch (error) {
           failure ??= error;
         }
+        // No extension has it: the public catalogues might.
+        try {
+          final found = await ref
+              .read(publicPreviewFinderProvider)
+              .findSong(
+                title: track.name,
+                artist: track.artistName,
+                isrc: track.isrc,
+              );
+          answered = true;
+          if (found != null && found != old) return found;
+        } catch (error) {
+          failure ??= error;
+        }
         if (!answered && failure != null) throw failure;
         return null;
       },
     );
 
 /// Whether two results are one recording: by ISRC when both carry one, else
-/// by the same title and first artist.
-bool _sameSong(Track a, Track b) {
-  final isrcA = a.isrc?.trim().toUpperCase() ?? '';
-  final isrcB = b.isrc?.trim().toUpperCase() ?? '';
-  if (isrcA.isNotEmpty && isrcB.isNotEmpty) return isrcA == isrcB;
-  String key(String text) =>
-      text.toLowerCase().replaceAll(RegExp(r'\s+'), ' ').trim();
-  String firstArtist(String artists) =>
-      key(artists.split(RegExp(r'[,;&]| feat\.? | ft\.? ')).first);
-  return key(a.name) == key(b.name) &&
-      firstArtist(a.artistName) == firstArtist(b.artistName);
-}
+/// by the same title and a common artist.
+bool _sameSong(Track a, Track b) => isSameSong(
+  title: a.name,
+  artist: a.artistName,
+  isrc: a.isrc,
+  otherTitle: b.name,
+  otherArtist: b.artistName,
+  otherIsrc: b.isrc,
+);
 
 /// Preview links that did not play although their extension answered, so the
 /// button is not offered for them again while the app runs.
@@ -126,6 +146,55 @@ class PreviewUnavailableLinks extends Notifier<Set<String>> {
 final previewUnavailableLinksProvider =
     NotifierProvider<PreviewUnavailableLinks, Set<String>>(
       PreviewUnavailableLinks.new,
+    );
+
+/// A key for one song that does not depend on its preview link: its ISRC when
+/// it has one, else its title and artists. Lookups for songs that came
+/// without a preview are filed under it.
+String previewTrackKey(Track track) {
+  String norm(String text) =>
+      text.toLowerCase().replaceAll(RegExp(r'\s+'), ' ').trim();
+  final isrc = track.isrc?.trim().toUpperCase() ?? '';
+  if (isrc.isNotEmpty) return 'isrc:$isrc';
+  return 'song:${norm(track.name)}|${norm(track.artistName)}';
+}
+
+/// Preview links found on demand, by [previewTrackKey], for songs that came
+/// without one (album and artist pages, for instance, list songs from sources
+/// that offer no preview).
+class FoundPreviewLinks extends Notifier<Map<String, String>> {
+  @override
+  Map<String, String> build() => const {};
+
+  void add(String key, String link) => state = {...state, key: link};
+}
+
+final foundPreviewLinksProvider =
+    NotifierProvider<FoundPreviewLinks, Map<String, String>>(
+      FoundPreviewLinks.new,
+    );
+
+enum PreviewLookupStatus { searching, notFound }
+
+/// Songs whose preview is being looked up in the other extensions, and songs
+/// none of them had a preview for, so the button is not offered for those
+/// again while the app runs.
+class PreviewLookups extends Notifier<Map<String, PreviewLookupStatus>> {
+  @override
+  Map<String, PreviewLookupStatus> build() => const {};
+
+  void set(String key, PreviewLookupStatus status) =>
+      state = {...state, key: status};
+
+  void clear(String key) {
+    if (!state.containsKey(key)) return;
+    state = {...state}..remove(key);
+  }
+}
+
+final previewLookupsProvider =
+    NotifierProvider<PreviewLookups, Map<String, PreviewLookupStatus>>(
+      PreviewLookups.new,
     );
 
 enum PreviewStatus { idle, loading, playing, paused }

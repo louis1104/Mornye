@@ -180,7 +180,9 @@ class _SearchProviderDropdown extends ConsumerWidget {
     );
     final automatic = currentExt?.id != rawCurrentProvider;
 
-    IconData displayIcon = Icons.search;
+    IconData displayIcon = searchesEverySource
+        ? Icons.travel_explore
+        : Icons.search;
     String? iconPath;
     if (currentExt != null) {
       iconPath = currentExt.iconPath;

@@ -8,6 +8,7 @@ import 'package:mornye/services/library_queue_store.dart'
     show genreSongSeparator;
 import 'package:mornye/services/sqlite_helpers.dart' show normalizeLookupText;
 import 'package:mornye/utils/genre_tags.dart';
+import 'package:mornye/utils/genre_taxonomy.dart';
 
 class _Genre {
   final spellings = <String, int>{};
@@ -28,8 +29,10 @@ const _cardCovers = 3;
 
 /// The genres of [rows] from [LibraryDatabase.getGenreSpellings], by key.
 /// A tag that lists several genres ([splitGenreTag], with the user's genre
-/// [separator]) counts its songs under each. Every genre takes its most
-/// common spelling and the cover of the first tag that has one.
+/// [separator]) counts its songs under each. A genre the list knows
+/// ([GenreTaxonomy]) takes its listed name, so `Post Punk` and `post-punk`
+/// are one genre; any other genre takes its most common spelling. Every
+/// genre takes the cover of the first tag that has one.
 List<LibraryBrowseEntry> libraryGenresFromRows(
   Iterable<Map<String, Object?>> rows, {
   String separator = '',
@@ -58,8 +61,12 @@ List<LibraryBrowseEntry> libraryGenresFromRows(
       row['genre_name'] as String?,
       separator: separator,
     );
+    // Two spellings of one genre in one tag count the song once.
+    final seen = <String>{};
     for (final name in names) {
-      final genre = genres.putIfAbsent(normalizeLookupText(name), _Genre.new);
+      final canonical = canonicalGenre(name);
+      if (!seen.add(canonical.key)) continue;
+      final genre = genres.putIfAbsent(canonical.key, _Genre.new);
       for (final cover in covers) {
         if (genre.covers.length < _cardCovers) genre.covers.add(cover);
       }
@@ -68,7 +75,11 @@ List<LibraryBrowseEntry> libraryGenresFromRows(
           genre.bareSongs.putIfAbsent(album, () => file);
         }
       }
-      genre.spellings.update(name, (n) => n + count, ifAbsent: () => count);
+      genre.spellings.update(
+        canonical.name,
+        (n) => n + count,
+        ifAbsent: () => count,
+      );
       genre.trackCount += count;
       if (genre.cover == null && cover != null) {
         genre.cover = cover;
@@ -77,18 +88,12 @@ List<LibraryBrowseEntry> libraryGenresFromRows(
       genre.samplePath ??= samplePath;
     }
   }
-  String name(_Genre genre) => genre.spellings.entries.reduce((best, next) {
-    final order = next.value.compareTo(best.value);
-    return order > 0 || (order == 0 && next.key.compareTo(best.key) < 0)
-        ? next
-        : best;
-  }).key;
   return [
     for (final key in genres.keys.toList()..sort())
       LibraryBrowseEntry(
         source: '',
         key: key,
-        name: name(genres[key]!),
+        name: _mostCommonSpelling(genres[key]!.spellings),
         artist: '',
         cover: genres[key]!.cover,
         covers: genres[key]!.covers.toList(growable: false),
@@ -100,6 +105,15 @@ List<LibraryBrowseEntry> libraryGenresFromRows(
       ),
   ];
 }
+
+/// The spelling with the most songs; the first in order when they tie.
+String _mostCommonSpelling(Map<String, int> spellings) =>
+    spellings.entries.reduce((best, next) {
+      final order = next.value.compareTo(best.value);
+      return order > 0 || (order == 0 && next.key.compareTo(best.key) < 0)
+          ? next
+          : best;
+    }).key;
 
 /// For each genre key of [libraryGenresFromRows], the genre tags of [rows]
 /// that list it, as the database compares them.
@@ -116,7 +130,7 @@ Map<String, List<String>> libraryGenreTagsFromRows(
       separator: separator,
     );
     for (final name in names) {
-      tags.putIfAbsent(normalizeLookupText(name), () => {}).add(tag);
+      tags.putIfAbsent(canonicalGenre(name).key, () => {}).add(tag);
     }
   }
   return {for (final entry in tags.entries) entry.key: entry.value.toList()};
@@ -161,10 +175,8 @@ final libraryGenreSongsProvider = FutureProvider.autoDispose
     .family<List<UnifiedLibraryItem>, String>((ref, genre) async {
       final includeLocal = watchLibrarySongs(ref);
       final separator = _watchSeparator(ref);
-      final tags = libraryGenreTagsFromRows(
-        await ref.watch(_libraryGenreRowsProvider.future),
-        separator: separator,
-      )[genre];
+      final rows = await ref.watch(_libraryGenreRowsProvider.future);
+      final tags = libraryGenreTagsFromRows(rows, separator: separator)[genre];
       if (tags == null) return const [];
       return readLibrarySongs(includeLocal: includeLocal, genreTags: tags);
     });

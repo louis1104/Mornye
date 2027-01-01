@@ -50,6 +50,8 @@ class HomeArrangement {
 
   bool _movable(HomeLayout layout, HomeSection section) =>
       available(section) &&
+      // Discover has its own list, in the page that edits Home.
+      !section.isDiscover &&
       !(keepsShortcuts && section == HomeSection.shortcuts) &&
       !(stage &&
           section == HomeSection.continueListening &&
@@ -98,11 +100,17 @@ String homeSectionName(
   HomeSection.link => l10n.homeSectionLink,
   HomeSection.hiRes => l10n.homeHiResInYourLibrary,
   HomeSection.mixes => l10n.homeMixesForYou,
+  HomeSection.newAlbums => l10n.homeNewAlbums,
+  HomeSection.finishedAlbums => l10n.homeFinishedAlbums,
+  HomeSection.favoriteArtistAlbums => l10n.homeFavoriteArtistAlbums,
+  HomeSection.albumPad => l10n.homeAlbumPad,
   HomeSection.recentlyAdded => l10n.homeRecentlyAdded,
   HomeSection.unfinished => l10n.homeUnfinishedTitle,
   HomeSection.recommended => l10n.homeRecommendedForYou,
   HomeSection.newReleases => l10n.weeklyReleases,
   HomeSection.onRepeat => l10n.homeOnRepeat,
+  HomeSection.articles => l10n.homeArticlesPress,
+  HomeSection.articlesMore => l10n.homeArticlesMore,
 };
 
 /// One line on what [section] shows, for the page that arranges Home.
@@ -131,11 +139,17 @@ String homeSectionAbout(
   HomeSection.link => l10n.homeSectionAboutLink,
   HomeSection.hiRes => l10n.homeSectionAboutHiRes,
   HomeSection.mixes => l10n.homeSectionAboutMixes,
+  HomeSection.newAlbums => l10n.homeSectionAboutNewAlbums,
+  HomeSection.finishedAlbums => l10n.homeSectionAboutFinishedAlbums,
+  HomeSection.favoriteArtistAlbums => l10n.homeSectionAboutFavoriteArtistAlbums,
+  HomeSection.albumPad => l10n.homeSectionAboutAlbumPad,
   HomeSection.recentlyAdded => l10n.homeSectionAboutRecentlyAdded,
   HomeSection.unfinished => l10n.homeSectionAboutUnfinished,
   HomeSection.recommended => l10n.appearanceRecommendationsSubtitle,
   HomeSection.newReleases => l10n.homeSectionAboutNewReleases,
   HomeSection.onRepeat => l10n.homeSectionAboutOnRepeat,
+  HomeSection.articles ||
+  HomeSection.articlesMore => l10n.homeSectionAboutArticles,
 };
 
 IconData homeSectionIcon(HomeSection section, {bool stage = false}) =>
@@ -154,9 +168,15 @@ IconData homeSectionIcon(HomeSection section, {bool stage = false}) =>
       HomeSection.link => Icons.devices_outlined,
       HomeSection.hiRes => Icons.high_quality_outlined,
       HomeSection.mixes => Icons.queue_music,
+      HomeSection.newAlbums => Icons.album_outlined,
+      HomeSection.finishedAlbums => Icons.task_alt,
+      HomeSection.favoriteArtistAlbums => Icons.favorite_border,
+      HomeSection.albumPad => Icons.open_with,
       HomeSection.recentlyAdded => Icons.library_add_outlined,
       HomeSection.unfinished => Icons.checklist,
       HomeSection.recommended => Icons.auto_awesome_outlined,
       HomeSection.newReleases => Icons.new_releases_outlined,
       HomeSection.onRepeat => Icons.repeat,
+      HomeSection.articles => Icons.article_outlined,
+      HomeSection.articlesMore => Icons.menu_book_outlined,
     };

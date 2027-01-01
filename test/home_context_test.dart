@@ -17,6 +17,7 @@ import 'package:mornye/providers/extension_provider.dart';
 import 'package:mornye/providers/home_context_provider.dart';
 import 'package:mornye/providers/home_recommendations_provider.dart';
 import 'package:mornye/providers/home_top_picks_provider.dart';
+import 'package:mornye/providers/music_articles_provider.dart';
 import 'package:mornye/providers/library_browse_provider.dart';
 import 'package:mornye/providers/library_mixes_provider.dart';
 import 'package:mornye/providers/music_player_provider.dart';
@@ -24,6 +25,7 @@ import 'package:mornye/providers/recent_access_provider.dart';
 import 'package:mornye/providers/settings_provider.dart';
 import 'package:mornye/providers/weekly_releases_provider.dart';
 import 'package:mornye/screens/home_tab.dart';
+import 'package:mornye/services/music_articles_service.dart';
 import 'package:mornye/services/history_database.dart';
 import 'package:mornye/services/library_database.dart';
 import 'package:mornye/services/library_row_mapper.dart';
@@ -94,6 +96,8 @@ Widget _home({
   void Function()? onHiResRead,
   HomeLinkDevice? linkDevice,
   bool offline = false,
+  // Recommendations and new releases are in the Discover half of Home.
+  bool discover = false,
   List<Track> recommended = const [],
   List<WeeklyRelease> releases = const [],
   MusicPlayerRuntime? runtime,
@@ -119,7 +123,10 @@ Widget _home({
       () => FixedSettingsNotifier(
         AppSettings(
           homeFeedProvider: AppSettings.homeFeedProviderOff,
-          homeLayout: layout,
+          homeLayout: discover
+              ? const HomeLayout(mode: HomeMode.discover)
+              : layout,
+
         ),
       ),
     ),
@@ -143,6 +150,8 @@ Widget _home({
       ],
     ),
     homeTopPicksProvider.overrideWith((ref) async => const <ExploreItem>[]),
+    // No magazine is read from a test.
+    musicArticlesProvider.overrideWith((ref) async => const <MusicArticle>[]),
     homeRecentlyAddedProvider.overrideWith(
       (ref) async => (items: const <UnifiedLibraryItem>[], trackCount: 0),
     ),
@@ -540,6 +549,7 @@ void main() {
           _home(
             mornye: mornye,
             offline: offline,
+            discover: true,
             recommended: const [
               Track(
                 id: 'song',
@@ -577,6 +587,7 @@ void main() {
         tester,
         _home(
           mornye: mornye,
+          discover: true,
           recommended: const [
             Track(
               id: 'first',
@@ -621,6 +632,7 @@ void main() {
         tester,
         _home(
           mornye: mornye,
+          discover: true,
           recommended: [song('Daily song')],
           genres: const ['Rock', 'Jazz', 'Folk'],
           genreSongs: {

@@ -2,6 +2,7 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:mornye/l10n/l10n.dart';
 import 'package:mornye/models/home_layout.dart';
+import 'package:mornye/providers/extension_feeds_provider.dart';
 import 'package:mornye/providers/music_player_provider.dart';
 import 'package:mornye/providers/settings_provider.dart';
 import 'package:mornye/theme/mornye_icons.dart';
@@ -69,6 +70,16 @@ class HomeLayoutPage extends ConsumerWidget {
         .setHomeLayout(home.arranged(layout, listed));
   }
 
+  /// Moves a place of Discover among the others of that half.
+  void _reorderDiscover(WidgetRef ref, List<String> slots, int from, int to) {
+    final moved = [...slots];
+    moved.insert(to, moved.removeAt(from));
+    final layout = ref.read(settingsProvider).homeLayout;
+    ref
+        .read(settingsProvider.notifier)
+        .setHomeLayout(layout.withDiscoverOrder(moved));
+  }
+
   // Home and the hold menu open the page too, not only Settings.
   @override
   Widget build(BuildContext context, WidgetRef ref) => MornyeSettingsTheme(
@@ -97,6 +108,15 @@ class HomeLayoutPage extends ConsumerWidget {
       radio: radio,
     );
     final computer = home.keepsShortcuts;
+    final layout = settings.homeLayout;
+    final shelves = ref.watch(extensionFeedShelvesProvider);
+    final extensionNames = {
+      for (final extension in ref.watch(homeFeedExtensionsProvider))
+        extension.id: extension.displayName,
+    };
+    final shelvesByName = {for (final shelf in shelves) shelf.slotName: shelf};
+    final slots = layout.discoverSlotsWithReading(shelvesByName.keys);
+    final sectionsByName = HomeSection.values.asNameMap();
     final sections = home.listed(ref.read(settingsProvider).homeLayout);
     final side = wideListInset(context);
     final form = MornyeSettingsForm.of(context);
@@ -127,6 +147,71 @@ class HomeLayoutPage extends ConsumerWidget {
       itemBuilder: (context, index) =>
           rows[index] ??= row(sections[index], index: index),
     );
+    final discoverList = SliverReorderableList(
+      proxyDecorator: priorityDragProxy(context),
+      itemCount: slots.length,
+      onReorderItem: (from, to) => _reorderDiscover(ref, slots, from, to),
+      itemBuilder: (context, index) {
+        final slot = slots[index];
+        final first = index == 0;
+        final last = index == slots.length - 1;
+        final section = sectionsByName[slot];
+        if (section != null) {
+          return _SectionRow(
+            key: ValueKey(slot),
+            form: form,
+            index: index,
+            first: first,
+            last: last,
+            icon: homeSectionIcon(section),
+            title: homeSectionName(l10n, section),
+            subtitle: homeSectionAbout(l10n, section),
+            shown: settings.homeShows(section),
+            onShown: (shown) => ref
+                .read(settingsProvider.notifier)
+                .setHomeSectionVisible(section, shown),
+          );
+        }
+        final shelf = shelvesByName[slot];
+        return _SectionRow(
+          key: ValueKey(slot),
+          form: form,
+          index: index,
+          first: first,
+          last: last,
+          icon: Icons.dynamic_feed_outlined,
+          title: shelf?.section.title ?? slot,
+          subtitle: extensionNames[shelf?.extensionId] ?? '',
+          shown: layout.showsShelf(slot),
+          onShown: (shown) => ref
+              .read(settingsProvider.notifier)
+              .setHomeLayout(
+                ref
+                    .read(settingsProvider)
+                    .homeLayout
+                    .withShelfVisible(slot, shown),
+              ),
+        );
+      },
+    );
+
+    Widget heading(String text) => SliverToBoxAdapter(
+      child: Padding(
+        padding: EdgeInsetsDirectional.fromSTEB(form ? 0 : 16, 16, 16, 8),
+        child: Text(
+          text,
+          style: theme.textTheme.titleSmall?.copyWith(
+            color: theme.colorScheme.primary,
+          ),
+        ),
+      ),
+    );
+    final halves = [
+      heading(l10n.homeEditListenHeading),
+      list,
+      heading(l10n.homeEditDiscoverHeading),
+      discoverList,
+    ];
     return Scaffold(
       body: CustomScrollView(
         slivers: [
@@ -153,7 +238,7 @@ class HomeLayoutPage extends ConsumerWidget {
                           ),
                         ),
                       ),
-                      list,
+                      ...halves,
                     ],
                   ),
                 );
@@ -170,7 +255,7 @@ class HomeLayoutPage extends ConsumerWidget {
               ),
             SliverToBoxAdapter(
               child: Padding(
-                padding: EdgeInsets.fromLTRB(32 + side, 8, 32 + side, 16),
+                padding: EdgeInsets.fromLTRB(32 + side, 8, 32 + side, 0),
                 child: Text(
                   l10n.homeEditHint,
                   style: theme.textTheme.bodyMedium?.copyWith(
@@ -188,7 +273,7 @@ class HomeLayoutPage extends ConsumerWidget {
               ),
             SliverPadding(
               padding: EdgeInsets.symmetric(horizontal: 16 + side),
-              sliver: list,
+              sliver: SliverMainAxisGroup(slivers: halves),
             ),
           ],
           const SliverToBoxAdapter(child: SizedBox(height: 16)),
