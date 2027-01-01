@@ -262,8 +262,11 @@ class _DownloadChoiceSheetState extends ConsumerState<DownloadChoiceSheet> {
                   heading('1', l10n.downloadChooseSource),
                   if (sources.isEmpty)
                     _NoSources(
-                      onAdd: ref.watch(
-                            settingsProvider.select((s) => s.showExtensionStore),
+                      onAdd:
+                          ref.watch(
+                            settingsProvider.select(
+                              (s) => s.showExtensionStore,
+                            ),
                           )
                           ? _browse
                           : null,
