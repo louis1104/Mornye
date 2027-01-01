@@ -179,10 +179,17 @@ class _SearchProviderDropdown extends ConsumerWidget {
       rawCurrentProvider,
     );
     final automatic = currentExt?.id != rawCurrentProvider;
+    // Several sources that search music can be asked at once, which is what a
+    // search does until one of them is chosen.
+    final canMerge = mergeableSearchExtensions(extensions).length >= 2;
+    final searchesEverySource =
+        canMerge && searchesAllSources(rawCurrentProvider, extensions);
 
-    IconData displayIcon = Icons.search;
+    IconData displayIcon = searchesEverySource
+        ? Icons.travel_explore
+        : Icons.search;
     String? iconPath;
-    if (currentExt != null) {
+    if (currentExt != null && !searchesEverySource) {
       iconPath = currentExt.iconPath;
       if (currentExt.searchBehavior?.icon != null) {
         displayIcon = _getIconFromName(currentExt.searchBehavior!.icon!);
@@ -270,18 +277,29 @@ class _SearchProviderDropdown extends ConsumerWidget {
           onProviderChanged?.call();
         },
         items: [
-          AppMenuItem(
-            value: '',
-            label:
-                '${context.l10n.extensionsHomeFeedAuto} (${resolveSearchExtension(searchProviders)!.displayName})',
-            selected: automatic,
-            leading: const Icon(Icons.auto_awesome, size: 20),
-          ),
+          if (canMerge)
+            AppMenuItem(
+              value: allSourcesSearchId,
+              label: context.l10n.searchAllSources,
+              selected: searchesEverySource,
+              leading: const Icon(Icons.travel_explore, size: 20),
+            )
+          else
+            AppMenuItem(
+              value: '',
+              label:
+                  '${context.l10n.extensionsHomeFeedAuto} (${resolveSearchExtension(searchProviders)!.displayName})',
+              selected: automatic,
+              leading: const Icon(Icons.auto_awesome, size: 20),
+            ),
           for (final ext in searchProviders)
             AppMenuItem(
               value: ext.id,
               label: ext.displayName,
-              selected: !automatic && currentExt?.id == ext.id,
+              selected:
+                  !searchesEverySource &&
+                  !automatic &&
+                  currentExt?.id == ext.id,
               leading: ext.iconPath != null && ext.iconPath!.isNotEmpty
                   ? ClipRRect(
                       borderRadius: BorderRadius.circular(4),

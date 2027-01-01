@@ -22,3 +22,4 @@ test/home_top_picks_shelf_test.dart
 test/home_search_narrow_layout_test.dart
 test/home_quick_play_test.dart
 test/library_mixes_test.dart
+test/merged_search_test.dart

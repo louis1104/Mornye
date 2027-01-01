@@ -340,12 +340,13 @@ part 'home_tab_widgets.dart';
 
 // The field, live typing and submission all use the same enabled extension.
 // A delayed search reads the latest choice, even if it changed mid-query.
-final _searchExtensionProvider = Provider.autoDispose<Extension?>(
-  (ref) => resolveSearchExtension(
-    ref.watch(extensionProvider.select((s) => s.extensions)),
-    ref.watch(settingsProvider.select((s) => s.searchProvider)),
-  ),
-);
+final _searchExtensionProvider = Provider.autoDispose<Extension?>((ref) {
+  final extensions = ref.watch(extensionProvider.select((s) => s.extensions));
+  final chosen = ref.watch(settingsProvider.select((s) => s.searchProvider));
+  // Asking every source at once is no single extension's search.
+  if (searchesAllSources(chosen, extensions)) return null;
+  return resolveSearchExtension(extensions, chosen);
+});
 
 // The toolbar and wide results agree on the active filter. Show the
 // extension's original IDs; default labels are localized by _searchFilterLabel.
@@ -792,6 +793,12 @@ class _HomeTabState extends ConsumerState<HomeTab>
   bool _isLiveSearchEnabled() {
     final extState = ref.read(extensionProvider);
     if (!extState.isInitialized && extState.error == null) return true;
+    if (searchesAllSources(
+      ref.read(settingsProvider).searchProvider,
+      extState.extensions,
+    )) {
+      return true;
+    }
     return ref.read(_searchExtensionProvider)?.id.isNotEmpty ?? false;
   }
 
