@@ -7,17 +7,12 @@ import 'package:material_ui/material_ui.dart';
 import 'package:mornye/l10n/l10n.dart';
 import 'package:mornye/providers/extension_provider.dart';
 import 'package:mornye/providers/settings_provider.dart';
-import 'package:mornye/screens/settings/extensions_page.dart';
-import 'package:mornye/screens/settings/places/settings_place.dart';
-import 'package:mornye/screens/settings/places/settings_place_route.dart';
 import 'package:mornye/services/shell_navigation_service.dart';
 import 'package:mornye/utils/desktop_platform.dart';
 import 'package:mornye/utils/string_utils.dart' show normalizeRemoteHttpUrl;
 import 'package:mornye/widgets/app_alert_dialog.dart';
 import 'package:mornye/widgets/app_bottom_sheet.dart';
 import 'package:mornye/widgets/download_from/last_quality.dart';
-import 'package:mornye/widgets/download_service_picker.dart'
-    show qualityOptionDisplay;
 import 'package:mornye/widgets/sheet_pages.dart';
 
 /// The menu that asks how a song is downloaded, in two plain steps: where
@@ -183,21 +178,12 @@ class _DownloadChoiceSheetState extends ConsumerState<DownloadChoiceSheet> {
     }
   }
 
-  /// Leaves for the page of all extensions.
+  /// Leaves for the store of extensions, when the app has one.
   void _browse() {
     final navigator = Navigator.of(context);
-    if (ref.read(settingsProvider).showExtensionStore &&
-        ShellNavigationService.requestTab(ShellTab.repository)) {
-      return navigator.popUntil((route) => route.isFirst);
+    if (ShellNavigationService.requestTab(ShellTab.repository)) {
+      navigator.popUntil((route) => route.isFirst);
     }
-    navigator.pop();
-    unawaited(
-      openSettingsPart(
-        navigator.context,
-        SettingsPart.extensions,
-        page: (_) => const ExtensionsPage(),
-      ),
-    );
   }
 
   @override
@@ -275,7 +261,13 @@ class _DownloadChoiceSheetState extends ConsumerState<DownloadChoiceSheet> {
                 children: [
                   heading('1', l10n.downloadChooseSource),
                   if (sources.isEmpty)
-                    _NoSources(onAdd: _browse)
+                    _NoSources(
+                      onAdd: ref.watch(
+                            settingsProvider.select((s) => s.showExtensionStore),
+                          )
+                          ? _browse
+                          : null,
+                    )
                   else
                     for (final extension in sources)
                       _ChoiceRow(
@@ -571,7 +563,8 @@ class _SourceIcon extends StatelessWidget {
 class _NoSources extends StatelessWidget {
   const _NoSources({required this.onAdd});
 
-  final VoidCallback onAdd;
+  /// Opens the store; null where the app has none.
+  final VoidCallback? onAdd;
 
   @override
   Widget build(BuildContext context) {
@@ -590,14 +583,51 @@ class _NoSources extends StatelessWidget {
               color: theme.colorScheme.onSurfaceVariant,
             ),
           ),
-          const SizedBox(height: 8),
-          TextButton.icon(
-            onPressed: onAdd,
-            icon: const Icon(Icons.add_rounded),
-            label: Text(l10n.downloadFromAdd),
-          ),
+          if (onAdd != null) ...[
+            const SizedBox(height: 8),
+            TextButton.icon(
+              onPressed: onAdd,
+              icon: const Icon(Icons.add_rounded),
+              label: Text(l10n.downloadFromAdd),
+            ),
+          ],
         ],
       ),
     );
   }
+}
+
+/// Icon, localized label and description of a download quality option.
+({IconData icon, String label, String description}) qualityOptionDisplay(
+  BuildContext context,
+  QualityOption quality,
+) {
+  final l10n = context.l10n;
+  final id = quality.id.toUpperCase();
+  return switch (id) {
+    'LOSSLESS' => (
+      icon: Icons.music_note,
+      label: l10n.qualityFlacLossless,
+      description: l10n.qualityFlacLosslessSubtitle,
+    ),
+    'HI_RES' => (
+      icon: Icons.high_quality,
+      label: l10n.qualityHiResFlac,
+      description: l10n.qualityHiResFlacSubtitle,
+    ),
+    'HI_RES_LOSSLESS' => (
+      icon: Icons.four_k,
+      label: l10n.qualityHiResFlacMax,
+      description: l10n.qualityHiResFlacMaxSubtitle,
+    ),
+    _ => (
+      icon: id.startsWith('MP3_') || id == 'MP3'
+          ? Icons.audiotrack
+          : id.startsWith('OPUS_') || id == 'OPUS'
+          ? Icons.graphic_eq
+          : Icons.music_note,
+      label: quality.label,
+      description: quality.description ?? '',
+    ),
+  };
 }
