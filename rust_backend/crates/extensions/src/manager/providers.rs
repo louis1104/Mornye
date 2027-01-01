@@ -11,6 +11,38 @@ pub(super) struct Priorities {
     fallback: Option<Vec<String>>,
 }
 
+impl Priorities {
+    fn allows_fallback(&self, id: &str) -> bool {
+        self.fallback
+            .as_ref()
+            .is_none_or(|ids| ids.iter().any(|entry| entry == id))
+    }
+}
+
+// Match the filter IDs used by the app's SearchBehavior.filterIdForKind.
+// The label or icon can identify a collection with a custom filter ID.
+fn collection_filter(manifest: &ExtensionManifest, kind: &str) -> Option<String> {
+    let plural = match kind {
+        "album" => "albums",
+        "artist" => "artists",
+        _ => return None,
+    };
+    let search = manifest.search_behavior.as_ref().filter(|s| s.enabled)?;
+    for filter in &search.filters {
+        let id = filter.id.trim();
+        if !id.is_empty()
+            && [id, &filter.label, &filter.icon].iter().any(|part| {
+                let key: String = part.chars().filter(char::is_ascii_alphanumeric).collect();
+                key.eq_ignore_ascii_case(kind) || key.eq_ignore_ascii_case(plural)
+            })
+        {
+            return Some(id.to_owned());
+        }
+    }
+    // Older manifests supported filtered searches without listing the filters.
+    Some(plural.to_owned())
+}
+
 impl ExtensionManager {
     pub(crate) fn metadata_revision(&self) -> u64 {
         self.metadata_revision.load(Ordering::Acquire)
@@ -19,6 +51,7 @@ impl ExtensionManager {
     pub(crate) fn share_providers(
         &self,
         source_id: &str,
+        kind: &str,
     ) -> Result<Vec<mornye_core::metadata::share::Provider>, ManagerError> {
         self.check()?;
         Ok(self
@@ -37,6 +70,7 @@ impl ExtensionManager {
                 id: entry.manifest.name.clone(),
                 display_name: entry.manifest.display_name.clone(),
                 source_dir: entry.source.to_string_lossy().into_owned(),
+                collection_filter: collection_filter(&entry.manifest, kind),
                 capabilities: json!(entry.manifest.capabilities),
             })
             .collect())
@@ -108,15 +142,36 @@ impl ExtensionManager {
         Ok(json!({"download":priorities.download,"metadata":priorities.metadata,"fallback":priorities.fallback}).to_string())
     }
 
+    pub(crate) fn download_provider_order(
+        &self,
+        selected: &str,
+        use_fallback: bool,
+    ) -> Result<Vec<String>, ManagerError> {
+        if !use_fallback && !selected.is_empty() {
+            return Ok(vec![selected.to_owned()]);
+        }
+        // The saved order can lag installation or activation. Keep unranked
+        // providers in the manager's stable order after the ranked providers.
+        let mut providers = self.provider_ids("download_provider")?;
+        let priorities = self.priorities.lock().expect("provider priority lock");
+        providers.retain(|id| id == selected || priorities.allows_fallback(id));
+        providers.sort_by_key(|id| {
+            let rank = priorities.download.iter().position(|entry| entry == id);
+            (id != selected, rank.unwrap_or(usize::MAX))
+        });
+        if !use_fallback {
+            providers.truncate(1);
+        }
+        Ok(providers)
+    }
+
     pub fn fallback_allowed(&self, id: &str) -> Result<bool, ManagerError> {
         self.check()?;
         Ok(self
             .priorities
             .lock()
             .expect("provider priority lock")
-            .fallback
-            .as_ref()
-            .is_none_or(|ids| ids.iter().any(|entry| entry == id)))
+            .allows_fallback(id))
     }
 
     pub fn find_url_handler(&self, url: &str) -> Result<Option<String>, ManagerError> {

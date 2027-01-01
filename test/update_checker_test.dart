@@ -15,6 +15,9 @@ import 'package:mornye/providers/runtime_profile_provider.dart';
 import 'package:mornye/theme/mornye_theme.dart';
 import 'package:mornye/utils/logger.dart';
 import 'package:mornye/widgets/update_dialog.dart';
+import 'package:mornye/widgets/update_sheet.dart';
+
+import 'support/reduced_motion.dart';
 
 Map<String, Object?> release(String version) => {
   'tag_name': 'v$version',
@@ -30,6 +33,7 @@ Map<String, Object?> release(String version) => {
         'browser_download_url':
             'https://example.test/Mornye-v$version-$abi.apk',
         'digest': 'sha256:${List.filled(64, 'a').join()}',
+        'size': 104000000,
       },
   ],
 };
@@ -384,10 +388,45 @@ void main() {
     final stable = await checker.checkForUpdate();
     expect(stable?.version, '5.0.5');
     expect(stable?.releasesBehind, UpdateChecker.forceUpdateThreshold);
+    expect(stable?.missed, [
+      for (final version in ['5.0.5', '5.0.0', '4.9.6'])
+        (version: version, notes: '- Release notes'),
+    ]);
     expect(
       (await checker.checkForUpdate(channel: 'preview'))?.version,
       '5.0.6-preview',
     );
+  });
+
+  test('a preview build is offered only a later preview', () async {
+    for (final (installed, latest, offered) in [
+      ('3.0.0-alpha.4', '3.0.0-beta.1', true),
+      ('3.0.0-beta.2', '3.0.0-beta.10', true),
+      ('3.0.0-preview2', '3.0.0-preview10', true),
+      ('3.0.0-beta', '3.0.0-beta.2', true),
+      ('3.0.0-beta.1', '3.0.0-alpha.4', false),
+      ('3.0.0-beta.1', '3.0.0-beta.1', false),
+      ('3.0.0', '3.0.0-beta.1', false),
+      ('3.0.0-beta.1', '3.0.0', true),
+    ]) {
+      final checker = UpdateChecker(
+        installedVersion: installed,
+        isAndroid: true,
+        client: MockClient(
+          (_) async => http.Response(
+            jsonEncode([
+              {...release(latest), 'prerelease': latest.contains('-')},
+            ]),
+            200,
+          ),
+        ),
+      );
+      expect(
+        (await checker.checkForUpdate(channel: 'preview'))?.version,
+        offered ? latest : isNull,
+        reason: '$installed to $latest',
+      );
+    }
   });
 
   test(
@@ -423,6 +462,8 @@ void main() {
         tester.view.devicePixelRatio = 1;
         addTearDown(tester.view.resetPhysicalSize);
         addTearDown(tester.view.resetDevicePixelRatio);
+        if (!mornye) reduceMotion(tester);
+        final prompt = find.byType(mornye ? UpdateDialog : UpdateSheet);
         final checker = UpdateChecker(
           installedVersion: '5.0.0',
           isAndroid: true,
@@ -464,14 +505,17 @@ void main() {
           for (var i = 0; i < 500; i++) {
             await Future<void>.delayed(const Duration(milliseconds: 10));
             await tester.pump();
-            if (find.byType(UpdateDialog).evaluate().isNotEmpty) return;
+            if (prompt.evaluate().isNotEmpty) return;
           }
         });
         await tester.pumpAndSettle();
-        expect(find.byType(UpdateDialog), findsOneWidget);
-        expect(find.text('v5.0.5'), findsOneWidget);
+        expect(prompt, findsOneWidget);
+        expect(find.textContaining('5.0.5'), findsWidgets);
         expect(find.textContaining('Release notes'), findsOneWidget);
-        expect(find.text('Download & Install').hitTestable(), findsOneWidget);
+        expect(
+          find.text(mornye ? 'Download & Install' : 'Download').hitTestable(),
+          findsOneWidget,
+        );
         expect(tester.takeException(), isNull);
       },
     );
@@ -484,6 +528,7 @@ void main() {
     tester.view.devicePixelRatio = 1;
     addTearDown(tester.view.resetPhysicalSize);
     addTearDown(tester.view.resetDevicePixelRatio);
+    reduceMotion(tester);
     await tester.pumpWidget(
       ProviderScope(
         overrides: [lowEndDeviceProvider.overrideWithValue(false)],
@@ -513,9 +558,9 @@ void main() {
     await tester.tap(find.text('Check now'));
     await tester.pumpAndSettle();
     expect(find.text('View Release').hitTestable(), findsOneWidget);
-    expect(find.text('Download & Install'), findsNothing);
+    expect(find.text('Download'), findsNothing);
 
-    // No browser takes the link: the dialog stays and says so.
+    // No browser takes the link: the sheet stays and says so.
     const launcher = MethodChannel('plugins.flutter.io/url_launcher');
     tester.binding.defaultBinaryMessenger.setMockMethodCallHandler(
       launcher,
@@ -529,7 +574,7 @@ void main() {
     );
     await tester.tap(find.text('View Release'));
     await tester.pumpAndSettle();
-    expect(find.byType(UpdateDialog), findsOneWidget);
+    expect(find.byType(UpdateSheet), findsOneWidget);
     expect(find.text('Unable to open link. Please try again.'), findsOneWidget);
     expect(tester.takeException(), isNull);
   });
@@ -537,7 +582,9 @@ void main() {
   testWidgets('written notes show whole, without the folded commit list', (
     tester,
   ) async {
-    tester.view.physicalSize = const Size(390, 844);
+    // The Mornye dialog has the notes as one text; a Material sheet has them
+    // on a page of its own.
+    tester.view.physicalSize = const Size(800, 1280);
     tester.view.devicePixelRatio = 1;
     addTearDown(tester.view.resetPhysicalSize);
     addTearDown(tester.view.resetDevicePixelRatio);
@@ -549,6 +596,7 @@ void main() {
       ProviderScope(
         overrides: [lowEndDeviceProvider.overrideWithValue(false)],
         child: MaterialApp(
+          theme: MornyeTheme.build(Brightness.light),
           localizationsDelegates: AppLocalizations.localizationsDelegates,
           supportedLocales: AppLocalizations.supportedLocales,
           home: Scaffold(

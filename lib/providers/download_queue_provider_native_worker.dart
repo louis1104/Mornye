@@ -191,6 +191,7 @@ extension _DownloadQueueNativeWorker on DownloadQueueNotifier {
             replayGainMetadataScanVersion:
                 lyricsAvailability.replayGainScanVersion,
           ),
+          requestedTrack: context.item.track,
           preserveTrackVariant: context.item.preserveQualityVariant,
           existingFile: result['already_exists'] == true,
         );
@@ -271,7 +272,6 @@ extension _DownloadQueueNativeWorker on DownloadQueueNotifier {
       _isNativeWorkerSnapshotContractCompatible(snapshot);
 
   Future<void> _persistNativeWorkerRunId(String runId) async {
-    _activeNativeWorkerRunId = runId;
     final prefs = await SharedPreferences.getInstance();
     await prefs.setString(
       DownloadQueueNotifier._nativeWorkerRunIdPrefsKey,
@@ -343,10 +343,13 @@ extension _DownloadQueueNativeWorker on DownloadQueueNotifier {
               .where((id) => id.isNotEmpty)
               .toSet()
         : <String>{};
-    if (snapshotIds.isEmpty) {
-      return false;
-    }
-    if (!restoredItems.any((item) => snapshotIds.contains(item.id))) {
+    // Already acknowledged items can leave an empty final snapshot while
+    // Dart was still preparing the remainder of this run.
+    final cancelled =
+        snapshot['cancelled_from_notification'] == true &&
+        snapshot['is_running'] == false;
+    if (!cancelled &&
+        !restoredItems.any((item) => snapshotIds.contains(item.id))) {
       return false;
     }
 
@@ -385,7 +388,7 @@ extension _DownloadQueueNativeWorker on DownloadQueueNotifier {
       await _clearNativeWorkerRunId(runId);
       return false;
     }
-    if (contexts.isEmpty && pendingContextIds.isEmpty) {
+    if (!cancelled && contexts.isEmpty && pendingContextIds.isEmpty) {
       return false;
     }
 
@@ -394,15 +397,19 @@ extension _DownloadQueueNativeWorker on DownloadQueueNotifier {
     _totalQueuedAtStart = contexts.length + pendingContextIds.length;
     _completedInSession = 0;
     _failedInSession = 0;
+    _runSongs.reset();
     state = state.copyWith(
       isProcessing: snapshot['is_running'] == true,
-      isPaused: snapshot['is_paused'] == true,
+      isPaused:
+          snapshot['is_paused'] == true &&
+          snapshot['verification_only'] != true,
     );
     await _applyAndroidNativeWorkerSnapshot(
       snapshot,
       contexts,
       reconciledIds,
       settings,
+      runItems: restoredItems,
     );
 
     if (snapshot['is_running'] == true) {
@@ -413,6 +420,7 @@ extension _DownloadQueueNativeWorker on DownloadQueueNotifier {
           reconciledIds,
           settings,
           runId,
+          restoredItems,
         ),
       );
     } else if (state.items.any(
@@ -476,6 +484,7 @@ extension _DownloadQueueNativeWorker on DownloadQueueNotifier {
     Set<String> reconciledIds,
     AppSettings settings,
     String runId,
+    List<DownloadItem> restoredItems,
   ) async {
     var deadServicePolls = 0;
     var lastStateSerial = 0;
@@ -521,7 +530,11 @@ extension _DownloadQueueNativeWorker on DownloadQueueNotifier {
           await Future<void>.delayed(const Duration(seconds: 1));
           continue;
         }
-        state = state.copyWith(isPaused: snapshot['is_paused'] == true);
+        state = state.copyWith(
+          isPaused:
+              snapshot['is_paused'] == true &&
+              snapshot['verification_only'] != true,
+        );
         await _rebuildPendingNativeWorkerContexts(
           contexts,
           pendingContextIds,
@@ -532,6 +545,7 @@ extension _DownloadQueueNativeWorker on DownloadQueueNotifier {
           contexts,
           reconciledIds,
           settings,
+          runItems: restoredItems,
         );
         lastStateSerial = _snapshotStateSerial(snapshot, lastStateSerial);
         if (snapshot['is_running'] != true) {
@@ -553,8 +567,19 @@ extension _DownloadQueueNativeWorker on DownloadQueueNotifier {
     }
   }
 
+  Future<bool> _canContinueAndroidDownload(
+    AndroidDownloadPreparation? preparation,
+  ) async {
+    final lifecycle = WidgetsBinding.instance.lifecycleState;
+    if (preparation == null) {
+      return canStartForegroundDownloadForLifecycle(lifecycle);
+    }
+    return preparation.canContinue(lifecycle);
+  }
+
   Future<bool> _tryProcessQueueWithAndroidNativeWorker(
     AppSettings settings,
+    AndroidDownloadPreparation? preparation,
   ) async {
     if (!_canUseAndroidNativeWorker(settings)) {
       return false;
@@ -611,28 +636,45 @@ extension _DownloadQueueNativeWorker on DownloadQueueNotifier {
     }
     contexts[firstItem.id] = firstContext;
 
-    if (!canStartForegroundDownloadForLifecycle(
-      WidgetsBinding.instance.lifecycleState,
-    )) {
+    if (!await _canContinueAndroidDownload(preparation)) {
       _log.i(
-        'Native worker preparation finished after the app entered the background; deferring start',
+        'No foreground download service survived preparation; deferring start',
       );
       _stopConnectivityMonitoring();
       return true;
     }
+    if (!_canContinueQueueSetup) {
+      _stopConnectivityMonitoring();
+      return true;
+    }
+    bool stillQueued(String id) =>
+        ref.mounted && _findItemById(id)?.status == DownloadStatus.queued;
+    if (!stillQueued(firstItem.id)) {
+      // A notification can cancel the first item during metadata lookup.
+      // Let the Dart queue pick the next song from the current snapshot.
+      return false;
+    }
 
-    state = state.copyWith(isProcessing: true, isPaused: false);
+    state = state.copyWith(isProcessing: true);
     _totalQueuedAtStart = queuedItems.length;
     _completedInSession = 0;
     _failedInSession = 0;
+    _runSongs.reset();
 
     final runId = _newNativeWorkerRunId();
-    await _persistNativeWorkerRunId(runId);
     final reconciledIds = <String>{};
     Future<void>? preparationFuture;
     var preparationStopRequested = false;
     try {
-      await PlatformBridge.startNativeDownloadWorker(
+      await _persistNativeWorkerRunId(runId);
+      final submitted = await PlatformBridge.startNativeDownloadWorker(
+        shouldStart: () {
+          if (!stillQueued(firstItem.id) || state.isPaused) return false;
+          // Only route notification controls to native once the start
+          // command is about to be submitted, after writing the payload.
+          _activeNativeWorkerRunId = runId;
+          return true;
+        },
         requests: [encodeRequest(firstItem, firstContext)],
         settings: {
           'worker': 'android_native',
@@ -649,7 +691,12 @@ extension _DownloadQueueNativeWorker on DownloadQueueNotifier {
           'expected_total_items': queuedItems.length,
         },
       );
+      if (!submitted) {
+        await _clearNativeWorkerRunId(runId);
+        return !_canContinueQueueSetup;
+      }
 
+      preparation?.handOff();
       preparationFuture = () async {
         var nextIndex = 1;
         try {
@@ -683,10 +730,11 @@ extension _DownloadQueueNativeWorker on DownloadQueueNotifier {
             final preparationConcurrency = min(2, batchItems.length);
             await Future.wait(
               List.generate(preparationConcurrency, (_) async {
-                while (true) {
+                while (!preparationStopRequested) {
                   final index = preparationIndex++;
                   if (index >= batchItems.length) return;
                   final item = batchItems[index];
+                  if (!stillQueued(item.id)) continue;
                   try {
                     prepared[index] = await _buildAndroidNativeWorkerRequest(
                       item,
@@ -703,10 +751,12 @@ extension _DownloadQueueNativeWorker on DownloadQueueNotifier {
               }),
             );
 
+            if (preparationStopRequested) break;
             final appendRequests = <Map<String, dynamic>>[];
             final appendedIds = <String>[];
             for (var index = 0; index < batchItems.length; index++) {
               final item = batchItems[index];
+              if (!stillQueued(item.id)) continue;
               final context = prepared[index];
               if (context == null) {
                 _log.w(
@@ -721,10 +771,23 @@ extension _DownloadQueueNativeWorker on DownloadQueueNotifier {
             if (appendRequests.isEmpty) continue;
 
             try {
-              await PlatformBridge.appendNativeDownloadWorkerRequests(
-                runId: runId,
-                requests: appendRequests,
-              );
+              final appended =
+                  await PlatformBridge.appendNativeDownloadWorkerRequests(
+                    runId: runId,
+                    requests: appendRequests,
+                    shouldAppend: () =>
+                        !preparationStopRequested &&
+                        appendedIds.every(stillQueued),
+                  );
+              if (!appended) {
+                for (final id in appendedIds) {
+                  contexts.remove(id);
+                }
+                // This batch was never sent. Rebuild only the remaining
+                // queued songs if one was cancelled during the write.
+                if (!ref.mounted || preparationStopRequested) break;
+                nextIndex -= batchLength;
+              }
             } catch (e, stack) {
               for (final id in appendedIds) {
                 contexts.remove(id);
@@ -737,15 +800,18 @@ extension _DownloadQueueNativeWorker on DownloadQueueNotifier {
             }
           }
         } finally {
-          try {
-            await PlatformBridge.finishNativeDownloadWorkerPreparation(
-              runId: runId,
-            );
-          } catch (_) {
-            // Do not leave the foreground worker waiting forever on an open
-            // preparation channel if the final hand-off fails.
-            await PlatformBridge.cancelNativeDownloadWorker();
-            rethrow;
+          // A stopped service already closed its channel. Sending another
+          // command here would start it again after notification cancellation.
+          if (!preparationStopRequested) {
+            try {
+              await PlatformBridge.finishNativeDownloadWorkerPreparation(
+                runId: runId,
+              );
+            } catch (_) {
+              // Do not leave the foreground worker waiting on an open channel.
+              await PlatformBridge.cancelNativeDownloadWorker();
+              rethrow;
+            }
           }
         }
       }();
@@ -766,6 +832,7 @@ extension _DownloadQueueNativeWorker on DownloadQueueNotifier {
                 contexts,
                 reconciledIds,
                 settings,
+                runItems: queuedItems,
               );
             },
           );
@@ -833,7 +900,9 @@ extension _DownloadQueueNativeWorker on DownloadQueueNotifier {
           _log.w('Native worker preparation pipeline stopped: $e');
         }
       }
-      state = state.copyWith(isProcessing: false, currentDownload: null);
+      if (ref.mounted) {
+        state = state.copyWith(isProcessing: false, currentDownload: null);
+      }
       _stopConnectivityMonitoring();
       try {
         await PlatformBridge.cleanupConnections();
@@ -842,10 +911,7 @@ extension _DownloadQueueNativeWorker on DownloadQueueNotifier {
       }
     }
 
-    final hasQueuedItems = state.items.any(
-      (item) => item.status == DownloadStatus.queued,
-    );
-    if (hasQueuedItems && !state.isPaused) {
+    if (_canContinueQueueSetup) {
       _log.i(
         'Found queued items after Android native worker finished, restarting queue...',
       );
@@ -859,12 +925,12 @@ extension _DownloadQueueNativeWorker on DownloadQueueNotifier {
     DownloadItem item,
     AppSettings settings,
   ) async {
-    if (!_hasActiveDownloadProvider(item.service)) {
-      return null;
+    final selection = _queuedDownload(item);
+    if (selection == null) return null;
+    if (selection.service != item.service) {
+      item = item.copyWith(service: selection.service);
     }
-
-    var quality = item.qualityOverride ?? state.audioQuality;
-    if (quality == 'DEFAULT') quality = state.audioQuality;
+    final quality = selection.quality;
 
     // The fake Hi-Res check and its LOSSLESS re-download live in the Dart
     // run (_DownloadRun._replaceFakeHiResIfNeeded); the native finalizer has
@@ -1009,8 +1075,15 @@ extension _DownloadQueueNativeWorker on DownloadQueueNotifier {
     Map<String, dynamic> snapshot,
     Map<String, _NativeWorkerRequestContext> contexts,
     Set<String> reconciledIds,
-    AppSettings settings,
-  ) async {
+    AppSettings settings, {
+    List<DownloadItem> runItems = const [],
+  }) async {
+    final cancelled =
+        snapshot['cancelled_from_notification'] == true &&
+        snapshot['is_running'] == false &&
+        _snapshotRunId(snapshot) == _activeNativeWorkerRunId;
+    final checked = state.withSessionChecks(snapshot['checking_sessions']);
+    if (!identical(checked, state)) state = checked;
     final rawItems = snapshot['items'];
     final rawDelta = snapshot['item_delta'];
     final rawDeltas = snapshot['item_deltas'];
@@ -1032,10 +1105,29 @@ extension _DownloadQueueNativeWorker on DownloadQueueNotifier {
         }
       }
     }
-    if (itemSnapshots.isEmpty) {
+    if (itemSnapshots.isEmpty && !cancelled) {
       return;
     }
     final workerRunning = snapshot['is_running'] == true;
+    if (snapshot['verification_paused'] == true) {
+      // Reconcile completed siblings before handing pending work to Flutter.
+      // An intermediate snapshot can still contain active native transfers.
+      final verification = <Map<String, dynamic>>[];
+      itemSnapshots.removeWhere((entry) {
+        final result = entry['result'];
+        if (entry['status'] != 'failed' ||
+            result is! Map ||
+            result['error_type'] != 'verification_required') {
+          return false;
+        }
+        verification.add(entry);
+        return true;
+      });
+      if (snapshot['verification_draining'] != true &&
+          snapshot['verification_only'] != false) {
+        itemSnapshots.addAll(verification);
+      }
+    }
     final pendingReplacements = <int, DownloadItem>{};
     final finalizingItems = <DownloadItem>[];
 
@@ -1101,6 +1193,9 @@ extension _DownloadQueueNativeWorker on DownloadQueueNotifier {
         workerRunning: workerRunning,
         status: itemSnapshot['status']?.toString() ?? 'queued',
       );
+      // Keep finished results, but don't start a recovery or verification
+      // for a queue the user just cancelled from the notification.
+      if (cancelled && status != 'completed' && status != 'failed') continue;
       final progress = ((itemSnapshot['progress'] as num?)?.toDouble() ?? 0.0)
           .clamp(0.0, 1.0)
           .toDouble();
@@ -1197,18 +1292,29 @@ extension _DownloadQueueNativeWorker on DownloadQueueNotifier {
                 );
           final errorType =
               backendErrorType ?? _downloadErrorTypeFromMessage(errorMsg);
+          if (cancelled &&
+              errorType == DownloadErrorType.verificationRequired) {
+            continue;
+          }
           try {
-            if (await _recoverNativeWorkerStorageFailure(
-              context: context,
-              errorType: resultMap?['error_type']?.toString() ?? '',
-              errorMessage: errorMsg,
-              contexts: contexts,
-              reconciledIds: reconciledIds,
-            )) {
+            if (!cancelled &&
+                await _recoverNativeWorkerStorageFailure(
+                  context: context,
+                  errorType: resultMap?['error_type']?.toString() ?? '',
+                  errorMessage: errorMsg,
+                  contexts: contexts,
+                  reconciledIds: reconciledIds,
+                )) {
               continue;
             }
           } catch (e) {
             _log.e('Could not recover native-worker storage failure: $e');
+          }
+          if (errorType == DownloadErrorType.verificationRequired &&
+              (snapshot['verification_draining'] == true ||
+                  (snapshot['verification_paused'] == true &&
+                      snapshot['verification_only'] == false))) {
+            continue;
           }
           reconciledIds.add(itemId);
           if (errorType == DownloadErrorType.verificationRequired) {
@@ -1267,6 +1373,15 @@ extension _DownloadQueueNativeWorker on DownloadQueueNotifier {
       }
     }
     flushPendingReplacements();
+
+    if (cancelled && _snapshotRunId(snapshot) == _activeNativeWorkerRunId) {
+      state = state.withCancelledNativeRun(runItems);
+      _pausedFromSystem = false;
+      _persistUserPausedQueue(false);
+      _saveQueueToStorage();
+      await _queuePersistence.flush();
+      return;
+    }
 
     final releasableIds = contexts.keys
         .where(reconciledIds.contains)
@@ -1342,6 +1457,7 @@ extension _DownloadQueueNativeWorker on DownloadQueueNotifier {
             result: result,
             adopt: (json) => history.adoptNativeHistoryItem(
               DownloadHistoryItem.fromJson(json),
+              requestedTrack: item.track,
               preserveTrackVariant: item.preserveQualityVariant,
               existingFile: result.alreadyExists,
             ),
@@ -1524,6 +1640,32 @@ extension _DownloadQueueNativeWorker on DownloadQueueNotifier {
       filePath: filePath,
     );
 
+    // A restored worker result can still need conversion and finalization here.
+    final audio = await resolveDownloadCompletionAudio(
+      result: result,
+      filePath: filePath,
+      fileName: result.fileName ?? context.safFileName,
+      quality: actualQuality,
+      readMetadata: PlatformBridge.readFileMetadata,
+      debug: _log.d,
+    );
+    if (!result.alreadyExists) {
+      try {
+        checkDownloadDuration(item.track.duration, audio.metadata);
+      } on DownloadDurationMismatch catch (error) {
+        _purgeAlbumRgEntry(trackToDownload);
+        _recordFailedDownload(
+          item.id,
+          error: error.toString(),
+          errorType: DownloadErrorType.notFound,
+          service: result.service,
+        );
+        return;
+      }
+    }
+    final duration = measuredAudioDuration(audio.metadata);
+    if (duration != null) result['actual_duration'] = duration;
+
     if (item.preserveQualityVariant) {
       final variantOutcome = await _finalizeQualityVariantFilename(
         item: item,
@@ -1533,6 +1675,7 @@ extension _DownloadQueueNativeWorker on DownloadQueueNotifier {
         downloadTreeUri: context.downloadTreeUri,
         safRelativeDir: context.safRelativeDir,
         fileName: result['file_name'] as String? ?? context.safFileName,
+        metadata: audio.metadata,
         collisionOnly: context.qualityVariantCollisionOnly,
       );
       filePath = variantOutcome.filePath;
@@ -1613,6 +1756,7 @@ extension _DownloadQueueNativeWorker on DownloadQueueNotifier {
     final lyricsAvailability = await _resolveFinalLyricsAvailability(
       filePath: completedFilePath,
       externalLrcWritten: externalLrcWritten,
+      probedMetadata: audio.metadata,
     );
     await persistBeforePublishingDownloadCompletion(
       persist: () async {
@@ -1648,6 +1792,7 @@ extension _DownloadQueueNativeWorker on DownloadQueueNotifier {
                 replayGainMetadataScanVersion:
                     lyricsAvailability.replayGainScanVersion,
               ),
+              requestedTrack: item.track,
               preserveTrackVariant: item.preserveQualityVariant,
               existingFile: result.alreadyExists,
             );

@@ -5,10 +5,12 @@ import 'dart:math' as math;
 import 'package:cupertino_ui/cupertino_ui.dart' show CupertinoButton;
 import 'package:material_ui/material_ui.dart';
 import 'package:flutter/services.dart';
+import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:mornye/controllers/player_metadata_controller.dart';
 import 'package:mornye/l10n/l10n.dart';
 import 'package:mornye/models/equalizer_settings.dart';
 import 'package:mornye/models/settings.dart';
+import 'package:mornye/providers/music_player_provider.dart';
 import 'package:mornye/services/audio_route_info.dart';
 import 'package:mornye/services/link/link_source_names.dart';
 import 'package:mornye/services/music_playback_deck.dart';
@@ -16,6 +18,7 @@ import 'package:mornye/services/playback_deck.dart';
 import 'package:mornye/services/music_player_service.dart';
 import 'package:mornye/services/platform_bridge.dart';
 import 'package:mornye/services/playback_equalizer.dart';
+import 'package:mornye/services/usb_output.dart';
 import 'package:mornye/theme/app_tokens.dart';
 import 'package:mornye/theme/mornye_theme.dart';
 import 'package:mornye/utils/desktop_platform.dart';
@@ -29,15 +32,37 @@ import 'package:mornye/widgets/desktop/desktop_page_controls.dart';
 import 'package:mornye/widgets/desktop/desktop_sheet_controls.dart';
 import 'package:mornye/widgets/expressive_button.dart';
 import 'package:mornye/widgets/hires_check_card.dart';
+import 'package:mornye/widgets/motion/glyph_swap.dart';
+import 'package:mornye/widgets/playback_source_label.dart';
 import 'package:mornye/widgets/settings_group.dart';
+
+/// The way the sound takes to the output, whatever the song itself is.
+String audioInfoSignalPathLabel(
+  AppLocalizations l10n, {
+  required bool cast,
+  required bool direct,
+  required bool exclusive,
+  required String driver,
+}) {
+  if (cast) return l10n.audioInfoDeviceType('cast');
+  if (direct && driver == 'usb_direct') return l10n.audioInfoPathDirect;
+  if ((direct && driver == 'aaudio_exclusive') || exclusive) {
+    return l10n.audioInfoPathExclusive;
+  }
+  if (direct && driver == 'android') return l10n.audioInfoPathAndroidUsb;
+  return l10n.audioInfoPathSystem;
+}
 
 /// Technical details of the playing track, from the file through the
 /// processing chain to the output device. [linkSources] names the Mornye
 /// Link devices behind network sources (`linkSourceNamesProvider`).
+/// [showsSource] adds the playing song's [PlaybackSourceLabel] line under
+/// the quality, for a player that leaves it off its face.
 Future<void> showAudioInfoSheet(
   BuildContext context, {
   required PlayerMetadataController metadata,
   Map<String, String> linkSources = const {},
+  bool showsSource = false,
 }) {
   unawaited(metadata.ensureFileMetadata());
   return showAppModalBottomSheet<void>(
@@ -47,11 +72,30 @@ Future<void> showAudioInfoSheet(
     builder: (context) => AppScrollableSheet(
       builder: (context, controller) => ListenableBuilder(
         listenable: metadata,
-        builder: (context, child) => AppBottomSheet(
-          title: context.l10n.audioInfoTitle,
-          subtitle: metadata.qualityLabel,
-          child: child!,
-        ),
+        builder: (context, child) => showsSource
+            ? Consumer(
+                builder: (context, ref, _) {
+                  // Not while a computer plays in this phone's place.
+                  final item = ref.watch(activeRemotePlaybackProvider) == null
+                      ? ref.watch(currentMediaItemProvider).value
+                      : null;
+                  final lines = [
+                    ?metadata.qualityLabel,
+                    if (item != null)
+                      ?PlaybackSourceLabel.describe(context, ref, item),
+                  ];
+                  return AppBottomSheet(
+                    title: context.l10n.audioInfoTitle,
+                    subtitle: lines.isEmpty ? null : lines.join('\n'),
+                    child: child!,
+                  );
+                },
+              )
+            : AppBottomSheet(
+                title: context.l10n.audioInfoTitle,
+                subtitle: metadata.qualityLabel,
+                child: child!,
+              ),
         child: _AudioInfoSheet(
           metadata: metadata,
           controller: controller,
@@ -80,12 +124,15 @@ class _AudioInfoSheet extends StatefulWidget {
 class _AudioInfoSheetState extends State<_AudioInfoSheet>
     with WidgetsBindingObserver {
   AudioRouteInfo? _route;
+  AudioRouteStream? _stream;
+  bool _refreshingRoute = false;
   int? _fileSize;
   String? _loadedPath;
   int _loadGeneration = 0;
   bool _loading = false;
   Timer? _statusTimer;
-  (bool?, double?, double?) _processingSnapshot = (null, null, null);
+  (bool?, double?, double?, double?, bool?, bool?, String?)?
+  _processingSnapshot;
 
   /// Shows the copy confirmation on the button, as a page snackbar would be
   /// painted behind this sheet.
@@ -130,7 +177,11 @@ class _AudioInfoSheetState extends State<_AudioInfoSheet>
     final snapshot = (
       processing?.direct,
       processing?.normalizationGain,
+      processing?.gain,
       processing?.autoMixRate,
+      processing?.equalizerActive,
+      processing?.normalizationBypassed,
+      processing?.castDevice,
     );
     if (snapshot != _processingSnapshot) {
       setState(() => _processingSnapshot = snapshot);
@@ -144,7 +195,21 @@ class _AudioInfoSheetState extends State<_AudioInfoSheet>
     }
     _statusTimer = Timer.periodic(const Duration(seconds: 2), (_) {
       _refreshStatus();
+      unawaited(_refreshRoute());
     });
+  }
+
+  Future<void> _refreshRoute() async {
+    if (_loading || _refreshingRoute) return;
+    _refreshingRoute = true;
+    final generation = _loadGeneration;
+    try {
+      final route = await readAudioRouteInfo();
+      if (!mounted || generation != _loadGeneration) return;
+      setState(() => _route = route);
+    } finally {
+      _refreshingRoute = false;
+    }
   }
 
   void _usbChanged() => unawaited(_load(force: true));
@@ -153,10 +218,14 @@ class _AudioInfoSheetState extends State<_AudioInfoSheet>
     final path = widget.metadata.filePath;
     if (!force && path == _loadedPath && (_loading || _route != null)) return;
     final generation = ++_loadGeneration;
+    // Reading the same song again keeps its rows until the new answer.
+    if (path != _loadedPath) {
+      _route = null;
+      _stream = null;
+      _fileSize = null;
+    }
     _loadedPath = path;
     _loading = true;
-    _route = null;
-    _fileSize = null;
     final results = await Future.wait<Object?>([
       readAudioRouteInfo(path: path),
       _sizeOf(path),
@@ -165,6 +234,7 @@ class _AudioInfoSheetState extends State<_AudioInfoSheet>
     setState(() {
       _loading = false;
       _route = results[0] as AudioRouteInfo?;
+      _stream = _route?.stream;
       _fileSize = results[1] as int?;
     });
   }
@@ -188,11 +258,13 @@ class _AudioInfoSheetState extends State<_AudioInfoSheet>
   Listenable _buildFactsListenable() => Listenable.merge([
     widget.metadata,
     usbAudioStatus,
+    usbHardwareVolume,
     playbackEqualizer,
     playbackExclusiveStatus,
     playbackExclusiveOutput,
-    playbackOutputVolume,
+    playbackMixGainChanges,
     playbackSoftwareOutputGain,
+    playbackOutputDeviceName,
   ]);
 
   @override
@@ -216,15 +288,16 @@ class _AudioInfoSheetState extends State<_AudioInfoSheet>
         path: widget.metadata.filePath,
         fileSize: _fileSize,
         route: _route,
+        stream: _stream,
         usb: usbAudioStatus.value,
+        usbVolume: usbHardwareVolume.value,
         equalizer: playbackEqualizer.value,
         processing: musicPlayerRuntime.handler?.processing,
         settings: musicPlayerRuntime.settings,
         exclusiveStatus: playbackExclusiveStatus.value,
         // The deck applies the Windows volume itself in exclusive mode.
         softwareVolume:
-            playbackOutputVolume.value *
-            (playbackSoftwareOutputGain.value ?? 1),
+            playbackMixGain * (playbackSoftwareOutputGain.value ?? 1),
         linkDevice: linkSourceName(
           widget.linkSources,
           widget.metadata.filePath,
@@ -310,8 +383,12 @@ class _AudioInfoSheetState extends State<_AudioInfoSheet>
                 Center(
                   child: ExpressiveButton(
                     tonal: true,
-                    icon: AppIcon(
-                      _copiedTimer == null ? Icons.copy_rounded : Icons.check,
+                    // The check pops in as the copy lands.
+                    icon: GlyphSwap(
+                      value: _copiedTimer == null,
+                      child: AppIcon(
+                        _copiedTimer == null ? Icons.copy_rounded : Icons.check,
+                      ),
                     ),
                     onPressed: () => _copy(context, sections),
                     child: Text(copyLabel),
@@ -370,11 +447,12 @@ class _SectionHeader extends StatelessWidget {
         child: DesktopSheetHeading(title),
       );
     }
+    // On the row text: the group's inset plus its rows' 16.
     return Padding(
       padding: EdgeInsets.symmetric(
-        horizontal: _groupInset(context) - context.tokens.gapLg,
+        horizontal: _groupInset(context) + context.tokens.gapLg,
       ),
-      child: SettingsSectionHeader(title: title),
+      child: SettingsSectionHeader(title: title, horizontalInset: false),
     );
   }
 }
@@ -623,7 +701,9 @@ class _AudioFacts {
     required this.path,
     required this.fileSize,
     required this.route,
+    required this.stream,
     required this.usb,
+    required this.usbVolume,
     required this.equalizer,
     required this.processing,
     required this.settings,
@@ -638,7 +718,13 @@ class _AudioFacts {
   final String? path;
   final int? fileSize;
   final AudioRouteInfo? route;
+  final AudioRouteStream? stream;
   final UsbAudioStatus usb;
+  final UsbVolumeState? usbVolume;
+  UsbVolumeState? get _softwareControl =>
+      direct && usb.driver == 'usb_direct' && usbVolume?.software == true
+      ? usbVolume
+      : null;
   final EqualizerSettings equalizer;
   final PlaybackProcessing? processing;
   final AppSettings settings;
@@ -651,22 +737,23 @@ class _AudioFacts {
   late final String format = (metadata['format'] ?? '').toString().trim();
   late final String codec = (metadata['audio_codec'] ?? '').toString().trim();
   late final int? sampleRate =
-      readPositiveInt(metadata['sample_rate']) ?? route?.stream?.sampleRate;
+      readPositiveInt(metadata['sample_rate']) ?? stream?.sampleRate;
   late final int? bitDepth =
-      readPositiveInt(metadata['bit_depth']) ?? route?.stream?.pcmBits;
+      readPositiveInt(metadata['bit_depth']) ?? stream?.pcmBits;
   late final int? channels =
-      route?.stream?.channels ?? readPositiveInt(metadata['channels']);
+      stream?.channels ?? readPositiveInt(metadata['channels']);
   late final int? bitrateKbps =
       readPositiveInt(metadata['bitrate']) ??
-      ((route?.stream?.bitrate ?? 0) > 0
-          ? route!.stream!.bitrate! ~/ 1000
-          : null);
+      ((stream?.bitrate ?? 0) > 0 ? stream!.bitrate! ~/ 1000 : null);
   late final int? durationSeconds = readPositiveInt(metadata['duration']);
   late final bool lossless =
       _losslessFormats.contains(format.toLowerCase()) ||
       _losslessFormats.contains(codec.toLowerCase());
   late final bool direct =
       (processing?.direct ?? false) && usb.reason == 'active';
+
+  /// An AAudio stream that still goes through Android's mixer.
+  late final bool sharedStream = direct && usb.driver == 'aaudio_shared';
   late final bool exclusive = exclusiveStatus == ExclusiveOutputStatus.active;
 
   List<_Section> sections() => [
@@ -691,12 +778,12 @@ class _AudioFacts {
         emphasis: true,
       ),
       if (format.isNotEmpty) _Fact(l10n.audioInfoFormat, format.toUpperCase()),
-      if (codec.isNotEmpty || route?.stream?.mime != null)
+      if (codec.isNotEmpty || stream?.mime != null)
         _Fact(
           l10n.audioInfoCodec,
           [
             if (codec.isNotEmpty) codec.toUpperCase(),
-            ?route?.stream?.mime,
+            ?stream?.mime,
           ].join(' · '),
         ),
       if (sampleRate != null)
@@ -770,14 +857,18 @@ class _AudioFacts {
     final String normalization;
     if (!settings.playbackNormalization) {
       normalization = l10n.audioInfoOff;
-    } else if (direct || settings.usbBitPerfect) {
+    } else if (direct ||
+        songsLeaveUnchanged(settings, usbOutput.value) ||
+        processing?.normalizationBypassed == true) {
       normalization = l10n.audioInfoBypassed;
     } else if (gain > 0 && gain != 1) {
       normalization = l10n.audioInfoApplied(
         _db(20 * math.log(gain) / math.ln10),
       );
     } else {
-      normalization = l10n.audioInfoOn;
+      normalization = processing == null
+          ? l10n.audioInfoUnavailable
+          : l10n.audioInfoUnityGain;
     }
     return [
       if (facts.isEmpty)
@@ -787,23 +878,30 @@ class _AudioFacts {
         ),
       ...facts,
       _Fact(l10n.libraryPlaybackNormalization, normalization),
+      if (processing?.gain case final gain?
+          when gain > 0 && (gain - 1).abs() > 0.000001)
+        _Fact(
+          l10n.playbackGainTitle,
+          l10n.audioInfoApplied(_db(20 * math.log(gain) / math.ln10)),
+        ),
     ];
   }
 
   List<_Fact> _processing() {
-    final route = this.route;
-    final String signalPath;
-    if (direct && usb.driver == 'usb_direct') {
-      signalPath = l10n.audioInfoPathDirect;
-    } else if ((direct && usb.driver == 'aaudio_exclusive') || exclusive) {
-      signalPath = l10n.audioInfoPathExclusive;
-    } else {
-      signalPath = l10n.audioInfoPathSystem;
-    }
+    final cast = processing?.castDevice != null;
+    final signalPath = audioInfoSignalPathLabel(
+      l10n,
+      cast: cast,
+      direct: direct,
+      exclusive: exclusive,
+      driver: usb.driver,
+    );
     final eq = !equalizer.enabled
         ? l10n.audioInfoOff
-        : direct
+        : direct || cast
         ? l10n.audioInfoBypassed
+        : processing?.equalizerActive != true
+        ? l10n.audioInfoUnavailable
         : [
             l10n.audioInfoOn,
             equalizer.parametric
@@ -814,56 +912,71 @@ class _AudioFacts {
             if (equalizer.compressor) l10n.equalizerCompressor,
           ].join(' · ');
     final rate = processing?.autoMixRate ?? 1;
-    final decoder = route?.stream?.decoder;
+    final decoder = stream?.decoder;
     return [
       _Fact(l10n.audioInfoPlayer, l10n.audioInfoPlayerValue),
       _Fact(l10n.audioInfoSignalPath, signalPath),
-      if (settings.usbBitPerfect || usb.reason != 'idle')
+      if (!cast && (settings.usbBitPerfect || direct))
         _Fact(l10n.usbBitPerfect, usbOutputStatusLabel(l10n, usb)),
-      if (!direct && decoder != null)
+      if (!cast && !direct && decoder != null)
         _Fact(
           l10n.audioInfoDecoder,
           [
             decoder,
-            if (route?.stream?.hardwareDecoder case final hardware?)
+            if (stream?.hardwareDecoder case final hardware?)
               hardware ? l10n.audioInfoHardware : l10n.audioInfoSoftware,
           ].join(' · '),
         ),
       _Fact(l10n.equalizerTitle, eq),
       _Fact(
         'AutoMix',
-        settings.autoMix &&
-                !settings.usbBitPerfect &&
+        !cast &&
+                settings.autoMix &&
+                !songsLeaveUnchanged(settings, usbOutput.value) &&
                 !playbackExclusiveOutput.value
             ? l10n.audioInfoOn
             : l10n.audioInfoOff,
       ),
       if ((rate - 1).abs() > 0.001)
         _Fact(l10n.audioInfoTempo, '${rate.toStringAsFixed(3)}×'),
-      if (_resampling case final value?) _Fact(l10n.audioInfoResampling, value),
-      _Fact(l10n.audioInfoBitPerfect, switch (_bitPerfect) {
-        AudioBitPerfectStatus.verified => l10n.audioInfoBitPerfectActive,
-        // iOS offers apps no direct or exclusive output, so no setting
-        // changes this there.
-        AudioBitPerfectStatus.systemMixed =>
-          route?.platform == 'ios'
-              ? l10n.audioInfoBitPerfectNoIos
-              : l10n.audioInfoBitPerfectNo,
-        AudioBitPerfectStatus.processed => l10n.audioInfoBitPerfectProcessed,
-        AudioBitPerfectStatus.unverified => l10n.audioInfoBitPerfectUnverified,
-        AudioBitPerfectStatus.lossySource => l10n.audioInfoBitPerfectLossy,
-        AudioBitPerfectStatus.resampled => l10n.audioInfoBitPerfectResampled,
-      }, emphasis: _bitPerfect == AudioBitPerfectStatus.verified),
+      if (!cast && _resampling != null)
+        _Fact(l10n.audioInfoResampling, _resampling!),
+      _Fact(
+        l10n.audioInfoBitPerfect,
+        cast
+            ? l10n.audioInfoBitPerfectUnverified
+            : switch (_bitPerfect) {
+                AudioBitPerfectStatus.verified =>
+                  l10n.audioInfoBitPerfectActive,
+                // iOS offers apps no direct or exclusive output, so no setting
+                // changes this there.
+                AudioBitPerfectStatus.systemMixed =>
+                  route?.platform == 'ios'
+                      ? l10n.audioInfoBitPerfectNoIos
+                      : l10n.audioInfoBitPerfectNo,
+                AudioBitPerfectStatus.processed =>
+                  l10n.audioInfoBitPerfectProcessed,
+                AudioBitPerfectStatus.unverified =>
+                  l10n.audioInfoBitPerfectUnverified,
+                AudioBitPerfectStatus.lossySource =>
+                  l10n.audioInfoBitPerfectLossy,
+                AudioBitPerfectStatus.resampled =>
+                  l10n.audioInfoBitPerfectResampled,
+              },
+        emphasis: _bitPerfect == AudioBitPerfectStatus.verified,
+      ),
     ];
   }
 
   // EQ settings alone do not confirm which filters the engine applied.
   AudioBitPerfectStatus get _bitPerfect => audioBitPerfectStatus(
-    directActive: direct,
+    directActive: direct && !sharedStream,
     exclusiveActive: exclusive,
-    normalizationGain: processing?.normalizationGain ?? 1,
+    normalizationGain:
+        (processing?.normalizationGain ?? 1) * (processing?.gain ?? 1),
     tempo: processing?.autoMixRate ?? 1,
     softwareVolume: softwareVolume,
+    usbSoftwareDb: _softwareControl?.currentDb ?? 0,
     lossySource: usb.lossy,
     resampled: usb.outputSampleRate != null,
   );
@@ -871,10 +984,11 @@ class _AudioFacts {
   bool get _bluetoothFormatUnreported =>
       !direct && route?.bluetoothFormatUnreported == true;
 
-  bool get _androidOutputUnreported => !direct && route?.platform == 'android';
+  bool get _androidOutputUnreported =>
+      (!direct || sharedStream) && route?.platform == 'android';
 
   int? get _outputRate {
-    if (direct) return usb.outputSampleRate ?? usb.sampleRate;
+    if (direct && !sharedStream) return usb.outputSampleRate ?? usb.sampleRate;
     // Shared mixer properties cannot describe an exclusive engine's output.
     if (exclusive || _androidOutputUnreported) return null;
     return route?.device?.mixerSampleRate ?? route?.mixerSampleRate;
@@ -891,21 +1005,38 @@ class _AudioFacts {
   }
 
   List<_Fact> _output() {
+    if (processing?.castDevice case final name?) {
+      return [
+        _Fact(
+          l10n.audioInfoDevice,
+          name.isEmpty ? l10n.audioInfoDeviceType('cast') : name,
+        ),
+      ];
+    }
     final route = this.route;
     final device = route?.device;
     final bufferMs = route?.bufferMs;
     final volume = route?.volume;
     return [
-      if (device != null)
+      if (direct && usb.device?.isNotEmpty == true)
+        _Fact(l10n.audioInfoDevice, usb.device!)
+      else if (device != null)
         _Fact(
           l10n.audioInfoDevice,
           [
-            l10n.audioInfoDeviceType(device.type),
-            if (direct && usb.device?.isNotEmpty == true)
-              usb.device!
-            else if (device.name.isNotEmpty)
-              device.name,
+            if (device.type != 'other' || device.name.isEmpty)
+              l10n.audioInfoDeviceType(device.type),
+            if (device.name.isNotEmpty) device.name,
           ].join(' · '),
+        )
+      else
+        _Fact(
+          l10n.audioInfoDevice,
+          playbackOutputDeviceName.value.isNotEmpty
+              ? playbackOutputDeviceName.value
+              : exclusive && playbackExclusiveDevice.value.isNotEmpty
+              ? playbackExclusiveDevice.value
+              : l10n.audioInfoUnavailable,
         ),
       if (_outputRate case final rate?)
         _Fact(l10n.audioInfoOutputRate, _khz(rate)),
@@ -982,7 +1113,9 @@ class _AudioFacts {
         ),
       if (route?.headTracking == true)
         _Fact(l10n.audioInfoHeadTracking, l10n.audioInfoSupported),
-      if (route?.fixedVolume == true || direct)
+      if (_softwareControl case final level?)
+        _Fact(l10n.usbSoftwareVolume, level.dbLabel(level.currentDb))
+      else if (route?.fixedVolume == true || direct)
         _Fact(l10n.nowPlayingVolume, l10n.audioInfoFixedVolume)
       else if (volume != null)
         _Fact(

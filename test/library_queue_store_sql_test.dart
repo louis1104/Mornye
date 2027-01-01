@@ -8,26 +8,65 @@ import 'package:mornye/services/album_completeness.dart';
 import 'package:mornye/services/library_queue_store.dart';
 import 'package:mornye/services/sqlite_helpers.dart' as sqlite;
 
+import 'support/counting_list.dart';
+import 'support/recording_database.dart';
+
 // Whitespace outside literals is insignificant, and no literal in the queue
 // SQL contains a whitespace run.
 String _normalized(String sql) => sql.replaceAll(RegExp(r'\s+'), ' ').trim();
 
-/// Records every query and returns no rows, so the generated SQL can be pinned
-/// without a database.
-class _RecordingDatabase implements Database {
-  final queries = <String>[];
+class _RecordingDatabase extends RecordingDatabase<String> {
+  _RecordingDatabase()
+    : super(
+        (sql, arguments) => '${_normalized(sql)}\n${jsonEncode(arguments)}',
+      );
+}
 
-  @override
-  Future<List<Map<String, Object?>>> rawQuery(
-    String sql, [
-    List<Object?>? arguments,
-  ]) async {
-    queries.add('${_normalized(sql)}\n${jsonEncode(arguments)}');
-    return const [];
-  }
+class _ReadOnlyError extends DatabaseException {
+  _ReadOnlyError() : super('readonly database');
 
   @override
   dynamic noSuchMethod(Invocation invocation) => super.noSuchMethod(invocation);
+}
+
+class _ReadOnlyDatabase extends _RecordingDatabase {
+  final cursor = _PlaybackCursor();
+  int? bufferSize;
+
+  @override
+  Future<void> execute(String sql, [List<Object?>? arguments]) async {
+    throw _ReadOnlyError();
+  }
+
+  @override
+  Future<QueryCursor> rawQueryCursor(
+    String sql,
+    List<Object?>? arguments, {
+    int? bufferSize,
+  }) async {
+    this.bufferSize = bufferSize;
+    queries.add(_normalized(sql));
+    return cursor;
+  }
+}
+
+class _PlaybackCursor implements QueryCursor {
+  int position = -1;
+  int closes = 0;
+
+  @override
+  Map<String, Object?> get current => {
+    'file_path': position == 1 ? '  ' : '/song-$position.flac',
+    'id': position,
+  };
+
+  @override
+  Future<bool> moveNext() async => ++position < 1500;
+
+  @override
+  Future<void> close() async {
+    closes++;
+  }
 }
 
 const _sortModes = [
@@ -173,111 +212,110 @@ final _filters =
     };
 
 /// SHA-256 of the normalized SQL and bound arguments of every query each case
-/// issues. Captured from the reference implementation; a mismatch means the
-/// Library order, filter or paging SQL changed.
+/// issues, including the folder ID returned to the metadata editor.
 const _expectedDigests = <String, String>{
   'sort:latest':
-      '32ffe03bb221e2fc726157498930566e85940a10bf20aceba69514b433a0e6d5',
+      '652ed2363d818b6717bef29ecfc73865e783bb7310ae72bc922894f7d508c872',
   'sort:oldest':
-      'ba51c4e62b17d822161346ee6ced68794b782fcb5cbafe4fb0e4c08c5f18a4ee',
+      '5614bb269188f3f4b69621974809014686aff72a8d5800eb946503bcb5fcdfc7',
   'sort:a-z':
-      '6dc7e3f325b8a9f2ae9444234f275fb0567fdb9ff2fcc65dc102645b2bcfe72e',
+      '8078ba7bafec8bc3e91d3f0f653db5a2d22762ccbb6ce7a017b7a7d3074f695d',
   'sort:z-a':
-      '8d1361fc81213bf98e8ee6c1375771173f7b3a6f1cc7bc680ae204c0f72c520c',
+      '13675f1aa1533954c803c09c6a40f5a4da5f721a139f645f3c9246a4f205c1a6',
   'sort:artist-asc':
-      '2fec11078a08ac755ee7b6c9924f2655cd53ca44ba9fc758087443c4ae2db0f3',
+      'bc531b6149970c61507912badfb7bd8ced97df79ede09a623d3b414fde2c6608',
   'sort:artist-desc':
-      '16553ff85a5e19b72d514e1a7ec76c44a465a5d529ffc51cc95ed6c8277d43f6',
+      '6c01b15d05ad3ef645c6d60ec6a3c2b02246341e84c3dd50b93b807b2edd83bc',
   'sort:album-asc':
-      'a1c4231ea65ce95fbd472309fa65da3dde7052cdf1e28fcdf58eb34b47d2efab',
+      '11c10074dc2078076743502351efbc194755a46c5d8cefcb3f90c77212c5f664',
   'sort:album-desc':
-      '322cafafc1e1c1c762ecf0b965db5e62baafb96f82aa2b3bf9df0d41b0ebb784',
+      '7c4e30aa95c0da4345c52cfff1d4a732f0b4ca527b455383e8cdb395d526a41e',
   'sort:release-oldest':
-      '9b5e1d43d7432bf9818b8fa70478f7a14a1c587d02a46977c11d1220e9889f05',
+      '30df0e7bef1f7787f7da09f44d332a0d4e9ebd409badf4d1691cbf395bad4c65',
   'sort:release-newest':
-      'ec996931310c2e577aea5ed5a2b4451d76d7410ba3d0d6a99d61490372409752',
+      '03fdede9cd702203b88b9a3ec7d95a4959aea97006368b9caa18ce432c219e53',
   'sort:genre-asc':
-      'aaae49c02f9eca25ee01161414e899aca00b3a184c1f6cce67c1f431ed89ecd6',
+      'acc4cbd72555e75d2019be9f4c1217ba375a68665f4d6e3392a08cb83bba156e',
   'sort:genre-desc':
-      'a8658b4c0661dd131b9ba5fad68817d4163772453ca727b43506a1a3d91d8675',
+      'eb529f50089a0ce82a41121e752d308edf164c915ce65d0cb9e688ef39ab2782',
   'sort:size-asc':
-      '85218343e8e68e7c05d84bff284463fee4501e3b804f547b1957b24434dee79e',
+      'b69b9ccf3ee70603627bef5b6bd23d36054e748390782e22e8487cdc00f895d4',
   'sort:size-desc':
-      '00ef42759ab1af305bda3c4a1875038b946b181185b1bb4a46fa043460e3c771',
+      'f92e314b133b79e9e5bcbec1402bc010b6f04c2a7132d1b4ac482dc989ef56df',
   'sort:unknown-sort':
-      '32ffe03bb221e2fc726157498930566e85940a10bf20aceba69514b433a0e6d5',
+      '652ed2363d818b6717bef29ecfc73865e783bb7310ae72bc922894f7d508c872',
   'filter:default':
-      '41420ea0f60838bfb59f01f85ac0b984f31e37628c1f8c3f4c8a71403856af51',
+      'ac08d5870153b8e954efff460a0aeadcf785fcf5f6dc668eade519e15d089807',
   'filter:source-downloaded':
-      'e686350940788c088583967ed3b31d1943456f8577d91b13fa537e76f62686c6',
+      '4a32b1aa2d4d132b7b797090cddd2f848483434282a1e2252e91685d29f1580e',
   'filter:source-local':
-      'b5308b5931ab0e54c4e86e988e8c7377e6c0ae4203cc77aba8e31e297b9659c5',
+      'a74bc0ab8b181468c0ad7d33cab2c8d1f2868c1ecc1913a29880c00c16f32499',
   'filter:source-other':
-      'd3198c898c4a4816944b9f02b032d2ef0830f69052ac0f4604e18bf92d958cb9',
+      'dce818588f870c73e0adecdec47e01866a36bc78cffd1cbfb6d3ea720f47357d',
   'filter:no-local':
-      '822c8e838e248a0a838552d96d8e55daca2fe50a7419f7c4e22b7ab06f4b03a4',
+      '4a32b1aa2d4d132b7b797090cddd2f848483434282a1e2252e91685d29f1580e',
   'filter:no-local-source-local':
-      '4a18457793204ee9e12606ed3cd00049116bb76f275823e749596376cae49250',
+      '061fd9f8969b3edb84cd9370e1c59c8231730bdacda1e72c2dd1d03051f03b24',
   'filter:singles':
-      '869b8ff4df0314bf6b6e33576129e1fbdb768610f45cae9475aae16de7675277',
+      'b44044f89a0ba75cece910f1d26d2fce757ac71f215426207cb20999cb4cfda1',
   'filter:singles-downloaded':
-      'eb077b3dfbfc8849b8b5df0114f071659c5dfa42d1962a3f0bb4f016ed3676d1',
+      '9800a2962aecdcd17153ccc7e1dada9c0c1255f0945bf3955b27872012db6106',
   'filter:search':
-      'd7a186e9d20cad9704f7ddbe6bbd9fb4595fb5955d4d40fe4c540c094436b6fc',
+      'd5a245b705342525988f891732de07db871674222511d43156294f70317132aa',
   'filter:album-artist':
-      '48418c3b8b0a2a260898cd04d112b9593ae89399042c3e314681d5538f4bf6c5',
+      'fe8a0e1c838c8aeef3a78907a957b52b359e1f40436ba10ee85cca45f24863a6',
   'filter:quality-hires':
-      'f53e3078827c6fe184e55619dc864b0f6e6c8a37287843fc59fdd96d1d0f239e',
+      'f9bf8603046c12853136cd0f484ea043f2c2e8cba3e85583a50233a0289e03c6',
   'filter:quality-cd':
-      '2b0fe414968f833259eabc11bbe409ee13ce19489cb7619e3c04cc7a5136b07a',
+      '2c669d1d84db92e3edc4c139974c47cc1d93b1b070b3e7aff057b95afd495334',
   'filter:quality-lossy':
-      'ac411122c9bdc0bb77043ea15cb7ad9adc1a5446356b0ef6e6f13b8794452454',
+      'd5e7a66d164961c6b0ddb4e0ce2f07a856ea7d86a2a9c513c9ddbc1584728bce',
   'filter:format-m4a':
-      '38a3a4908f0372f1daa38ab68dc2eafc3c8128d5653a20ed73d8b9f894ebee3f',
+      '171b6ede866a0cbfc911a4d2076fa74cfc963bf4f4157795c010670e11270c6c',
   'filter:format-unknown':
-      'dfdf4fec94fb6e1613d5d66f2864739ef795936dce670349f9988b317e9116a1',
+      '6037f5efa5d502efc3d140da01b333ef4fec08d36cc33ebaa3cac2d6fbcfe27c',
   'filter:metadata-complete':
-      '5cfdc4d2a83504a7f9a589095249e9049ecad9495b4a3e16f5e8bdc6623926e8',
+      '32f74aeaee189fc860589a3da0b329a40abdd6f24a6a4443c1787d1dfcb52feb',
   'filter:metadata-missing-any':
-      'e925b4072cdac8d573583232c2806b9585fcb4d202541d10ffa3dbecb2f1e68e',
+      'c39166591d4cd008ec4dbac7a580389a2ecfef35e0edb752163c6987f23a9ad8',
   'filter:metadata-missing-year':
-      '6590a4d9d5a9b4651cb8540e328decbc25e5bbc13d23d9758c7604d34b0e5a03',
+      'f61cb0ec54363c93ef7d65df26157db156db90fbbdad260931c71de30aaddc68',
   'filter:metadata-missing-genre':
-      'fabdc246bf8bc728fdd75db13485022ee355bee7fc2505d762a62808d66af553',
+      '5b2045e809fa6d691bc5710cb6b06dac0f577585411dc7606cd9156071edb30e',
   'filter:metadata-missing-album-artist':
-      'f06fbb592be46ffdf517a54dd2a1f0c2c857cbc7e2629fe8425daa2ef15f6a8d',
+      'dfaf207e25a6786a393893d6bec238a87c1670ec38d8fd629a3c07f72ee1ef2c',
   'filter:metadata-missing-track-number':
-      'bb3d40261a18c5e8b4d2b05c5d67e8a12077447b65fff46a2d71f104407b26f8',
+      'fd2fccf0a2b842dde7a172f00b08a3e427248d251adf56fa75be68f79ccf34ab',
   'filter:metadata-missing-disc-number':
-      '116b17f1d04776b42e8cc483bd974756d298c973b964f8ff1ff3537635053cd9',
+      'c25e3ff1e85a422f0431b57a6dedf35072dba8cb1aed6d3d51a59aa1fde59f88',
   'filter:metadata-missing-artist':
-      'eb8ec4375d38a1e1b13004b06d0ebf2e5a8cf0c286e916bcfada43cb581206be',
+      '3cfddadde3fe743896bdbff58aa606f64db11fcb8a2beebdd3c0e5f2c6107fbc',
   'filter:metadata-incorrect-isrc-format':
-      '97d5927c9d1cd7cfea0f2f5f38bc35b7296cae1934c916da9fe34bab835c1718',
+      '818aa4902bf73859698d8831b08c861cf1e17a2df58ba3d1fef4e226b4b9cf78',
   'filter:metadata-missing-isrc':
-      'f5f01669199141ee5971a2d9f27a6c093bacfe53ff45553c039f10460788e849',
+      'e74111b94bbc239bb03ab24f4464c4cf19f562e9d5d406b6d53bcdc56639f34c',
   'filter:metadata-missing-label':
-      '2d852d014477b9551e01008e0711b4737062a11f43d040e19ef700015ffca6f2',
+      'ff08b2d4b839a1696e6fb4c3185c35ae72e14af51ca6da992864738df8679039',
   'filter:metadata-missing-lyrics':
-      'cf1682a0d6765e5aeac4f8a6efb79319b6f1da24d6fe71fd1e1d3e448c043d1b',
+      'f5dd1970334e3c32eb6c5c61693257365d47ad51b5a33732ab8c906b388e9055',
   'filter:metadata-has-replaygain':
-      'b08819bd4bddca28955068ebb42ca00237bb1aeeb99926c0f6f55347bb2aeb21',
+      '6de4e0b7486b63aa865912240f2bd8299a5dd423db4bef93087ad3c252e44e17',
   'filter:metadata-missing-replaygain':
-      'aafe4d6172c7a3a4753674e86a7a7f4e1cc94ee2090f91ce0b022402ed125763',
+      'd8ebeec2895626edf5e6d14770af2b4ecc68da2f0cd7cb4b11f929f6a4e4740c',
   'filter:metadata-incomplete-album':
-      'c9f85e9ebcef773dca2173efa0f3024566616a5efe893692e16cc2df33f998cf',
+      'c6845dd7b61d401135606bd98a94b541b2523320e23d3ca92ba1a5a40b683056',
   'filter:metadata-unknown-album-completeness':
-      '95ecadbcc36ca2f0a7af78a5a52052235a325c8563435591ef7f4c5aa826cb02',
+      '88e33b98e3dc74e373e2e7865c8430f8a7f70c1fec63d7bba98407839a439d50',
   'filter:metadata-unknown-metadata':
-      '3c0d7aca14f23e60ddfceda05138ef578d9855af4aa030794b2df971ba916f4c',
+      'e98d5299641a9db7410d2752c2f8d81cf1f6b2de7be78415a5be11811a480f13',
   'filter:single-track-albums':
-      'e98b38694a035e422cf6af05ec051e1312f261a2d55a27cd8ad0dc8bada55a8f',
+      '22704192830979e488df80100e051dd556ca654b67be71be2b9647048209440a',
   'filter:single-track-albums-incomplete':
-      'c9f85e9ebcef773dca2173efa0f3024566616a5efe893692e16cc2df33f998cf',
+      'c6845dd7b61d401135606bd98a94b541b2523320e23d3ca92ba1a5a40b683056',
   'filter:combined':
-      'ef9c4542a9fc99b0f52672f4c8ecc25571a39569b311203fb79f5bf764a20894',
+      'e434f503be4382835866a6a8d163561d4b57045838c318ea836d61c195de3c3e',
   'filter:combined-local':
-      '0c3726b52def94336904f5253a08843cab6e01a0d3266196c425c1f7df5fd228',
+      'cd84b17e36625c2ed1345ac993063e7f9d601481aa8b2222cca5f319fbdc995b',
 };
 
 /// Each shadow check of the snapshot SQL, with the row check it replaces.
@@ -326,6 +364,94 @@ Future<String> _digest(
 }
 
 void main() {
+  test(
+    'album filters read genres once per source and bind both queries',
+    () async {
+      final tags = CountingList([' Jazz ', 'Soul']);
+      final db = _RecordingDatabase();
+      final store = LibraryQueueStore(db, historyFts: true, localFts: false);
+      await store.albumPage(
+        QueueLibraryDbQuery(
+          genreTags: tags,
+          searchQuery: 'Music',
+          combineAlbumSources: true,
+          includeLocal: true,
+        ),
+      );
+      final args =
+          jsonDecode(db.queries.single.split('\n').last) as List<dynamic>;
+      expect(args, [
+        'jazz',
+        'soul',
+        '"music"',
+        'jazz',
+        'soul',
+        '"music"',
+        'jazz',
+        'soul',
+        '%music%',
+        'jazz',
+        'soul',
+        '%music%',
+        100,
+        0,
+      ]);
+      expect(tags.reads, tags.length * 2);
+    },
+  );
+
+  group('read-only playback cursor fallback', () {
+    late _ReadOnlyDatabase db;
+    late LibraryQueueStore store;
+    const request = QueueLibraryDbQuery(sortMode: 'artist-asc');
+
+    setUp(() {
+      db = _ReadOnlyDatabase();
+      store = LibraryQueueStore(db, historyFts: false, localFts: false);
+    });
+
+    test('sorts once, reads bounded batches and skips blank paths', () async {
+      final ids = await store.playbackTracks(
+        request,
+        (row) => row['id'] as int,
+      );
+      expect(ids, [
+        for (var i = 0; i < 1500; i++)
+          if (i != 1) i,
+      ]);
+      expect(db.bufferSize, inInclusiveRange(1, 1499));
+      expect(db.queries.single.split('ORDER BY'), hasLength(2));
+      expect(db.queries.single, isNot(contains(' LIMIT ')));
+      expect(db.cursor.closes, 1);
+    });
+
+    test(
+      'a cancelled read releases the cursor and drops partial results',
+      () async {
+        var cancelled = true;
+        Future<List<int>> read() => store.playbackTracks(request, (row) {
+          final id = row['id'] as int;
+          if (id == 520) cancelled = true;
+          return id;
+        }, isCancelled: () => cancelled);
+        expect(await read(), isEmpty);
+        expect(db.queries, isEmpty);
+        cancelled = false;
+        expect(await read(), isEmpty);
+        expect(db.cursor.position, lessThan(522));
+        expect(db.cursor.closes, 1);
+      },
+    );
+
+    test('a failed decode also releases the cursor', () async {
+      await expectLater(
+        store.playbackTracks<int>(request, (_) => throw StateError('bad row')),
+        throwsStateError,
+      );
+      expect(db.cursor.closes, 1);
+    });
+  });
+
   test(
     'queue SQL is pinned for every sort mode, filter and page shape',
     () async {

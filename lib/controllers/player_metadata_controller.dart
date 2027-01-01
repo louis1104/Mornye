@@ -5,7 +5,6 @@ import 'package:flutter/foundation.dart';
 import 'package:mornye/services/lyrics_sidecar.dart';
 import 'package:mornye/services/lyrics_translation.dart';
 import 'package:mornye/services/media_kind.dart';
-import 'package:mornye/services/platform_bridge.dart';
 import 'package:mornye/services/playback_metadata.dart';
 import 'package:mornye/services/player_lyrics_persistence.dart';
 import 'package:mornye/services/saf_siblings.dart';
@@ -20,8 +19,6 @@ import 'package:mornye/utils/lyrics_parser.dart';
 
 final _log = AppLogger('PlayerMetadata');
 
-/// Returns LRC text from the configured lyrics providers, or empty.
-typedef OnlineLyricsFetcher = Future<String> Function(MediaItem item);
 typedef OnlineLyricsSaver = Future<void> Function(String source, String lyrics);
 
 enum LyricsSaveTarget {
@@ -62,32 +59,18 @@ class PlayerLyricsEdit {
   final bool inLrcFile;
 }
 
-Future<String> _fetchOnlineLyrics(MediaItem item) async {
-  final result = await PlatformBridge.getLyricsLRCWithSource(
-    '',
-    item.title,
-    item.artist ?? '',
-    durationMs: item.duration?.inMilliseconds ?? 0,
-  ).timeout(const Duration(seconds: 30));
-  // An instrumental answer comes back as the file tag that says so.
-  if (result['instrumental'] == true) return '[instrumental:true]';
-  return result['lyrics']?.toString() ?? '';
-}
-
 /// Owns file metadata and lyrics for the full player. Requests are scoped to
 /// the current queue item so a late probe cannot replace another track's data.
 class PlayerMetadataController extends ChangeNotifier {
   PlayerMetadataController({
     PlaybackMetadataReader? readMetadata,
     Future<ParsedLyrics> Function(String?)? parseLyrics,
-    OnlineLyricsFetcher? fetchOnlineLyrics,
     OnlineLyricsSaver? saveOnlineLyrics,
     SourceMetadataEvents? metadataEvents,
     LyricsSidecarStore? sidecar,
     LyricsSidecarStore? lrcFile,
   }) : _readMetadata = readMetadata ?? readPlaybackFileMetadataWithRetry,
        _parseLyrics = parseLyrics ?? LyricsParser.parseAsyncNative,
-       _fetchOnline = fetchOnlineLyrics ?? _fetchOnlineLyrics,
        _saveOnline = saveOnlineLyrics ?? persistPlayerLyrics,
        _metadataEvents = metadataEvents ?? SourceMetadataEvents.instance,
        _sidecar = sidecar ?? const LyricsSidecarStore(),
@@ -125,7 +108,6 @@ class PlayerMetadataController extends ChangeNotifier {
 
   final PlaybackMetadataReader _readMetadata;
   final Future<ParsedLyrics> Function(String?) _parseLyrics;
-  final OnlineLyricsFetcher _fetchOnline;
   final OnlineLyricsSaver _saveOnline;
   final SourceMetadataEvents _metadataEvents;
   final LyricsSidecarStore _sidecar;
@@ -144,11 +126,6 @@ class PlayerMetadataController extends ChangeNotifier {
   /// from [_lyricsRaw].
   ParsedLyrics _fileLyrics = ParsedLyrics.empty;
   MediaItem? _item;
-  bool _searchingOnline = false;
-  bool _onlineSearchMissed = false;
-  bool _onlineSearchFailed = false;
-  bool _onlineInstrumental = false;
-  bool _onlineLyricsSaveFailed = false;
   (String, String, String?)? _requestKey;
   String? _loadedPath;
   Map<String, dynamic> _fallback = const {};
@@ -176,89 +153,17 @@ class PlayerMetadataController extends ChangeNotifier {
   Map<String, dynamic>? get metadata => _metadata;
   ParsedLyrics get lyrics => _lyrics;
   bool get loading => _loading;
-  bool get searchingOnline => _searchingOnline;
-
-  bool get onlineSearchMissed => _onlineSearchMissed;
-
-  /// The last online search could not finish (no connection, a timeout),
-  /// rather than finding nothing.
-  bool get onlineSearchFailed => _onlineSearchFailed;
-  bool get onlineLyricsSaveFailed => _onlineLyricsSaveFailed;
 
   /// The song has no lyrics because it is instrumental: its file says so, or
-  /// the online search did.
+  /// the lyrics chosen for it did.
   bool get instrumental =>
-      _lyrics.isEmpty &&
-      (_onlineInstrumental || isInstrumentalLyricsMarker(_lyricsRaw));
+      _lyrics.isEmpty && isInstrumentalLyricsMarker(_lyricsRaw);
 
   /// Only songs: a station's name or an episode title finds no lyrics.
   bool get canSearchOnline =>
       mediaKindOf(_item).isSong &&
       (_item?.title.trim().isNotEmpty ?? false) &&
       (_item?.artist?.trim().isNotEmpty ?? false);
-
-  /// Displays fetched lyrics and embeds them in the original audio file.
-  Future<void> searchOnline() async {
-    final item = _item;
-    if (_disposed ||
-        item == null ||
-        _searchingOnline ||
-        _savingLyricsSources.contains(this.source) ||
-        !canSearchOnline) {
-      return;
-    }
-    final generation = _generation;
-    final source = this.source!;
-    _searchingOnline = true;
-    _onlineSearchMissed = false;
-    _onlineSearchFailed = false;
-    _onlineInstrumental = false;
-    _onlineLyricsSaveFailed = false;
-    notifyListeners();
-    var parsed = ParsedLyrics.empty;
-    var raw = '';
-    var fetched = false;
-    try {
-      raw = await _fetchOnline(item);
-      fetched = true;
-      if (_disposed || generation != _generation) return;
-      if (raw.trim().isNotEmpty && !isInstrumentalLyricsMarker(raw)) {
-        parsed = await _parseLyrics(raw);
-      }
-    } catch (error) {
-      _log.w('Failed to search lyrics online: $error');
-    }
-    if (_disposed || generation != _generation) return;
-    _searchingOnline = false;
-    if (!fetched) {
-      _onlineSearchFailed = true;
-    } else if (parsed.isEmpty && isInstrumentalLyricsMarker(raw)) {
-      // Nothing to show or embed; the player says the song is instrumental.
-      _onlineInstrumental = true;
-    } else if (parsed.isEmpty) {
-      _onlineSearchMissed = true;
-    } else {
-      _setFileLyrics(parsed, raw);
-    }
-    notifyListeners();
-    if (parsed.isEmpty) return;
-
-    _savingLyricsSources.add(source);
-    try {
-      await _saveOnline(source, raw);
-      await _metadataEvents.publish(source);
-      if (_disposed || generation != _generation) return;
-      _metadata = Map.unmodifiable({...?_metadata, 'lyrics': raw});
-      _setFileLyrics(parsed, raw);
-    } catch (error) {
-      _log.w('Could not embed online lyrics: $error');
-      if (_disposed || generation != _generation) return;
-      _onlineLyricsSaveFailed = true;
-    } finally {
-      _savingLyricsSources.remove(source);
-    }
-    if (!_disposed && generation == _generation) notifyListeners();
-  }
 
   PlayerLyricsEdit? beginLyricsEdit() {
     final item = _item;
@@ -304,7 +209,10 @@ class PlayerMetadataController extends ChangeNotifier {
     _savingLyricsSources.add(source);
     try {
       await _saveSongLyrics(source, raw, inLrcFile: edit.inLrcFile);
-      await _metadataEvents.publish(source);
+      // A document that plays is written once it is free, and says so then.
+      if (safPlayerLyrics.pendingLyrics(source) == null) {
+        await _metadataEvents.publish(source);
+      }
     } finally {
       _savingLyricsSources.remove(source);
     }
@@ -317,10 +225,19 @@ class PlayerMetadataController extends ChangeNotifier {
     _metadata = Map.unmodifiable({...?_metadata, 'lyrics': raw});
     if (edit.inLrcFile) _lrcFileLyrics = raw;
     _setFileLyrics(parsed, raw);
-    _onlineSearchMissed = false;
-    _onlineSearchFailed = false;
-    _onlineInstrumental = false;
-    _onlineLyricsSaveFailed = false;
+    notifyListeners();
+  }
+
+  /// Shows [raw] for the song [edit] was begun on without writing it, for a
+  /// song whose file cannot be changed. The next song leaves it behind.
+  Future<void> showFoundLyrics(
+    String raw, {
+    required PlayerLyricsEdit edit,
+  }) async {
+    final generation = _generation;
+    final parsed = await _parseLyrics(raw);
+    if (generation != _generation || !isCurrentLyricsEdit(edit)) return;
+    _setFileLyrics(parsed, raw);
     notifyListeners();
   }
 
@@ -434,20 +351,6 @@ class PlayerMetadataController extends ChangeNotifier {
     }
   }
 
-  /// The song's `.mlrc` lyrics, or null when it has none or they cannot be
-  /// read.
-  Future<ParsedLyrics?> _readSaved(String source) async {
-    try {
-      final raw = await _sidecar.read(source);
-      if (raw == null || raw.trim().isEmpty) return null;
-      final saved = await readMlrc(raw, _parseLyrics);
-      return saved.isEmpty ? null : saved;
-    } catch (error) {
-      _log.w('Could not read the .mlrc lyrics: $error');
-      return null;
-    }
-  }
-
   /// Reads deferred file tags when opening technical details. Already loaded
   /// metadata, including online lyrics, stays cached for the current item.
   Future<void> ensureFileMetadata() async {
@@ -466,7 +369,7 @@ class PlayerMetadataController extends ChangeNotifier {
         item.extras?['displayMetadata'] is Map) {
       _generation++;
       _probePending = false;
-      _resetOnlineSearch();
+      _resetLyricsSources();
       _item = null;
       _requestKey = (item.id, source, null);
       _loadedPath = null;
@@ -480,7 +383,7 @@ class PlayerMetadataController extends ChangeNotifier {
       if (_requestKey == null) return;
       _generation++;
       _probePending = false;
-      _resetOnlineSearch();
+      _resetLyricsSources();
       _requestKey = null;
       _loadedPath = null;
       final pending = _replaceMetadata(const {});
@@ -495,11 +398,9 @@ class PlayerMetadataController extends ChangeNotifier {
     if (!sameItem) {
       _generation++;
       _probePending = false;
-      _resetOnlineSearch();
+      _resetLyricsSources();
       _requestKey = key;
       _loadedPath = null;
-      _saved = null;
-      _lrcFileLyrics = null;
     }
     if (const {'http', 'https'}.contains(Uri.tryParse(source)?.scheme)) {
       _loadedPath = source;
@@ -574,7 +475,7 @@ class PlayerMetadataController extends ChangeNotifier {
   /// Lays the song's `.mlrc` lyrics over its own once they are read. While
   /// the song's lyrics still load, publishing them applies these.
   Future<void> _loadSaved(String source, int generation) async {
-    final saved = await _readSaved(source);
+    final saved = await _sidecar.readSaved(source, _parseLyrics);
     if (_disposed || generation != _generation || saved == null) return;
     _saved = saved;
     if (_loading) return;
@@ -583,6 +484,8 @@ class PlayerMetadataController extends ChangeNotifier {
   }
 
   Future<void>? _replaceMetadata(Map<String, dynamic> value) {
+    final pendingLyrics = safPlayerLyrics.pendingLyrics(source ?? '');
+    if (pendingLyrics != null) value = {...value, 'lyrics': pendingLyrics};
     final revision = ++_metadataRevision;
     final raw = (value['lyrics'] ?? '').toString();
     // Empty fallback metadata stays synchronous, so file probes start at the
@@ -634,12 +537,10 @@ class PlayerMetadataController extends ChangeNotifier {
     notifyListeners();
   }
 
-  void _resetOnlineSearch() {
-    _searchingOnline = false;
-    _onlineSearchMissed = false;
-    _onlineSearchFailed = false;
-    _onlineInstrumental = false;
-    _onlineLyricsSaveFailed = false;
+  void _resetLyricsSources() {
+    // An item without a file must not inherit the previous song's sidecars.
+    _saved = null;
+    _lrcFileLyrics = null;
   }
 
   String _metadataPath(String source, String? resolved) =>

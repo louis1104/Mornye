@@ -17,7 +17,7 @@
  * along with FFmpegKit.  If not, see <http://www.gnu.org/licenses/>.
  */
 
-import 'package:ffmpeg_kit_flutter_platform_interface/ffmpeg_kit_flutter_platform_interface.dart';
+import 'package:ffmpeg_kit_flutter_new_platform_interface/ffmpeg_kit_flutter_new_platform_interface.dart';
 import 'package:flutter/services.dart';
 
 import 'ffmpeg_kit_config.dart';
@@ -69,8 +69,8 @@ abstract class AbstractSession extends Session {
   ]) async {
     try {
       await FFmpegKitConfig.init();
-      final Map<dynamic, dynamic>? nativeSession =
-          await _platform.abstractSessionCreateFFmpegSession(argumentsArray);
+      final Map<dynamic, dynamic>? nativeSession = await _platform
+          .abstractSessionCreateFFmpegSession(argumentsArray);
 
       final session = new FFmpegSession();
 
@@ -90,12 +90,23 @@ abstract class AbstractSession extends Session {
         session._sessionId,
         logRedirectionStrategy,
       );
+      FFmpegKitFactory.releaseWhenCollected(session);
 
       return session;
     } on PlatformException catch (e, stack) {
       print("Plugin createFFmpegSession error: ${e.message}");
       return Future.error("createFFmpegSession failed.", stack);
     }
+  }
+
+  /// The session's arguments as the native side holds them. A native library
+  /// that sends only the command gets it split again, which breaks an argument
+  /// that contains a space or a quote.
+  static List<String> _arguments(Map<dynamic, dynamic> sessionMap) {
+    final arguments = sessionMap["arguments"];
+    return arguments == null
+        ? FFmpegKitConfig.parseArguments(sessionMap["command"])
+        : List<String>.from(arguments);
   }
 
   /// Creates a new FFmpeg session from [sessionMap], which includes session
@@ -111,9 +122,7 @@ abstract class AbstractSession extends Session {
     session._createTime = FFmpegKitFactory.validDate(sessionMap["createTime"]);
     session._startTime = FFmpegKitFactory.validDate(sessionMap["startTime"]);
     session._command = sessionMap["command"];
-    session._argumentsArray = FFmpegKitConfig.parseArguments(
-      sessionMap["command"],
-    );
+    session._argumentsArray = _arguments(sessionMap);
     session._logRedirectionStrategy =
         FFmpegKitFactory.getLogRedirectionStrategy(session._sessionId);
 
@@ -130,8 +139,8 @@ abstract class AbstractSession extends Session {
   ]) async {
     try {
       await FFmpegKitConfig.init();
-      final Map<dynamic, dynamic>? nativeSession =
-          await _platform.abstractSessionCreateFFprobeSession(argumentsArray);
+      final Map<dynamic, dynamic>? nativeSession = await _platform
+          .abstractSessionCreateFFprobeSession(argumentsArray);
 
       final session = new FFprobeSession();
 
@@ -151,6 +160,7 @@ abstract class AbstractSession extends Session {
         session._sessionId,
         logRedirectionStrategy,
       );
+      FFmpegKitFactory.releaseWhenCollected(session);
 
       return session;
     } on PlatformException catch (e, stack) {
@@ -172,9 +182,7 @@ abstract class AbstractSession extends Session {
     session._createTime = FFmpegKitFactory.validDate(sessionMap["createTime"]);
     session._startTime = FFmpegKitFactory.validDate(sessionMap["startTime"]);
     session._command = sessionMap["command"];
-    session._argumentsArray = FFmpegKitConfig.parseArguments(
-      sessionMap["command"],
-    );
+    session._argumentsArray = _arguments(sessionMap);
     session._logRedirectionStrategy =
         FFmpegKitFactory.getLogRedirectionStrategy(session._sessionId);
 
@@ -208,6 +216,7 @@ abstract class AbstractSession extends Session {
         session._sessionId,
         LogRedirectionStrategy.neverPrintLogs,
       );
+      FFmpegKitFactory.releaseWhenCollected(session);
 
       return session;
     } on PlatformException catch (e, stack) {
@@ -229,9 +238,7 @@ abstract class AbstractSession extends Session {
     session._createTime = FFmpegKitFactory.validDate(sessionMap["createTime"]);
     session._startTime = FFmpegKitFactory.validDate(sessionMap["startTime"]);
     session._command = sessionMap["command"];
-    session._argumentsArray = FFmpegKitConfig.parseArguments(
-      sessionMap["command"],
-    );
+    session._argumentsArray = _arguments(sessionMap);
     session._logRedirectionStrategy = LogRedirectionStrategy.neverPrintLogs;
 
     if (sessionMap.containsKey("mediaInformation")) {
@@ -255,6 +262,10 @@ abstract class AbstractSession extends Session {
 
   /// Returns session start time.
   DateTime? getStartTime() => this._startTime;
+
+  /// The plugin calls this when the session completes: the start time is read
+  /// when the object is made, before the session runs.
+  void setStartTime(DateTime? startTime) => this._startTime = startTime;
 
   /// Returns session end time.
   Future<DateTime?> getEndTime() async {
@@ -295,18 +306,18 @@ abstract class AbstractSession extends Session {
       return await _platform
           .abstractSessionGetAllLogs(this.getSessionId(), waitTimeout)
           .then((allLogs) {
-        if (allLogs == null) {
-          return List.empty();
-        } else {
-          return allLogs
-              .map(
-                (dynamic logObject) => FFmpegKitFactory.mapToLog(
-                  logObject as Map<dynamic, dynamic>,
-                ),
-              )
-              .toList();
-        }
-      });
+            if (allLogs == null) {
+              return List.empty();
+            } else {
+              return allLogs
+                  .map(
+                    (dynamic logObject) => FFmpegKitFactory.mapToLog(
+                      logObject as Map<dynamic, dynamic>,
+                    ),
+                  )
+                  .toList();
+            }
+          });
     } on PlatformException catch (e, stack) {
       print("Plugin getAllLogs error: ${e.message}");
       return Future.error("getAllLogs failed.", stack);
@@ -404,15 +415,13 @@ abstract class AbstractSession extends Session {
     try {
       return await _platform
           .abstractSessionGetReturnCode(this.getSessionId())
-          .then((
-        returnCode,
-      ) {
-        if (returnCode == null) {
-          return null;
-        } else {
-          return new ReturnCode(returnCode);
-        }
-      });
+          .then((returnCode) {
+            if (returnCode == null) {
+              return null;
+            } else {
+              return new ReturnCode(returnCode);
+            }
+          });
     } on PlatformException catch (e, stack) {
       print("Plugin getReturnCode error: ${e.message}");
       return Future.error("getReturnCode failed.", stack);
@@ -426,8 +435,9 @@ abstract class AbstractSession extends Session {
   /// sessions that has COMPLETED state this method returns null.
   Future<String?> getFailStackTrace() async {
     try {
-      return await _platform
-          .abstractSessionGetFailStackTrace(this.getSessionId());
+      return await _platform.abstractSessionGetFailStackTrace(
+        this.getSessionId(),
+      );
     } on PlatformException catch (e, stack) {
       print("Plugin getFailStackTrace error: ${e.message}");
       return Future.error("getFailStackTrace failed.", stack);
@@ -444,8 +454,8 @@ abstract class AbstractSession extends Session {
     try {
       return await _platform
           .abstractSessionThereAreAsynchronousMessagesInTransmit(
-        this.getSessionId(),
-      );
+            this.getSessionId(),
+          );
     } on PlatformException catch (e, stack) {
       print(
         "Plugin thereAreAsynchronousMessagesInTransmit error: ${e.message}",

@@ -2,6 +2,7 @@
 
 use super::{AudioMetadata, CoverArt, bytes, exact, pair, seek, truthy, utf8};
 use crate::matching::{lowercase, uppercase};
+use std::borrow::Cow;
 use std::io::{self, Cursor, Read, Seek, SeekFrom};
 
 // ID3v2.2/2.3 global unsynchronization also covers frame headers. Decode
@@ -74,7 +75,7 @@ fn read_inner(
     cover: Option<&mut Option<CoverArt>>,
 ) -> Result<AudioMetadata, String> {
     let mut metadata = match cover {
-        Some(slot) => match v2_with_cover(reader, true) {
+        Some(slot) => match v2_with_cover(reader, true, None) {
             Ok((metadata, artwork)) => {
                 *slot = artwork;
                 metadata
@@ -109,19 +110,25 @@ fn read_inner(
 }
 
 fn v2(reader: &mut (impl Read + Seek)) -> Result<AudioMetadata, String> {
-    v2_with_cover(reader, false).map(|(metadata, _)| metadata)
+    v2_with_cover(reader, false, None).map(|(metadata, _)| metadata)
 }
 
 pub(super) fn cover(reader: &mut (impl Read + Seek)) -> Result<CoverArt, String> {
-    v2_with_cover(reader, true)?
+    v2_with_cover(reader, true, None)?
         .1
         .ok_or_else(|| "no cover art found".into())
 }
 
-fn v2_with_cover(
+/// An embedded tag starts at the current position and must fit its container.
+/// A standalone tag starts at byte zero and may use the full file.
+pub(super) fn v2_with_cover(
     reader: &mut (impl Read + Seek),
     include_cover: bool,
+    chunk_size: Option<u64>,
 ) -> Result<(AudioMetadata, Option<CoverArt>), String> {
+    if chunk_size.is_some_and(|length| length < 10) {
+        return Err("truncated ID3 header".into());
+    }
     let header = bytes(reader, 10)?;
     if &header[..3] != b"ID3" {
         return Err("no ID3v2 header".into());
@@ -132,11 +139,16 @@ fn v2_with_cover(
         return Err("invalid ID3 version or tag size".into());
     }
     let mut size = syncsafe(&header[6..]);
-    let end = seek(reader, SeekFrom::End(0))?;
-    if size > end.saturating_sub(10) {
+    let available = match chunk_size {
+        Some(length) => length,
+        None => seek(reader, SeekFrom::End(0))?,
+    };
+    if size > available.saturating_sub(10) {
         return Err("unexpected EOF".into());
     }
-    seek(reader, SeekFrom::Start(10))?;
+    if chunk_size.is_none() {
+        seek(reader, SeekFrom::Start(10))?;
+    }
     let mut input = Input {
         source: reader,
         remaining: size,
@@ -255,6 +267,9 @@ fn frames<R: Read + Seek>(
             }
             _ => u64::from(u32::from_be_bytes(header[4..8].try_into().unwrap())),
         };
+        if size == 0 && frame_id(&header[..id_size]) {
+            continue;
+        }
         if size == 0 || size > remaining {
             return Err("invalid ID3 frame bounds".into());
         }
@@ -265,7 +280,7 @@ fn frames<R: Read + Seek>(
         let wanted = if picture {
             cover.as_ref().is_some_and(|cover| cover.is_none())
         } else {
-            id[0] == b'T' || matches!(id, b"COMM" | b"USLT" | b"ULT")
+            id[0] == b'T' || matches!(id, b"COMM" | b"COM" | b"USLT" | b"ULT")
         };
         let unsupported =
             (version == 3 && flags & 0xc0 != 0) || (version == 4 && flags & 0x0c != 0);
@@ -376,6 +391,9 @@ fn apply(
             b"TCM" => b"TCOM",
             b"TPB" => b"TPUB",
             b"TCR" => b"TCOP",
+            b"TCP" => b"TCMP",
+            b"TRC" => b"TSRC",
+            b"COM" => b"COMM",
             b"ULT" => b"USLT",
             b"TXX" => b"TXXX",
             _ => return,
@@ -385,8 +403,9 @@ fn apply(
     };
     match id {
         b"TIT2" => metadata.title = value.into(),
-        b"TPE1" => metadata.artist = value.into(),
-        b"TPE2" => metadata.album_artist = value.into(),
+        // ID3v2.4 lists several artists as NUL-separated values.
+        b"TPE1" => metadata.artist = super::comments::joined(text.split('\0')),
+        b"TPE2" => metadata.album_artist = super::comments::joined(text.split('\0')),
         b"TALB" => metadata.album = value.into(),
         b"TYER" | b"TDRC" => {
             metadata.year = value.into();
@@ -404,6 +423,7 @@ fn apply(
         b"TCMP" if truthy(value) && metadata.album_type.is_empty() => {
             metadata.album_type = "compilation".into()
         }
+        b"COMM" if technical_comment(data) => {}
         b"COMM" | b"USLT" => {
             let value = language(data);
             if !value.is_empty() {
@@ -451,7 +471,81 @@ fn apply(
     }
 }
 
+/// Some taggers copy local code page bytes into Latin-1 or UTF-8 frames.
+/// Keep UTF-8 intact and consider each NUL-separated credit independently.
+fn tag_text(data: &[u8], declared_utf8: bool) -> String {
+    let end = data
+        .iter()
+        .rposition(|&byte| byte != 0)
+        .map_or(0, |i| i + 1);
+    let data = &data[..end];
+    if let Ok(text) = std::str::from_utf8(data) {
+        return text.to_owned();
+    }
+    let mut values = data.split(|&byte| byte == 0);
+    let first = values.next().unwrap_or_default();
+    let mut text = tag_value(first, declared_utf8).into_owned();
+    for value in values {
+        text.push('\0');
+        text.push_str(&tag_value(value, declared_utf8));
+    }
+    text
+}
+
+fn tag_value(data: &[u8], declared_utf8: bool) -> Cow<'_, str> {
+    if let Ok(text) = std::str::from_utf8(data) {
+        return Cow::Borrowed(text);
+    }
+    // If a UTF-8 credit contains both valid multibyte characters and stray
+    // legacy bytes, repair only the latter. A whole-value guess loses names.
+    if declared_utf8 && data.utf8_chunks().any(|chunk| !chunk.valid().is_ascii()) {
+        let mut text = String::with_capacity(data.len());
+        for chunk in data.utf8_chunks() {
+            text.push_str(chunk.valid());
+            if !chunk.invalid().is_empty() {
+                text.push_str(&western_text(chunk.invalid()));
+            }
+        }
+        return Cow::Owned(text);
+    }
+    let sample = &data[..data.len().min(4096)];
+    if sample
+        .iter()
+        .filter(|byte| !byte.is_ascii())
+        .nth(3)
+        .is_some()
+    {
+        let mut detector = chardetng::EncodingDetector::new(chardetng::Iso2022JpDetection::Deny);
+        detector.feed(sample, sample.len() == data.len());
+        let encoding = detector.guess(None, chardetng::Utf8Detection::Deny);
+        if [
+            encoding_rs::WINDOWS_1251,
+            encoding_rs::KOI8_R,
+            encoding_rs::KOI8_U,
+        ]
+        .contains(&encoding)
+        {
+            let (text, malformed) = encoding.decode_without_bom_handling(data);
+            if !malformed {
+                return text;
+            }
+        }
+    }
+    western_text(data)
+}
+
+// Windows-1252 covers Latin-1 letters and maps smart punctuation to
+// printable characters instead of C1 control codes.
+fn western_text(data: &[u8]) -> Cow<'_, str> {
+    encoding_rs::WINDOWS_1252
+        .decode_without_bom_handling(data)
+        .0
+}
+
 pub(crate) fn decode(encoding: u8, mut data: &[u8]) -> String {
+    if matches!(encoding, 0 | 3) {
+        return tag_text(data, encoding == 3);
+    }
     if !matches!(encoding, 1 | 2) {
         return utf8(data).trim_end_matches('\0').into();
     }
@@ -510,6 +604,25 @@ fn language(data: &[u8]) -> String {
     decode(encoding, text)
 }
 
+/// Comments that iTunes keeps for itself beside the one people write: volume
+/// values, gapless data and disc ids.
+pub(crate) fn technical_comment(data: &[u8]) -> bool {
+    let (Some(&encoding), Some(rest)) = (data.first(), data.get(4..)) else {
+        return false;
+    };
+    separator(rest, encoding).is_some_and(|(index, _)| {
+        decode(encoding, &rest[..index])
+            .to_ascii_lowercase()
+            .starts_with("itun")
+    })
+}
+
+/// Whether `id` names a frame, as opposed to padding or damaged data.
+pub(crate) fn frame_id(id: &[u8]) -> bool {
+    id.iter()
+        .all(|byte| byte.is_ascii_uppercase() || byte.is_ascii_digit())
+}
+
 pub(crate) fn user_text(data: &[u8]) -> (String, String) {
     let Some((&encoding, body)) = data.split_first() else {
         return Default::default();
@@ -537,7 +650,7 @@ fn v1(reader: &mut (impl Read + Seek)) -> Result<AudioMetadata, String> {
         return Err("no ID3v1 tag".into());
     }
     let text = |start, end| {
-        utf8(&data[start..end])
+        tag_text(&data[start..end], false)
             .trim_end_matches([' ', '\0'])
             .to_owned()
     };
@@ -576,15 +689,19 @@ pub(super) fn genre(value: &str) -> String {
     if value.starts_with('(')
         && let Some(end) = value.find(')')
         && let Ok(index) = value[1..end].parse::<usize>()
-        && let Some(genre) = GENRES.get(index)
+        && let Some(genre) = genre_name(index)
     {
         return if end + 1 < value.len() {
             value[end + 1..].into()
         } else {
-            (*genre).into()
+            genre.into()
         };
     }
     value.into()
+}
+
+pub(super) fn genre_name(index: usize) -> Option<&'static str> {
+    GENRES.get(index).copied()
 }
 
 const GENRES: &[&str] = &[

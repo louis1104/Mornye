@@ -4,7 +4,9 @@ import 'package:mornye/l10n/l10n.dart';
 import 'package:mornye/models/track.dart';
 import 'package:mornye/providers/collection_suggestions_provider.dart';
 import 'package:mornye/providers/library_collections_provider.dart';
+import 'package:mornye/routes/card_entrance.dart';
 import 'package:mornye/services/collection_suggestions.dart';
+import 'package:mornye/theme/app_motion.dart';
 import 'package:mornye/theme/app_tokens.dart';
 import 'package:mornye/theme/mornye_theme.dart';
 import 'package:mornye/utils/adaptive_layout.dart';
@@ -15,12 +17,48 @@ import 'package:mornye/widgets/app_snack_bar.dart';
 import 'package:mornye/widgets/cached_cover_image.dart';
 import 'package:mornye/widgets/desktop/track_list_table.dart';
 import 'package:mornye/widgets/desktop/track_table.dart';
+import 'package:mornye/widgets/late_part.dart';
 import 'package:mornye/widgets/playlist_picker_sheet.dart';
 import 'package:mornye/widgets/preview_button.dart';
+import 'package:mornye/widgets/sliver_layout_info_builder.dart';
+import 'package:mornye/widgets/song_menu/lifted_cover.dart';
 import 'package:mornye/widgets/track_card.dart';
 import 'package:mornye/widgets/track_collection_quick_actions.dart';
 import 'package:mornye/widgets/track_detail_actions.dart';
 import 'package:mornye/widgets/track_list_tile.dart';
+
+/// Wait until the end of the track list reaches the viewport's cache before
+/// preparing the footer, suggestion seeds or related shelves. Keep them
+/// mounted when scrolling back so a loaded shelf keeps its size and state.
+class CollectionEndSliver extends StatefulWidget {
+  const CollectionEndSliver({super.key, required this.builder});
+
+  final List<Widget> Function(BuildContext context) builder;
+
+  @override
+  State<CollectionEndSliver> createState() => _CollectionEndSliverState();
+}
+
+class _CollectionEndSliverState extends State<CollectionEndSliver> {
+  bool _reached = false;
+
+  @override
+  Widget build(BuildContext context) => SliverLayoutInfoBuilder<bool>(
+    // A restored scroll position can start inside the section.
+    select: (constraints) =>
+        _reached ||
+        constraints.remainingCacheExtent > 0 ||
+        constraints.scrollOffset > 0,
+    builder: (context, reached) {
+      if (!reached) return const SliverToBoxAdapter();
+      _reached = true;
+      final slivers = widget.builder(context);
+      if (slivers.isEmpty) return const SliverToBoxAdapter();
+      if (slivers.length == 1) return slivers.single;
+      return SliverMainAxisGroup(slivers: slivers);
+    },
+  );
+}
 
 /// Songs like an album's, single's or playlist's under it, each with a
 /// preview, an add button and a tap that downloads it. Phones list them as
@@ -68,10 +106,22 @@ class _CollectionSuggestionsSliverState
     ),
   );
 
+  static const _dim = AppMotionSpec(
+    Duration(milliseconds: 150),
+    Curves.easeOut,
+  );
+
   var _round = 0;
+  CollectionSuggestions? _shown;
   var _selectedIds = const <String>{};
   final _filter = CollectionSuggestionFilter();
   List<Track> _entryTracks = const [];
+
+  @override
+  void didUpdateWidget(CollectionSuggestionsSliver oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (widget.collectionKey != oldWidget.collectionKey) _shown = null;
+  }
 
   List<Track> _tracksForEntries(List<CollectionTrackEntry> entries) {
     if (entries.length == _entryTracks.length) {
@@ -120,17 +170,21 @@ class _CollectionSuggestionsSliverState
 
   @override
   Widget build(BuildContext context) {
-    final suggestions = ref
-        .watch(
-          collectionSuggestionsProvider(
-            CollectionSuggestionsRequest(
-              key: widget.collectionKey,
-              round: _round,
-              tracks: widget.tracks,
-            ),
-          ),
-        )
-        .maybeWhen(data: (value) => value, orElse: () => null);
+    final source = collectionSuggestionsProvider(
+      CollectionSuggestionsRequest(
+        key: widget.collectionKey,
+        round: _round,
+        tracks: widget.tracks,
+      ),
+    );
+    // A short collection can show this section on its very first frame.
+    // Only a fresh extension lookup needs to wait for the zoom to finish.
+    if (CardEntrance.openingOf(context) && !ref.read(source.exists)) {
+      return const LateSliver(sliver: null);
+    }
+    final answer = ref.watch(source);
+    // The last round stays, dimmed, while another one is looked up.
+    final suggestions = _shown = answer.value ?? _shown;
     final playlistId = widget.playlistId;
     // Songs added from here leave the list as they join the playlist.
     final entries = playlistId == null
@@ -147,8 +201,24 @@ class _CollectionSuggestionsSliverState
         ? const <Track>[]
         : _filter(suggestions.tracks, collection);
     if (suggestions == null || tracks.isEmpty) {
-      return const SliverToBoxAdapter(child: SizedBox.shrink());
+      return const LateSliver(sliver: null);
     }
+    return LateSliver(
+      sliver: SliverAnimatedOpacity(
+        opacity: answer.isLoading && !answer.hasValue ? 0.38 : 1,
+        duration: AppMotion.effectsFast(context, _dim).duration,
+        sliver: _section(context, suggestions, tracks, collection),
+      ),
+    );
+  }
+
+  Widget _section(
+    BuildContext context,
+    CollectionSuggestions suggestions,
+    List<Track> tracks,
+    List<Track> collection,
+  ) {
+    final playlistId = widget.playlistId;
     final header = _SuggestionsHeader(
       related: suggestions.related,
       onRefresh: () => setState(() {
@@ -157,7 +227,7 @@ class _CollectionSuggestionsSliverState
       }),
     );
     final inset = wideListInset(context);
-    final addTooltip = playlistId != null
+    String addTooltip(BuildContext context) => playlistId != null
         ? context.l10n.collectionSuggestionsAddHere
         : context.l10n.collectionAddToPlaylist;
     if (isDesktopPlatform) {
@@ -189,7 +259,6 @@ class _CollectionSuggestionsSliverState
       final table = TrackListTable(
         tracks: tracks,
         ids: ids,
-        isInHistory: List.filled(tracks.length, false),
         selectedIds: _selectedIds,
         onSelect: (id, _, _) => setState(() => _selectedIds = {id}),
         onActivate: (index) => TrackListTile.activate(
@@ -221,23 +290,27 @@ class _CollectionSuggestionsSliverState
                   TrackTableLayout.gap +
                   _plainAddWidth / 2
             : null,
-        rowAction: (index) => AppIconButton(
-          icon: AppIcon.adaptive(
-            Icons.add_circle_outline,
-            size: plain ? 17 : 20,
-            color: plain
-                ? Theme.of(context).colorScheme.onSurfaceVariant
-                : null,
-          ),
-          tooltip: addTooltip,
-          onPressed: () => _add(tracks[index]),
-          padding: EdgeInsets.zero,
-          constraints: BoxConstraints(
-            minWidth: plain ? _plainAddWidth : 32,
-            minHeight: 32,
-          ),
-          style: IconButton.styleFrom(
-            tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+        // The table keeps its rows, so each button reads the theme and
+        // the language itself.
+        rowAction: (index) => Builder(
+          builder: (context) => AppIconButton(
+            icon: AppIcon.adaptive(
+              Icons.add_circle_outline,
+              size: plain ? 17 : 20,
+              color: plain
+                  ? Theme.of(context).colorScheme.onSurfaceVariant
+                  : null,
+            ),
+            tooltip: addTooltip(context),
+            onPressed: () => _add(tracks[index]),
+            padding: EdgeInsets.zero,
+            constraints: BoxConstraints(
+              minWidth: plain ? _plainAddWidth : 32,
+              minHeight: 32,
+            ),
+            style: IconButton.styleFrom(
+              tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+            ),
           ),
         ),
       );
@@ -265,7 +338,13 @@ class _CollectionSuggestionsSliverState
       );
     }
     return SliverPadding(
-      padding: EdgeInsets.fromLTRB(inset, 24, inset, 0),
+      // A Material phone leaves 32 dp between sections.
+      padding: EdgeInsets.fromLTRB(
+        inset,
+        !context.isMornye && !isDesktopPlatform ? 32 : 24,
+        inset,
+        0,
+      ),
       sliver: SliverList.list(
         children: [
           header,
@@ -276,7 +355,7 @@ class _CollectionSuggestionsSliverState
               count: tracks.length,
               child: _SuggestionRow(
                 track: track,
-                addTooltip: addTooltip,
+                addTooltip: addTooltip(context),
                 onAdd: () => _add(track),
                 onDownload: () => _download(track),
               ),
@@ -415,6 +494,7 @@ class _SuggestionRow extends ConsumerWidget {
     return TrackCard(
       style: collectionTrackCardStyle(context),
       leadingArtwork: true,
+      leadingWidth: size,
       leading: ClipRRect(
         borderRadius: context.tokens.borderRadiusThumb,
         child: cover.isEmpty
@@ -444,7 +524,7 @@ class _SuggestionRow extends ConsumerWidget {
           ),
         ],
       ),
-      onTap: onDownload,
+      onTap: () => LiftedCover.opening(context, onDownload),
       onLongPress: () => TrackCollectionQuickActions.showTrackOptionsSheet(
         context,
         ref,

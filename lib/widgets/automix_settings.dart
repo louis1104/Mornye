@@ -3,12 +3,15 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:mornye/l10n/l10n.dart';
 import 'package:mornye/models/automix_options.dart';
 import 'package:mornye/providers/settings_provider.dart';
+import 'package:mornye/providers/usb_output_provider.dart';
 import 'package:mornye/theme/mornye_theme.dart';
 import 'package:mornye/widgets/app_bottom_sheet.dart';
 import 'package:mornye/widgets/app_slider.dart';
 import 'package:mornye/widgets/settings_choice_item.dart';
 import 'package:mornye/widgets/settings_form.dart';
 import 'package:mornye/widgets/settings_group.dart';
+import 'package:mornye/widgets/settings_reveal_group.dart';
+import 'package:mornye/widgets/slider_hold.dart' show SliderHoldScope;
 import 'package:mornye/widgets/slider_value_header.dart';
 
 class AutoMixSettings extends ConsumerStatefulWidget {
@@ -105,7 +108,7 @@ class _AutoMixSettingsState extends ConsumerState<AutoMixSettings> {
   Widget build(BuildContext context) {
     final settings = ref.watch(settingsProvider);
     final notifier = ref.read(settingsProvider.notifier);
-    final enabled = settings.autoMix && !settings.usbBitPerfect;
+    final enabled = settings.autoMix && !ref.watch(songsUnchangedProvider);
     final l10n = context.l10n;
     final names = {
       AutoMixEffect.auto: l10n.autoMixEffectAuto,
@@ -135,35 +138,45 @@ class _AutoMixSettingsState extends ConsumerState<AutoMixSettings> {
           context,
           const EdgeInsets.symmetric(horizontal: 16, vertical: 8),
         ),
-        child: Column(
-          crossAxisAlignment: CrossAxisAlignment.start,
-          children: [
-            if (context.isMornye)
-              Text('$label: $valueLabel')
-            else
-              SliderValueHeader(
-                title: label,
-                value: valueLabel,
-                enabled: enabled,
+        child: SliderHoldScope(
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              if (context.isMornye)
+                Text('$label: $valueLabel')
+              else
+                SliderValueHeader(
+                  title: label,
+                  value: valueLabel,
+                  enabled: enabled,
+                ),
+              AppSlider(
+                value: value.clamp(min, max),
+                min: min,
+                max: max,
+                divisions: divisions,
+                label: valueLabel,
+                semanticLabel: '$label: $valueLabel',
+                onChanged: enabled ? draft : null,
+                onChangeEnd: enabled ? save : null,
               ),
-            AppSlider(
-              value: value.clamp(min, max),
-              min: min,
-              max: max,
-              divisions: divisions,
-              label: valueLabel,
-              semanticLabel: '$label: $valueLabel',
-              onChanged: enabled ? draft : null,
-              onChangeEnd: enabled ? save : null,
-            ),
-          ],
+            ],
+          ),
         ),
       );
     }
 
-    return SettingsGroup(
+    return SettingsMovingGroup(
       connected: true,
       children: [
+        SettingsSwitchItem(
+          icon: Icons.album_outlined,
+          title: l10n.autoMixAlbumsStraight,
+          subtitle: l10n.autoMixAlbumsStraightDescription,
+          value: settings.autoMixAlbumsStraight,
+          enabled: enabled,
+          onChanged: notifier.setAutoMixAlbumsStraight,
+        ),
         SettingsSwitchItem(
           icon: Icons.timer_outlined,
           title: l10n.autoMixAutomaticDuration,
@@ -175,7 +188,9 @@ class _AutoMixSettingsState extends ConsumerState<AutoMixSettings> {
         if (settings.autoMixDuration != 0)
           slider(
             l10n.autoMixDuration,
-            '${(_duration ?? settings.autoMixDuration.toDouble()).round()} s',
+            l10n.spokenSeconds(
+              (_duration ?? settings.autoMixDuration.toDouble()).round(),
+            ),
             _duration ?? settings.autoMixDuration.toDouble(),
             3,
             60,
@@ -195,8 +210,9 @@ class _AutoMixSettingsState extends ConsumerState<AutoMixSettings> {
           enabled: enabled && settings.autoMixEffect != AutoMixEffect.crossfade,
           onSelected: notifier.setAutoMixMatching,
         ),
-        // The form picks the effect from a pop-up; phones keep their sheet.
-        if (MornyeSettingsForm.of(context))
+        // The form picks the effect from a pop-up and Material from the
+        // shared choice sheet; Mornye phones and television keep theirs.
+        if (MornyeSettingsForm.of(context) || materialRefreshedLayout(context))
           SettingsChoiceItem<AutoMixEffect>(
             icon: Icons.tune,
             title: l10n.autoMixEffect,

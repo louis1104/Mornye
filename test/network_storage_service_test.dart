@@ -69,6 +69,33 @@ void main() {
     }
   });
 
+  test('network audio aliases have the same type as their container', () {
+    for (final entry in {
+      'ALAC': 'audio/mp4',
+      'adts': 'audio/aac',
+      'AC3': 'audio/ac3',
+      'ec3': 'audio/eac3',
+      'eac3': 'audio/eac3',
+      'ac4': 'audio/ac4',
+      'OGA': 'audio/ogg',
+      'Wave': 'audio/wav',
+      'aifc': 'audio/aiff',
+    }.entries) {
+      final name = 'Song.${entry.key}';
+      expect(NetworkEntry(name, name).audio, isTrue);
+      expect(NetworkEntry(name, name, directory: true).audio, isFalse);
+      expect(networkContentType(name), entry.value);
+    }
+  });
+
+  test('DSD files are offered as network audio entries', () {
+    expect(const NetworkEntry('Album/a.dsf', 'a.dsf').audio, isTrue);
+    expect(const NetworkEntry('Album/a.dff', 'a.dff').audio, isTrue);
+    expect(const NetworkEntry('Album/b.DSF', 'b.DSF').audio, isTrue);
+    expect(const NetworkEntry('Album/b.DFF', 'b.DFF').audio, isTrue);
+    expect(const NetworkEntry('Album/a.txt', 'a.txt').audio, isFalse);
+  });
+
   test(
     'single HTTP byte ranges include suffix and reject malformed ranges',
     () {
@@ -907,6 +934,7 @@ void main() {
       final client = HttpClient();
       addTearDown(() => client.close(force: true));
       for (final (range, status, contentRange, body) in [
+        ('bytes=0-', 206, 'bytes 0-9/10', List.generate(10, (i) => i)),
         ('bytes=0-1', 206, 'bytes 0-1/10', [0, 1]),
         ('bytes=2-7', 206, 'bytes 2-7/10', [2, 3, 4, 5, 6, 7]),
         ('bytes=8-', 206, 'bytes 8-9/10', [8, 9]),
@@ -998,7 +1026,6 @@ void main() {
           NetworkStorageService.debugUploadResponseTimeoutOverride = null;
         });
 
-        // Test seam: normal timeout = 100ms, upload response timeout = 500ms
         NetworkStorageService.debugTimeoutOverride = const Duration(
           milliseconds: 100,
         );
@@ -1012,8 +1039,6 @@ void main() {
         final uploadFile = File('${tempDir.path}/test.bin');
         await uploadFile.writeAsBytes(List.generate(1024, (i) => i % 256));
 
-        // 1. Non-upload request with 250ms server delay:
-        // Must fail with TimeoutException because 250ms > normal timeout (100ms).
         await expectLater(
           service.debugRequest(
             client: client,
@@ -1030,8 +1055,6 @@ void main() {
           ),
         );
 
-        // 2. Upload request with the same 250ms server delay:
-        // Must succeed because 250ms < uploadResponseTimeout (500ms).
         final uploadResponse = await service.debugRequest(
           client: client,
           connection: c,
@@ -1042,8 +1065,6 @@ void main() {
         expect(uploadResponse.statusCode, 200);
         await uploadResponse.drain<void>();
 
-        // 3. Upload request exceeding uploadResponseTimeout (650ms delay > 500ms timeout):
-        // Must fail with TimeoutException and abort the request.
         await expectLater(
           service.debugRequest(
             client: client,
@@ -1078,8 +1099,6 @@ void main() {
         final uploadFile = File('${tempDir.path}/test.bin');
         await uploadFile.writeAsBytes(List.generate(1024, (i) => i % 256));
 
-        // 1. Chunk flushing uses dedicated uploadChunkTimeout rather than normal timeout:
-        // Normal timeout is short (50ms), chunk timeout is longer (300ms).
         // A flush delay of 120ms exceeds normal timeout (50ms) but is within
         // chunk timeout (300ms). The upload must succeed.
         NetworkStorageService.debugTimeoutOverride = const Duration(
@@ -1111,8 +1130,6 @@ void main() {
         expect(successfulRequest.aborted, isFalse);
         expect(successfulRequest.chunks.isNotEmpty, isTrue);
 
-        // 2. Stalled chunk flush triggers timeout and aborts the request:
-        // Set chunk timeout short (50ms) with a stalled flush completer.
         NetworkStorageService.debugUploadChunkTimeoutOverride = const Duration(
           milliseconds: 50,
         );
@@ -1271,6 +1288,7 @@ void main() {
     );
     final url = await service.resolve(
       NetworkStorageService.source(c.id, 'A B.wav'),
+      playback: true,
     );
     expect(Uri.parse(url).path, endsWith('.wav'));
     final client = HttpClient();

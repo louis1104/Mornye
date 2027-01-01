@@ -5,7 +5,43 @@ import 'package:mornye/models/library_database_models.dart';
 import 'package:mornye/utils/audio_quality_badge_policy.dart';
 import 'package:mornye/utils/string_utils.dart';
 
-enum LibraryItemSource { downloaded, local }
+enum LibraryItemSource {
+  downloaded,
+  local;
+
+  /// Scanned and downloaded rows can share the same database ID.
+  String qualifyId(String id) => switch (this) {
+    downloaded => 'dl_$id',
+    local => 'local_$id',
+  };
+}
+
+/// The metadata pages reachable from one immutable Songs snapshot. Scrolling
+/// and playback need neither index. Opening details needs only one source.
+class LibraryMetadataNavigation {
+  LibraryMetadataNavigation(this._items, this.pinned);
+
+  final Iterable<UnifiedLibraryItem> _items;
+  final List<DownloadHistoryItem> pinned;
+
+  late final downloaded = _index((row) => row.historyItem, pinned);
+  late final local = _index<LocalLibraryItem>((row) => row.localItem);
+
+  ({List<T> items, Map<String, int> positions}) _index<T>(
+    T? Function(UnifiedLibraryItem) read, [
+    List<T> leading = const [],
+  ]) {
+    final items = [...leading];
+    final positions = <String, int>{};
+    for (final row in _items) {
+      if (read(row) case final item?) {
+        positions[row.id] = items.length;
+        items.add(item);
+      }
+    }
+    return (items: items, positions: positions);
+  }
+}
 
 /// A library track backed by either a download-history record or a
 /// local-library scan record, unified for shared list and batch handling.
@@ -19,6 +55,9 @@ class UnifiedLibraryItem {
   final String filePath;
   final String? quality;
   final DateTime addedAt;
+
+  /// When the file last changed, where that is known.
+  final DateTime? modifiedAt;
   final LibraryItemSource source;
 
   final DownloadHistoryItem? historyItem;
@@ -34,14 +73,18 @@ class UnifiedLibraryItem {
     required this.filePath,
     this.quality,
     required this.addedAt,
+    this.modifiedAt,
     required this.source,
     this.historyItem,
     this.localItem,
   });
 
-  factory UnifiedLibraryItem.fromDownloadHistory(DownloadHistoryItem item) {
+  factory UnifiedLibraryItem.fromDownloadHistory(
+    DownloadHistoryItem item, {
+    DateTime? modifiedAt,
+  }) {
     return UnifiedLibraryItem(
-      id: 'dl_${item.id}',
+      id: LibraryItemSource.downloaded.qualifyId(item.id),
       trackName: item.trackName,
       artistName: item.artistName,
       albumName: item.albumName,
@@ -56,6 +99,7 @@ class UnifiedLibraryItem {
           ) ??
           item.quality,
       addedAt: item.downloadedAt,
+      modifiedAt: modifiedAt,
       source: LibraryItemSource.downloaded,
       historyItem: item,
     );
@@ -63,7 +107,7 @@ class UnifiedLibraryItem {
 
   factory UnifiedLibraryItem.fromLocalLibrary(LocalLibraryItem item) {
     return UnifiedLibraryItem(
-      id: 'local_${item.id}',
+      id: LibraryItemSource.local.qualifyId(item.id),
       trackName: item.trackName,
       artistName: item.artistName,
       albumName: item.albumName,
@@ -76,15 +120,38 @@ class UnifiedLibraryItem {
         bitrateKbps: item.bitrate,
         format: item.format,
       ),
-      addedAt: item.fileModTime != null
-          ? DateTime.fromMillisecondsSinceEpoch(item.fileModTime!)
-          : item.scannedAt,
+      addedAt: item.addedDate,
+      modifiedAt: item.modifiedDate,
       source: LibraryItemSource.local,
       localItem: item,
     );
   }
 
+  /// Queue pages already contain typed JSON maps. Read them in place so
+  /// paging through the Library does not copy every track's metadata.
+  static UnifiedLibraryItem? fromQueueRow(Map<String, dynamic> row) {
+    final json = row['item'] as Map<String, dynamic>;
+    return switch (row['source']) {
+      'local' => UnifiedLibraryItem.fromLocalLibrary(
+        LocalLibraryItem.fromJson(json),
+      ),
+      'downloaded' => UnifiedLibraryItem.fromDownloadHistory(
+        DownloadHistoryItem.fromJson(json),
+        modifiedAt: switch (row['modifiedAt']) {
+          final num time => DateTime.fromMillisecondsSinceEpoch(time.toInt()),
+          _ => null,
+        },
+      ),
+      _ => null,
+    };
+  }
+
   String? qualityForMode(String mode) {
+    final label = _qualityForMode(mode);
+    return label == null ? null : spacedAudioUnits(label);
+  }
+
+  String? _qualityForMode(String mode) {
     final history = historyItem;
     if (history != null) {
       return buildLibraryAudioQualityLabel(

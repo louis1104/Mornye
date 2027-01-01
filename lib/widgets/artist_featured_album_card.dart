@@ -6,6 +6,7 @@ import 'package:mornye/utils/desktop_platform.dart';
 import 'package:mornye/utils/editorial_notes.dart';
 import 'package:mornye/widgets/album_detail_header.dart';
 import 'package:mornye/widgets/cached_cover_image.dart';
+import 'package:mornye/widgets/cover_stand_in.dart';
 
 /// The artist's newest album, with a short note and a download action.
 ///
@@ -108,12 +109,18 @@ class _ArtistFeaturedAlbumCardState extends State<ArtistFeaturedAlbumCard> {
                   borderRadius: BorderRadius.circular(6),
                   child: SizedBox.square(
                     dimension: 96,
-                    child: album.coverUrl != null
-                        ? CachedCoverImage(
-                            imageUrl: album.coverUrl!,
-                            fit: BoxFit.cover,
-                          )
-                        : const Icon(CupertinoIcons.square_stack, size: 36),
+                    child: LocalOrNetworkCoverImage(
+                      url: album.coverUrl ?? '',
+                      // The glyph marks a missing cover, never a late one.
+                      placeholder: (_) => CoverStandIn(
+                        [album.coverUrl],
+                        orElse: ColoredBox(
+                          color: Colors.white.withValues(alpha: 0.06),
+                        ),
+                      ),
+                      unavailable: (_) =>
+                          const Icon(CupertinoIcons.square_stack, size: 36),
+                    ),
                   ),
                 ),
                 const SizedBox(width: 12),

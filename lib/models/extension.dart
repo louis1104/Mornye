@@ -52,17 +52,20 @@ class ExtensionDownloadTransferPolicy {
   }
 }
 
-/// First enabled custom-search extension, preferring ones marked primary.
-Extension? defaultSearchExtension(List<Extension> extensions) {
-  return extensions
-          .where(
-            (ext) =>
-                ext.enabled &&
-                ext.hasCustomSearch &&
-                ext.searchBehavior?.primary == true,
-          )
+/// Resolve Auto without turning the result into a saved choice.
+Extension? resolveSearchExtension(
+  List<Extension> extensions, [
+  String? preferred,
+]) {
+  final available = extensions.where(
+    (ext) => ext.enabled && ext.hasCustomSearch,
+  );
+  final id = preferred?.trim();
+  return available.where((ext) => ext.id == id).firstOrNull ??
+      available
+          .where((ext) => ext.searchBehavior?.primary == true)
           .firstOrNull ??
-      extensions.where((ext) => ext.enabled && ext.hasCustomSearch).firstOrNull;
+      available.firstOrNull;
 }
 
 /// The id stored as the search provider when a search asks every source at
@@ -339,51 +342,35 @@ class Extension {
 
 String resolveEffectiveDownloadService(
   String requestedService,
-  ExtensionState extensionState,
-) => _resolveEffectiveProvider(
-  requestedService,
-  extensionState,
-  (ext) => ext.hasDownloadProvider,
-);
+  ExtensionState extensionState, {
+  String? recommendedService,
+}) {
+  final providers = extensionState.downloadProviders();
+  return _matchingProvider(recommendedService, providers)?.id ??
+      _matchingProvider(requestedService, providers)?.id ??
+      providers.firstOrNull?.id ??
+      '';
+}
 
 String resolveEffectiveMetadataProvider(
   String requestedProvider,
   ExtensionState extensionState,
-) => _resolveEffectiveProvider(
-  requestedProvider,
-  extensionState,
-  (ext) => ext.hasMetadataProvider,
-);
-
-String _resolveEffectiveProvider(
-  String requested,
-  ExtensionState extensionState,
-  bool Function(Extension) hasProvider,
 ) {
-  final normalizedRequested = requested.trim().toLowerCase();
-  final enabled = extensionState.extensions
-      .where((ext) => ext.enabled && hasProvider(ext))
-      .toList(growable: false);
+  final providers = extensionState.metadataProviders();
+  return _matchingProvider(requestedProvider, providers)?.id ??
+      providers.firstOrNull?.id ??
+      '';
+}
 
-  if (normalizedRequested.isNotEmpty) {
-    final matching = enabled
-        .where((ext) => ext.id.trim().toLowerCase() == normalizedRequested)
-        .firstOrNull;
-    if (matching != null) {
-      return matching.id;
-    }
-
-    final replacement = enabled
-        .where(
-          (ext) => ext.replacesBuiltInProviders.contains(normalizedRequested),
-        )
-        .firstOrNull;
-    if (replacement != null) {
-      return replacement.id;
-    }
-  }
-
-  return enabled.firstOrNull?.id ?? '';
+Extension? _matchingProvider(String? requested, List<Extension> providers) {
+  final id = requested?.trim().toLowerCase() ?? '';
+  if (id.isEmpty) return null;
+  return providers
+          .where((ext) => ext.id.trim().toLowerCase() == id)
+          .firstOrNull ??
+      providers
+          .where((ext) => ext.replacesBuiltInProviders.contains(id))
+          .firstOrNull;
 }
 
 bool isDeezerCompatibleDownloadService(
@@ -729,6 +716,78 @@ class ExtensionState {
     this.isInitialized = false,
     this.settingsRevisions = const {},
   });
+
+  /// A priority list ranks the enabled providers. Newly installed providers
+  /// follow the saved ones, even before the list is synchronized.
+  List<Extension> _orderedProviders(
+    List<String> priority,
+    Iterable<Extension> available,
+  ) {
+    final remaining = {
+      for (final ext in available)
+        if (ext.id.trim().isNotEmpty) ext.id.trim(): ext,
+    };
+    return [
+      for (final id in priority) ?remaining.remove(id.trim()),
+      ...remaining.values,
+    ];
+  }
+
+  List<Extension> downloadProviders([List<String>? priority]) =>
+      _orderedProviders(
+        priority ?? providerPriority,
+        extensions.where((ext) => ext.enabled && ext.hasDownloadProvider),
+      );
+
+  List<Extension> metadataProviders([List<String>? priority]) {
+    final available = extensions.where(
+      (ext) => ext.enabled && ext.hasMetadataProvider,
+    );
+    return _orderedProviders(priority ?? metadataProviderPriority, [
+      ...available.where((ext) => ext.searchBehavior?.primary == true),
+      ...available.where((ext) => ext.searchBehavior?.primary != true),
+    ]);
+  }
+
+  String? activeDownloadService(String requested) =>
+      _matchingProvider(requested, downloadProviders())?.id;
+
+  /// A saved quality can belong to a previous provider. Use the selected
+  /// provider's sole option for an implicit pick, but never let an automatic
+  /// fallback change the requested quality before the backend checks it.
+  ({String service, String quality})? queuedDownloadSelection(
+    String requested, {
+    required bool autoFallback,
+    required List<String>? fallbackIds,
+    required String savedQuality,
+    String? qualityOverride,
+  }) {
+    final providers = downloadProviders();
+    final active = _matchingProvider(requested, providers);
+    if (active == null && !autoFallback) return null;
+    final provider =
+        active ??
+        providers
+            .where((ext) => fallbackIds == null || fallbackIds.contains(ext.id))
+            .firstOrNull;
+    if (provider == null) return null;
+    final quality = [
+      qualityOverride?.trim(),
+      active?.qualityOptions.singleOrNull?.id.trim(),
+    ].nonNulls.where((id) => id.isNotEmpty && id != 'DEFAULT').firstOrNull;
+    return (service: provider.id, quality: quality ?? savedQuality);
+  }
+
+  List<Extension> lyricsExtensions(List<String> configured) {
+    final available = {
+      for (final ext in extensions)
+        if (ext.enabled && ext.hasLyricsProvider)
+          'extension:${ext.id.toLowerCase()}': ext,
+    };
+    return [
+      for (final id in configured) ?available.remove(id.trim().toLowerCase()),
+    ];
+  }
 
   ExtensionState copyWith({
     List<Extension>? extensions,

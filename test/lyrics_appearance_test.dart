@@ -30,6 +30,26 @@ void main() {
     expect(ThemeSettings.fromJson(settings.toJson()), settings);
   });
 
+  testWidgets('lyrics on the screen follow a change of the system text size', (
+    tester,
+  ) async {
+    addTearDown(tester.platformDispatcher.clearTextScaleFactorTestValue);
+    await tester.pumpWidget(
+      const ProviderScope(
+        child: MaterialApp(
+          home: LyricsTextScale(
+            child: Center(child: Text('A line', key: ValueKey('line'))),
+          ),
+        ),
+      ),
+    );
+    double tall() => tester.getSize(find.byKey(const ValueKey('line'))).height;
+    final before = tall();
+    tester.platformDispatcher.textScaleFactorTestValue = 1.5;
+    await tester.pump();
+    expect(tall(), moreOrLessEquals(before * 1.5, epsilon: 1));
+  });
+
   testWidgets('size slider previews, persists on release and resets', (
     tester,
   ) async {
@@ -58,6 +78,49 @@ void main() {
     await tester.tap(findByTooltip('Reset'));
     await tester.pumpAndSettle();
     expect(loadBootstrapThemeSettings(prefs).lyricsTextScale, 1);
+  });
+
+  testWidgets('a phone lines the lyrics sliders up with the rows\' edge', (
+    tester,
+  ) async {
+    addTearDown(tester.view.reset);
+    tester.view.devicePixelRatio = 1;
+    for (final (size, edge) in [
+      (const Size(400, 2000), 20.0),
+      (const Size(900, 2000), 16.0),
+    ]) {
+      tester.view.physicalSize = size;
+      await tester.pumpWidget(
+        ProviderScope(
+          child: MaterialApp(
+            localizationsDelegates: AppLocalizations.localizationsDelegates,
+            supportedLocales: AppLocalizations.supportedLocales,
+            home: const Scaffold(
+              body: Column(
+                children: [
+                  LyricsSizeSetting(),
+                  LyricsBlurSetting(),
+                  LyricsOffsetSetting(),
+                ],
+              ),
+            ),
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+      final l10n = AppLocalizations.of(tester.element(find.byType(Scaffold)));
+      for (final title in [
+        l10n.lyricsTextSize,
+        l10n.lyricsBlur,
+        l10n.lyricsOffset,
+      ]) {
+        expect(
+          tester.getTopLeft(find.text(title)).dx,
+          edge,
+          reason: '$size $title',
+        );
+      }
+    }
   });
 
   test('lyric blur strength validates stored bounds', () {

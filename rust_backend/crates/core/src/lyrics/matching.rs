@@ -38,9 +38,17 @@ static INSTRUMENTAL: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(r"(?i)(?:^|[\t\n\f\r \[(\-])(?:instrumental|inst\.?)(?:[\t\n\f\r \])]|$)").unwrap()
 });
 
+// Legacy lyrics matching ignores letters and numbers added after Unicode 15.0.
+static AFTER_UNICODE_15: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"\P{Age:15.0}").unwrap());
+
 fn normalized(value: &str, artist: bool) -> String {
     use GeneralCategory::*;
     let lower = lowercase(value.trim());
+    let lower = if lower.is_ascii() {
+        Cow::Borrowed(lower.as_str())
+    } else {
+        AFTER_UNICODE_15.replace_all(&lower, "")
+    };
     let mut output = String::with_capacity(lower.len());
     let characters: Box<dyn Iterator<Item = char>> = if artist {
         Box::new(lower.nfd())
@@ -121,12 +129,10 @@ pub fn contains_words(value: &str, sequence: &str) -> bool {
     !sequence.is_empty() && value.windows(sequence.len()).any(|words| words == sequence)
 }
 
-pub fn titles_match(candidate: &str, expected: &str, decorated: bool) -> bool {
+pub fn titles_match(candidate: &str, expected: &str) -> bool {
     let candidate = lowercase(simplify_track(candidate).trim());
     let expected = lowercase(simplify_track(expected).trim());
-    !candidate.is_empty()
-        && !expected.is_empty()
-        && (candidate == expected || (decorated && contains_words(&candidate, &expected)))
+    !candidate.is_empty() && candidate == expected
 }
 
 pub fn artists_match(candidate: &str, expected: &str) -> bool {
@@ -144,11 +150,6 @@ pub fn artists_match(candidate: &str, expected: &str) -> bool {
 
 pub fn duration_matches(candidate: f64, expected: f64) -> bool {
     candidate <= 0.0 || expected <= 0.0 || (candidate - expected).abs() <= 10.0
-}
-
-pub fn artist_in_title(candidate: &str, artist: &str) -> bool {
-    let expected = normalize_loose_artist(&primary_artist(artist));
-    contains_words(&normalize_loose_artist(candidate), &expected)
 }
 
 pub fn is_likely_instrumental(title: &str) -> bool {
@@ -188,23 +189,15 @@ pub fn score(
         }
 }
 
-pub fn clock_duration(value: &str) -> f64 {
-    let mut total = 0_isize;
-    if value.trim().is_empty() {
-        return 0.0;
-    }
-    for part in value.trim().split(':') {
-        let Ok(value) = part.trim().parse::<isize>() else {
-            return 0.0;
-        };
-        total = total.wrapping_mul(60).wrapping_add(value);
-    }
-    total as f64
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn lyrics_keep_unicode_15_matching_after_table_updates() {
+        assert_eq!(normalize_title("A\u{1c89}B\u{2ebf0} 東京"), "ab 東京");
+        assert_eq!(normalize_loose_artist("Beyoncé\u{1c89}"), "beyonce");
+    }
 
     #[test]
     fn simplify_and_primary_artist_keep_go_order_and_offsets() {

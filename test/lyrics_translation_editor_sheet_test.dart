@@ -149,6 +149,142 @@ void main() {
     await tester.pumpWidget(const SizedBox.shrink());
   });
 
+  testWidgets('a jump skips empty controls without losing translations', (
+    tester,
+  ) async {
+    SharedPreferences.setMockInitialValues({});
+    tester.view.physicalSize = const Size(390, 800);
+    tester.view.devicePixelRatio = 1;
+    addTearDown(tester.view.reset);
+    final raw = List.generate(100, (i) {
+      final seconds = (i % 60).toString().padLeft(2, '0');
+      return '[0${i ~/ 60}:$seconds.00]Line $i';
+    }).join('\n');
+    final saved = <String>[];
+    final metadata = PlayerMetadataController(
+      readMetadata: (path) async => {'lyrics': raw},
+      parseLyrics: (value) async => LyricsParser.parse(value),
+      saveOnlineLyrics: (_, value) async => saved.add(value),
+      metadataEvents: _Events(),
+    );
+    addTearDown(metadata.dispose);
+    await metadata.load(
+      const MediaItem(
+        id: 'one',
+        title: 'One',
+        extras: {'source': '/music/one.flac'},
+      ),
+    );
+    await tester.pumpWidget(
+      _app(
+        overrides: [
+          initialSettingsProvider.overrideWithValue(
+            const AppSettings(lyricsTranslationLanguage: 'fa'),
+          ),
+          lyricsAiKeyStoreProvider.overrideWithValue(MemoryLyricsAiKeyStore()),
+          lyricsTranslationCacheProvider.overrideWithValue(_MemoryCache()),
+        ],
+        home: Scaffold(
+          body: Builder(
+            builder: (context) => TextButton(
+              onPressed: () => openLyricsTranslationEditor(context, metadata),
+              child: const Text('Open editor'),
+            ),
+          ),
+        ),
+      ),
+    );
+    await tester.tap(find.text('Open editor'));
+    await tester.pumpAndSettle();
+    final first = find.byKey(const ValueKey('lyrics-translation-field-0'));
+    final last = find.byKey(const ValueKey('lyrics-translation-field-99'));
+    await tester.enterText(first, 'سلام');
+    FocusManager.instance.primaryFocus?.unfocus();
+    await tester.pumpAndSettle();
+    final scroll = Scrollable.of(tester.element(first)).position;
+    scroll.jumpTo(scroll.maxScrollExtent);
+    await tester.pumpAndSettle();
+    expect(first, findsNothing);
+    await tester.enterText(last, 'پایان');
+    await tester.pumpAndSettle();
+    await tester.tap(
+      find.byKey(const ValueKey('lyrics-translation-editor-save')),
+    );
+    await tester.pumpAndSettle();
+    final lines = LyricsParser.parse(saved.single).lines;
+    expect(lines, hasLength(100));
+    expect(lines.first.translation, 'سلام');
+    expect(lines[40].translation, isNull);
+    expect(lines.last.translation, 'پایان');
+  });
+
+  testWidgets('the Material row being typed in eases into its fill', (
+    tester,
+  ) async {
+    SharedPreferences.setMockInitialValues({});
+    tester.view.physicalSize = const Size(390, 800);
+    tester.view.devicePixelRatio = 1;
+    addTearDown(tester.view.reset);
+    final metadata = PlayerMetadataController(
+      readMetadata: (path) async => {
+        'lyrics': '[00:00.00]Hello there\n[00:03.00]Second line',
+      },
+      parseLyrics: (raw) async => LyricsParser.parse(raw),
+    );
+    addTearDown(metadata.dispose);
+    await metadata.load(
+      const MediaItem(
+        id: '/music/Album/song.flac',
+        title: 'Song',
+        extras: {'source': '/music/Album/song.flac'},
+      ),
+    );
+    await tester.pumpWidget(
+      _app(
+        overrides: [
+          lyricsAiKeyStoreProvider.overrideWithValue(MemoryLyricsAiKeyStore()),
+          lyricsTranslationCacheProvider.overrideWithValue(_MemoryCache()),
+        ],
+        home: Scaffold(
+          body: Builder(
+            builder: (context) => TextButton(
+              onPressed: () => openLyricsTranslationEditor(context, metadata),
+              child: const Text('Open editor'),
+            ),
+          ),
+        ),
+      ),
+    );
+    await tester.tap(find.text('Open editor'));
+    await tester.pumpAndSettle();
+    final original = find.text('Second line');
+    Color fill() => tester
+        .widget<Material>(
+          find
+              .ancestor(
+                of: original,
+                matching: find.byWidgetPredicate(
+                  (widget) =>
+                      widget is Material &&
+                      widget.shape is RoundedRectangleBorder,
+                ),
+              )
+              .first,
+        )
+        .color!;
+    final scheme = Theme.of(tester.element(original)).colorScheme;
+    await tester.tap(original);
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 16));
+    await tester.pump(const Duration(milliseconds: 40));
+    expect(fill(), isNot(scheme.secondaryContainer));
+    expect(fill(), isNot(scheme.surfaceContainerHighest));
+    await tester.pumpAndSettle();
+    expect(fill(), scheme.secondaryContainer);
+    expect(tester.takeException(), isNull);
+    await tester.pumpWidget(const SizedBox.shrink());
+  });
+
   testWidgets('a Mornye computer edits a translation in plain rows', (
     tester,
   ) async {
@@ -209,6 +345,18 @@ void main() {
     expect(find.byType(AppActionButton), findsNothing);
     final save = find.byKey(const ValueKey('lyrics-translation-editor-save'));
     expect(tester.getSize(save).height, DesktopPushButton.height);
+    expect(tester.widget<DesktopPushButton>(save).onPressed, isNull);
+
+    // Reverting one segment leaves the other dirty. Spaces alone count as
+    // an empty translation.
+    final second = find.byKey(const ValueKey('lyrics-translation-field-1'));
+    await tester.enterText(field, 'First line');
+    await tester.enterText(second, 'Second line');
+    await tester.enterText(field, '');
+    await tester.pumpAndSettle();
+    expect(tester.widget<DesktopPushButton>(save).onPressed, isNotNull);
+    await tester.enterText(second, '  ');
+    await tester.pumpAndSettle();
     expect(tester.widget<DesktopPushButton>(save).onPressed, isNull);
 
     await tester.enterText(field, 'سلام');

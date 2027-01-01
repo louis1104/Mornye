@@ -19,6 +19,7 @@ class _TreeWriter extends PodcastFolderWriter {
   final files = <String, Uint8List>{};
   final placed = <String>[];
   bool refuse = false;
+  Future<void> Function()? beforePlace;
 
   @override
   Future<String> place(
@@ -29,6 +30,7 @@ class _TreeWriter extends PodcastFolderWriter {
     required String mimeType,
   }) async {
     if (refuse) throw const FileSystemException('No access');
+    await beforePlace?.call();
     final uri = '$folder/document/$showName%2F$fileName';
     files[uri] = await file.readAsBytes();
     placed.add('$showName/$fileName $mimeType');
@@ -92,6 +94,7 @@ void main() {
     Future<List<ConnectivityResult>> Function()? connectivity,
     Stream<List<ConnectivityResult>>? changes,
     PodcastFolderWriter? folderWriter,
+    Duration idleTimeout = const Duration(seconds: 5),
   }) => PodcastDownloads(
     database: database,
     root: () async => root,
@@ -101,7 +104,7 @@ void main() {
     connectivityChanges: changes ?? const Stream.empty(),
     beginWork: (title) async => work.add('begin $title'),
     endWork: () async => work.add('end'),
-    idleTimeout: const Duration(seconds: 5),
+    idleTimeout: idleTimeout,
   );
 
   setUp(() async {
@@ -121,12 +124,21 @@ void main() {
         final path = request.uri.path;
         final gate = gates[path];
         if (gate != null) await gate.future;
-        if (path.startsWith('/missing')) {
+        if (path.startsWith('/redirect/')) {
+          final remaining = int.parse(request.uri.pathSegments.last);
+          await response.redirect(
+            Uri.parse(
+              remaining == 1 ? '/one.mp3' : '/redirect/${remaining - 1}',
+            ),
+          );
+          return;
+        } else if (path.startsWith('/missing')) {
           response.statusCode = 404;
         } else if (path.startsWith('/page')) {
           response.headers.contentType = ContentType.html;
           response.write('<html></html>');
         } else if (path.startsWith('/stall')) {
+          response.bufferOutput = false;
           response.headers.contentType = ContentType('audio', 'mpeg');
           response.contentLength = _audio.length;
           response.add(_audio.sublist(0, 1000));
@@ -189,6 +201,19 @@ void main() {
     await podcastDb.close();
     await progressDb.close();
     if (await root.exists()) await root.delete(recursive: true);
+  });
+
+  test('downloads an enclosure through six redirects', () async {
+    final one = episode('a', '/redirect/6');
+    await database.saveFeed(show, [one], markNew: false);
+    final downloads = make();
+    await downloads.enqueue(one);
+    expect(
+      (await _settled(downloads, one.id)).phase,
+      PodcastDownloadPhase.done,
+    );
+    expect(requests, hasLength(7));
+    expect(await (await downloads.fileFor(one)).readAsBytes(), _audio);
   });
 
   test('downloads to the show folder through a part file', () async {
@@ -287,6 +312,66 @@ void main() {
     expect(work.last, 'end');
   });
 
+  for (final pause in [false, true]) {
+    test(
+      'cancel frees the slot before headers arrive (Wi-Fi pause: $pause)',
+      () async {
+        final changes = StreamController<List<ConnectivityResult>>.broadcast(
+          sync: true,
+        );
+        addTearDown(changes.close);
+        final downloads = make(changes: changes.stream)
+          ..networkMode = 'wifi_only';
+        const path = '/gated/one.mp3';
+        final gate = gates[path] = Completer<void>();
+        final one = episode('one', path);
+        await downloads.enqueue(one);
+        while (requests.isEmpty) {
+          await Future<void>.delayed(const Duration(milliseconds: 5));
+        }
+        if (pause) changes.add([ConnectivityResult.mobile]);
+        await downloads.cancel(one.id);
+        try {
+          await downloads.whenIdle().timeout(const Duration(seconds: 1));
+        } finally {
+          gate.complete();
+          await downloads.whenIdle();
+        }
+        expect(requests, hasLength(1));
+        expect(downloads.current(one.id), PodcastDownloadState.none);
+        expect(work.last, 'end');
+      },
+    );
+  }
+
+  test('two retries of a missing file queue one cancellable episode', () async {
+    final downloads = make(
+      connectivity: () async => [ConnectivityResult.mobile],
+    );
+    final one = episode('one', '/one.mp3');
+    await downloads.enqueue(one);
+    await downloads.whenIdle();
+    await (await downloads.fileFor(one)).delete();
+    downloads.networkMode = 'wifi_only';
+    await Future.wait([downloads.enqueue(one), downloads.enqueue(one)]);
+    await downloads.cancel(one.id);
+    downloads.networkMode = 'any';
+    await downloads.whenIdle();
+    expect(requests, hasLength(1));
+    expect(downloads.current(one.id), PodcastDownloadState.none);
+  });
+
+  test('a stalled body releases the slot and keeps the partial file', () async {
+    final one = episode('one', '/stall/one.mp3');
+    final downloads = make(idleTimeout: const Duration(milliseconds: 100));
+    await downloads.enqueue(one);
+    final state = await _settled(downloads, one.id);
+    expect(state.failure, PodcastDownloadFailure.network);
+    expect(state.received, 1000);
+    final file = await downloads.fileFor(one);
+    expect(await File('${file.path}.part').length(), 1000);
+  });
+
   test('failures carry their kind', () async {
     final missing = episode('m', '/missing/x.mp3');
     final page = episode('p', '/page/x.mp3');
@@ -347,12 +432,13 @@ void main() {
       await Future<void>.delayed(const Duration(milliseconds: 10));
     }
     await Future<void>.delayed(const Duration(milliseconds: 100));
-    expect(requests, hasLength(2));
-    expect(downloads.summary.value.running, 2);
-    expect(downloads.summary.value.queued, 2);
     expect(
-      downloads.stateOf(episodes[3].id).value.phase,
-      PodcastDownloadPhase.queued,
+      requests.map((request) => request.uri.path),
+      unorderedEquals(['/gated0/e.mp3', '/gated1/e.mp3']),
+    );
+    expect(
+      episodes.skip(2).map((episode) => downloads.current(episode.id).phase),
+      everyElement(PodcastDownloadPhase.queued),
     );
     for (final gate in gates.values) {
       gate.complete();
@@ -363,6 +449,28 @@ void main() {
       episodes.map((e) => downloads.stateOf(e.id).value.phase),
       everyElement(PodcastDownloadPhase.done),
     );
+  });
+
+  test('cancelling during a Wi-Fi check releases all idle waiters', () async {
+    final checking = Completer<void>();
+    final network = Completer<List<ConnectivityResult>>();
+    final downloads = make(
+      connectivity: () {
+        checking.complete();
+        return network.future;
+      },
+    )..networkMode = 'wifi_only';
+    final one = episode('a', '/audio/one.mp3');
+    final enqueue = downloads.enqueue(one);
+    await checking.future;
+    final idle = Future.wait([downloads.whenIdle(), downloads.whenIdle()]);
+    await downloads.cancel(one.id);
+    await idle.timeout(const Duration(seconds: 2));
+    network.complete([ConnectivityResult.wifi]);
+    await enqueue;
+    expect(downloads.current(one.id), PodcastDownloadState.none);
+    expect(requests, isEmpty);
+    expect(work, isEmpty);
   });
 
   test('Wi-Fi only waits for Wi-Fi', () async {
@@ -379,7 +487,6 @@ void main() {
     final state = downloads.stateOf(one.id);
     expect(state.value.phase, PodcastDownloadPhase.queued);
     expect(state.value.waitingForWifi, isTrue);
-    expect(downloads.summary.value.waitingForWifi, isTrue);
     expect(requests, isEmpty);
 
     network = [ConnectivityResult.wifi];
@@ -434,6 +541,58 @@ void main() {
     expect(requests, hasLength(2));
   });
 
+  test('a download is found again after the app folder moved', () async {
+    final one = episode('1', '/one.mp3');
+    await database.saveFeed(show, [one], markNew: false);
+    final before = make();
+    await before.enqueue(one);
+    await before.whenIdle();
+    final old = (await database.episode(one.id))!.downloadedPath!;
+
+    final moved = await Directory.systemTemp.createTemp('podcast_moved_');
+    addTearDown(() => moved.delete(recursive: true));
+    await root.delete(recursive: true);
+    root = moved;
+    final present = await make().fileFor(one);
+    await present.parent.create(recursive: true);
+    await present.writeAsBytes(_audio);
+
+    final after = make();
+    await after.load();
+    expect(after.current(one.id).path, present.path);
+    expect((await database.episode(one.id))!.downloadedPath, present.path);
+
+    // A file that is gone there as well is forgotten.
+    await present.delete();
+    await database.setDownload(one.id, state: 'done', path: old);
+    final gone = make();
+    await gone.load();
+    expect(gone.current(one.id).phase, PodcastDownloadPhase.none);
+    expect((await database.episode(one.id))!.downloadState, isNull);
+  });
+
+  test('downloads on a missing drive are kept for its return', () async {
+    final one = episode('1', '/one.mp3');
+    await database.saveFeed(show, [one], markNew: false);
+    final drive = Directory('${root.path}/drive');
+    final path = '${drive.path}/Example Show/Episode.mp3';
+    await database.setDownload(one.id, state: 'done', path: path);
+    final away = make();
+    await away.load();
+    expect(away.current(one.id).phase, PodcastDownloadPhase.none);
+    expect((await database.episode(one.id))!.downloadedPath, path);
+
+    await File(path).create(recursive: true);
+    final back = make();
+    await back.load();
+    expect(back.current(one.id).path, path);
+
+    await File(path).delete();
+    final deleted = make();
+    await deleted.load();
+    expect((await database.episode(one.id))!.downloadState, isNull);
+  });
+
   group('a chosen folder', () {
     late Directory chosen;
 
@@ -444,6 +603,43 @@ void main() {
     tearDown(() async {
       if (await chosen.exists()) await chosen.delete(recursive: true);
     });
+
+    for (final cancel in [false, true]) {
+      test('Wi-Fi loss during the final copy (cancel: $cancel)', () async {
+        final changes = StreamController<List<ConnectivityResult>>.broadcast(
+          sync: true,
+        );
+        addTearDown(changes.close);
+        final placing = Completer<void>();
+        final release = Completer<void>();
+        final tree = _TreeWriter()
+          ..beforePlace = () {
+            if (!placing.isCompleted) placing.complete();
+            return release.future;
+          };
+        final downloads = make(changes: changes.stream, folderWriter: tree)
+          ..networkMode = 'wifi_only'
+          ..folder = 'content://storage/tree/test';
+        final one = episode('one', '/audio/one.mp3');
+        await database.saveFeed(show, [one], markNew: false);
+        await downloads.enqueue(one);
+        await placing.future.timeout(const Duration(seconds: 2));
+        changes.add([ConnectivityResult.mobile]);
+        if (cancel) await downloads.cancel(one.id);
+        release.complete();
+        await downloads.whenIdle();
+        expect(requests, hasLength(1));
+        expect(tree.files, hasLength(cancel ? 0 : 1));
+        expect(
+          downloads.current(one.id).phase,
+          cancel ? PodcastDownloadPhase.none : PodcastDownloadPhase.done,
+        );
+        expect(
+          (await database.episode(one.id))!.downloadedPath,
+          cancel ? isNull : isNotNull,
+        );
+      });
+    }
 
     test('takes finished files by show and episode title', () async {
       final one = episode('a', '/audio/one.mp3');

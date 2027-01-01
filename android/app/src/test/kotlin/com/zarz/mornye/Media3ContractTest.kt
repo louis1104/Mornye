@@ -147,6 +147,38 @@ class Media3ContractTest {
     }
 
     @Test
+    fun onlyAffectedGalaxyA11ProcessesUseSynchronousAudioCodecs() {
+        fun synchronous(sdk: Int, model: String, is64Bit: Boolean = false, maker: String = "samsung") =
+            Media3Decoding.requiresSynchronousCodec(sdk, maker, model, is64Bit)
+
+        assertTrue(synchronous(31, "SM-A115F"))
+        assertTrue(synchronous(32, "sm-a115m", maker = "Samsung"))
+        assertEquals(false, synchronous(31, "SM-A115F", is64Bit = true))
+        assertEquals(false, synchronous(30, "SM-A115F"))
+        assertEquals(false, synchronous(33, "SM-A115F"))
+        assertEquals(false, synchronous(31, "SM-A115F", maker = "other"))
+        assertEquals(false, synchronous(31, "SM-A245F"))
+    }
+
+    @Test
+    fun aChosenDepthGoesForEverySong() {
+        fun sixteen(bits: Int?, chosen: Int, skipSilence: Boolean = false) =
+            Media3Decoding.sixteenBit("audio/flac", bits, skipSilence, chosen)
+        assertTrue(sixteen(24, chosen = 16))
+        assertEquals(false, sixteen(16, chosen = 32))
+        // Skipping silence knows 16-bit only.
+        assertTrue(sixteen(16, chosen = 32, skipSilence = true))
+        assertTrue(sixteen(16, chosen = 0))
+    }
+
+    @Test
+    fun aChosenBufferIsWholeFramesAndNeverTooSmall() {
+        assertEquals(44_100, Media3Decoding.bufferBytes(250, 44_100, 4, 1_000))
+        assertEquals(20_004, Media3Decoding.bufferBytes(1, 44_100, 4, 20_001))
+        assertEquals(0, Media3Decoding.bufferBytes(333, 44_100, 8, 100) % 8)
+    }
+
+    @Test
     fun onlySongsThatCanHoldMoreThanSixteenBitsDecodeAsFloat() {
         fun sixteen(mime: String?, bits: Int?, skipSilence: Boolean = false) =
             Media3Decoding.sixteenBit(mime, bits, skipSilence)

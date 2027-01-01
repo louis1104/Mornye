@@ -1,40 +1,56 @@
 part of 'track_metadata_screen.dart';
 
 extension _TrackMetadataFileActions on _TrackMetadataScreenState {
-  void _showEditMetadataSheet(
+  Future<void> _showEditMetadataSheet(
     BuildContext context,
     WidgetRef ref,
     ColorScheme colorScheme,
   ) async {
     final sourcePath = cleanFilePath;
-    Map<String, dynamic>? fileMetadata;
-    try {
-      final result = await readPlaybackFileMetadataWithRetry(sourcePath);
-      if (result['error'] == null) {
-        fileMetadata = result;
-      }
-    } catch (e) {
-      if (sourcePath.startsWith('network://')) {
-        if (context.mounted && sourcePath == cleanFilePath) {
-          showAppSnackBar(context, content: Text(context.friendlyError(e)));
+    var initialValues = const <String, String>{};
+    Map<String, String>? savedFields;
+    final before = _reEnrichItem();
+    final saved = await SheetFlow.run(context, (flow) async {
+      Map<String, dynamic>? fileMetadata;
+      try {
+        final reading = readPlaybackFileMetadataWithRetry(sourcePath);
+        final result = flow.hasPages
+            ? await flow.wait(
+                reading,
+                title: context.l10n.trackEditMetadata,
+                label: context.l10n.linkFileReading,
+              )
+            : await reading;
+        if (result == null) return null;
+        if (result['error'] == null) fileMetadata = result;
+      } catch (e) {
+        if (sourcePath.startsWith('network://')) {
+          if (!context.mounted || sourcePath != cleanFilePath) return null;
+          final message = context.friendlyError(e);
+          if (flow.isOpen && flow.hasPages) {
+            await flow
+                .step<bool>(
+                  (context) => ReEnrichResultPage(
+                    title: context.l10n.trackEditMetadata,
+                    message: message,
+                  ),
+                )
+                .ask();
+          } else {
+            showAppSnackBar(context, content: Text(message));
+          }
+          return null;
         }
-        return;
+        debugPrint('readFileMetadata failed, using item data: $e');
       }
-      debugPrint('readFileMetadata failed, using item data: $e');
-    }
 
-    if (!mounted || !context.mounted || sourcePath != cleanFilePath) return;
-    final initialValues = _metadataEditorValues(fileMetadata);
-
-    final initialDurationSeconds =
-        readPositiveInt(fileMetadata?['duration']) ?? duration ?? 0;
-
-    final saved = await showAppModalBottomSheet<bool>(
-      context: context,
-      useRootNavigator: true,
-      isScrollControlled: true,
-      dialogSize: AppDialogSize.wide,
-      builder: (sheetContext) => EditMetadataSheet(
+      if (!mounted || !context.mounted || sourcePath != cleanFilePath) {
+        return null;
+      }
+      initialValues = _metadataEditorValues(fileMetadata);
+      final initialDurationSeconds =
+          readPositiveInt(fileMetadata?['duration']) ?? duration ?? 0;
+      return EditMetadataSheet(
         colorScheme: colorScheme,
         initialValues: initialValues,
         filePath: sourcePath,
@@ -46,17 +62,29 @@ extension _TrackMetadataFileActions on _TrackMetadataScreenState {
         artistTagMode: artistTagModeForExistingTags(
           ref.read(settingsProvider).artistTagMode,
         ),
-      ),
-    );
+        cover: _embeddedCoverForEditor,
+        onTagsSaved: (fields) => savedFields = fields,
+      ).show(context, flow: flow);
+    }, dialogSize: AppDialogSize.wide);
 
     if (saved == true && mounted && sourcePath == cleanFilePath) {
       showAppSnackBar(
         this.context,
         content: Text(this.context.l10n.snackbarMetadataSaved),
       );
+      Map<String, dynamic>? tags;
       try {
-        final refreshed = await readPlaybackFileMetadataWithRetry(sourcePath);
+        final readback = await readPlaybackFileMetadataWithRetry(sourcePath);
         if (!mounted || sourcePath != cleanFilePath) return;
+        final refreshed = savedFields == null
+            ? readback
+            : partialMetadataReadback(
+                readback,
+                stored: before.toJson(),
+                previousTags: initialValues,
+                edits: savedFields!,
+              );
+        if (refreshed['error'] == null) tags = refreshed;
         final refreshedLyrics = refreshed['lyrics']?.toString().trim() ?? '';
         final refreshedInstrumental = isInstrumentalLyricsMarker(
           refreshedLyrics,
@@ -64,6 +92,7 @@ extension _TrackMetadataFileActions on _TrackMetadataScreenState {
         final refreshedDisplayLyrics = cleanLyricsForDisplay(refreshedLyrics);
         _setState(() {
           _editedMetadata = refreshed;
+          _tagsChanged = false;
           _lyricsError = null;
           _isInstrumental = refreshedInstrumental;
           _embeddedLyricsChecked = true;
@@ -92,7 +121,7 @@ extension _TrackMetadataFileActions on _TrackMetadataScreenState {
       if (!_isNetworkItem) await _refreshEmbeddedCoverPreview(force: true);
       if (!mounted || sourcePath != cleanFilePath) return;
       _markMetadataChanged();
-      await _syncDownloadHistoryMetadata();
+      await _syncDownloadHistoryMetadata(tags: tags, previous: initialValues);
     }
   }
 
@@ -130,8 +159,9 @@ extension _TrackMetadataFileActions on _TrackMetadataScreenState {
   ) async {
     final item = _localLibraryItem;
     if (item == null || !_isNetworkItem) return;
+    final library = ref.read(localLibraryProvider.notifier);
     final name = Uri.parse(item.filePath).pathSegments.last;
-    var coverPath = item.coverPath;
+    String? coverPath;
     final cover = metadata['cover_path'];
     if (cover is String && cover.isNotEmpty) {
       try {
@@ -143,19 +173,25 @@ extension _TrackMetadataFileActions on _TrackMetadataScreenState {
         _log.w('Could not retain the edited network cover: $error');
       }
     }
-    final row = {
+    final edited = LocalLibraryItem.fromJson({
       ...item.toJson(),
       ...networkLibraryRow(item.filePath, NetworkEntry(name, name), metadata),
-      'coverPath': coverPath,
-      // Force the next scan to verify the newly written remote file.
+      'coverPath': coverPath ?? item.coverPath,
+      'scannedAt': item.scannedAt.toIso8601String(),
+      'fileModTime': item.fileModTime,
       'networkFileVersion': null,
-    };
-    await LibraryDatabase.instance.upsertBatchExcludingHistory([
-      row,
-    ], sourceId: item.sourceId);
-    if (!mounted || cleanFilePath != item.filePath) return;
-    _setState(() => _currentLocalLibraryItem = LocalLibraryItem.fromJson(row));
-    await ref.read(localLibraryProvider.notifier).reloadFromStorage();
+    });
+    final updated = await LibraryDatabase.instance.updateFileTags(
+      edited,
+      explicit: parseExplicitFlag(metadata['explicit']),
+      hasLyrics: edited.hasLyrics,
+      coverPath: coverPath,
+    );
+    if (!updated) return;
+    if (mounted && cleanFilePath == item.filePath) {
+      _setState(() => _currentLocalLibraryItem = edited);
+    }
+    await library.refreshEditedTags();
   }
 
   Future<void> _confirmDelete(

@@ -1,10 +1,13 @@
+import com.android.build.api.artifact.SingleArtifact
 import java.util.Base64
 import java.util.Properties
 import java.io.FileInputStream
+import javax.inject.Inject
 
 plugins {
     id("com.android.application")
     id("kotlin-android")
+    id("com.google.devtools.ksp")
     // The Flutter Gradle Plugin must be applied after the Android and Kotlin Gradle plugins.
     id("dev.flutter.flutter-gradle-plugin")
 }
@@ -49,7 +52,9 @@ val rustAndroidAbis = providers.environmentVariable("MORNYE_RUST_ANDROID_ABIS")
     .get()
     .split(",")
 val supportedRustAndroidAbis = setOf("arm64-v8a", "armeabi-v7a")
-val discordSdkEnabled = providers.environmentVariable("MORNYE_DISCORD_SDK").orElse("1").get() != "0"
+val discordSdk = file("../../third_party/mornye_discord/sdk/discord_partner_sdk.aar")
+val discordSdkEnabled = providers.environmentVariable("MORNYE_DISCORD_SDK").orElse("1").get() != "0" &&
+    discordSdk.isFile
 require(rustAndroidAbis.size == rustAndroidAbis.toSet().size) {
     "MORNYE_RUST_ANDROID_ABIS must not contain duplicate ABIs"
 }
@@ -83,12 +88,6 @@ android {
             "zh",
             "zh-rCN",
         )
-        // AGP's default list, then Flutter assets Android never loads: desktop
-        // and merged-surface glass shaders and media_kit's web player script.
-        ignoreAssetsPattern =
-            "!.svn:!.git:!.ds_store:!*.scc:.*:<dir>_*:!CVS:!thumbs.db:!picasa.ini:!*~" +
-                ":!metaball_*:!liquid_glass_desktop.frag:!liquid_glass_border.frag" +
-                ":!hls1.4.10.js"
     }
 
     buildFeatures {
@@ -111,7 +110,7 @@ android {
     externalNativeBuild {
         cmake {
             path = file("src/main/cpp/CMakeLists.txt")
-            version = "4.1.2"
+            version = "4.4.5"
         }
     }
 
@@ -119,8 +118,12 @@ android {
         java.srcDir(dolbyDecoderDir.get().dir("java").asFile)
         jniLibs.srcDir(dolbyDecoderDir.get().dir("jni").asFile)
         java.srcDir("src/rust/kotlin")
+        java.srcDir(if (discordSdkEnabled) "src/discord/kotlin" else "src/noDiscord/kotlin")
         java.srcDir(rustBackendDir.resolve("target/bindings/kotlin"))
         jniLibs.srcDir(rustBackendDir.resolve("target/android/jniLibs"))
+    }
+    if (discordSdkEnabled) {
+        sourceSets.getByName("androidTest").java.srcDir("src/discordAndroidTest/kotlin")
     }
 
     compileOptions {
@@ -219,9 +222,57 @@ android {
             }
             reset()
             include(*rustAndroidAbis.toTypedArray())
-            isUniversalApk = true // Also generate universal APK
+            isUniversalApk = true
         }
     }
+}
+
+// Flutter adds its package assets after AGP applies ignoreAssetsPattern.
+// Filter a private copy for release APKs and bundles, never the SDK or pub cache.
+abstract class AndroidFlutterAssets @Inject constructor(
+    private val files: FileSystemOperations,
+    private val processes: ExecOperations,
+) : DefaultTask() {
+    @get:InputDirectory @get:PathSensitive(PathSensitivity.RELATIVE)
+    abstract val source: DirectoryProperty
+    @get:OutputDirectory abstract val output: DirectoryProperty
+    @get:InputFile @get:PathSensitive(PathSensitivity.NONE)
+    abstract val script: RegularFileProperty
+    @get:InputFile @get:PathSensitive(PathSensitivity.NONE)
+    abstract val dart: RegularFileProperty
+
+    @TaskAction
+    fun filter() {
+        files.sync {
+            from(source)
+            into(output)
+        }
+        processes.exec {
+            commandLine(
+                dart.get().asFile,
+                script.get().asFile,
+                "android",
+                output.dir("flutter_assets").get().asFile,
+            )
+        }
+    }
+}
+
+androidComponents.onVariants(androidComponents.selector().withBuildType("release")) { variant ->
+    val sdk = Properties().apply {
+        rootProject.file("local.properties").inputStream().use { load(it) }
+    }.getProperty("flutter.sdk")
+    val suffix = if (System.getProperty("os.name").startsWith("Windows")) ".exe" else ""
+    val filter = tasks.register<AndroidFlutterAssets>(
+        "filter${variant.name.replaceFirstChar { it.uppercase() }}FlutterAssets",
+    ) {
+        dart.set(File(sdk, "bin/cache/dart-sdk/bin/dart$suffix"))
+        script.set(rootProject.file("../scripts/filter_native_assets.dart"))
+        inputs.file(rootProject.file("../pubspec.lock"))
+    }
+    variant.artifacts.use(filter)
+        .wiredWithDirectories(AndroidFlutterAssets::source, AndroidFlutterAssets::output)
+        .toTransform(SingleArtifact.ASSETS)
 }
 
 val buildRustBackend = tasks.register<Exec>("buildRustBackend") {
@@ -234,7 +285,7 @@ val buildRustBackend = tasks.register<Exec>("buildRustBackend") {
             ?: android.sdkDirectory.resolve("ndk/30.0.16248370").absolutePath,
     )
     inputs.files(fileTree(rustBackendDir) {
-        include("**/*.rs", "**/*.toml", "**/*.lock", "**/*.js", "**/*.tsv", "**/*.pem")
+        include("**/*.rs", "**/*.toml", "**/*.lock", "**/*.js", "**/*.tsv", "**/*.pem", "crates/**/src/**/*.bin")
         exclude("target/**", "smoke/**")
     })
     inputs.property("MORNYE_RUST_ANDROID_ABIS", rustAndroidAbis.joinToString(","))
@@ -261,9 +312,8 @@ flutter {
 }
 
 dependencies {
-    compileOnly("org.checkerframework:checker-qual:4.4.0")
-    val discordSdk = file("../../third_party/mornye_discord/sdk/discord_partner_sdk.aar")
-    if (discordSdkEnabled && discordSdk.exists()) {
+    compileOnly("org.checkerframework:checker-qual:4.5.0")
+    if (discordSdkEnabled) {
         implementation(files(discordSdk))
     }
     coreLibraryDesugaring("com.android.tools:desugar_jdk_libs:2.1.5")
@@ -271,17 +321,22 @@ dependencies {
 
     implementation("org.jetbrains.kotlinx:kotlinx-coroutines-android:1.11.0")
     implementation("androidx.lifecycle:lifecycle-runtime-ktx:2.11.1")
+    // Functions an assistant such as Gemini can call on Android 16 and later.
+    implementation("androidx.appfunctions:appfunctions:1.0.0")
+    ksp("androidx.appfunctions:appfunctions-compiler:1.0.0")
     implementation("androidx.documentfile:documentfile:1.1.0")
-    implementation("androidx.activity:activity-ktx:1.13.0")
+    implementation("androidx.activity:activity-ktx:1.13.1")
     implementation("com.google.android.gms:play-services-cast-framework:23.0.0")
+    // Scans the pairing code of Mornye Link without a camera permission.
+    implementation("com.google.android.gms:play-services-code-scanner:16.1.0")
     // The root build pins every Media3 module, video_player_android's too.
     implementation("androidx.media3:media3-exoplayer:${rootProject.extra["media3Version"]}")
     // NativeDownloadFinalizer imports FFmpegKit APIs directly. The Flutter
     // plugin owns the runtime AAR; compileOnly avoids packaging it twice here.
-    compileOnly("com.antonkarpenko:ffmpeg-kit-audio:2.3.0")
+    compileOnly("com.antonkarpenko:ffmpeg-kit-audio:3.0.1")
 
     testImplementation("junit:junit:4.13.2")
-    testImplementation("org.json:json:20260814")
+    testImplementation("org.json:json:20261213")
     // Keep Flutter integration_test's older runner aligned with native tests.
     debugImplementation("androidx.test:runner:1.7.0")
     debugImplementation("androidx.test.ext:junit:1.3.0")

@@ -17,6 +17,7 @@ mod tests;
 mod xml;
 
 pub use covers::embeds_picture;
+pub(crate) use media::clean_transcode_cache;
 
 use crate::catalog::Catalog;
 use crate::types::{HttpResponse, Shared, SubsonicRequest, param, respond};
@@ -37,6 +38,7 @@ const XML_TYPE: &str = "text/xml; charset=utf-8";
 pub(crate) mod code {
     pub(crate) const GENERIC: u32 = 0;
     pub(crate) const MISSING_PARAMETER: u32 = 10;
+    pub(crate) const NOT_AUTHORIZED: u32 = 50;
     pub(crate) const NOT_FOUND: u32 = 70;
 }
 
@@ -49,6 +51,8 @@ pub(crate) struct Failure {
     pub(crate) code: u32,
     pub(crate) message: String,
     pub(crate) status: u16,
+    /// The permission a refused call needed (error 50).
+    pub(crate) permission: Option<String>,
 }
 
 impl Failure {
@@ -57,6 +61,7 @@ impl Failure {
             code,
             message: message.into(),
             status: 200,
+            permission: None,
         }
     }
 
@@ -69,6 +74,13 @@ impl Failure {
 
     pub(crate) fn not_found(what: &str) -> Self {
         Self::new(code::NOT_FOUND, format!("{what} not found"))
+    }
+
+    /// Error 50: the owner has not allowed this device `permission`.
+    pub(crate) fn refused(permission: &str) -> Self {
+        let mut failure = Self::new(code::NOT_AUTHORIZED, format!("Not allowed: {permission}"));
+        failure.permission = Some(permission.to_owned());
+        failure
     }
 
     /// Binary endpoints answer missing media with HTTP 404.
@@ -135,6 +147,37 @@ pub fn error_response(
     )
 }
 
+/// Subsonic error 50 for a method the owner has not allowed this device,
+/// with the `permission` it needs in the error object. Binary methods answer
+/// HTTP 403, the others 200 as Subsonic clients expect.
+pub(crate) fn refused(
+    server_version: &str,
+    params: &[(String, String)],
+    method: &str,
+    permission: &str,
+) -> HttpResponse {
+    let status = match method {
+        "stream" | "download" | "getCoverArt" => 403,
+        _ => 200,
+    };
+    let failure = Failure::refused(permission).with_status(status);
+    render(Format::of(params), server_version, Err(failure))
+}
+
+/// The OpenSubsonic extensions answered; `transcodeOffset` (`stream` with
+/// `timeOffset`) only when ffmpeg can transcode.
+fn extensions(shared: &Shared) -> Payload {
+    let mut extensions = vec![
+        json!({ "name": "apiKeyAuthentication", "versions": [1] }),
+        json!({ "name": "formPost", "versions": [1] }),
+        json!({ "name": "songLyrics", "versions": [1] }),
+    ];
+    if cfg!(feature = "transcode") && shared.config.ffmpeg_path.is_some() {
+        extensions.push(json!({ "name": "transcodeOffset", "versions": [1] }));
+    }
+    payload("openSubsonicExtensions", Value::from(extensions))
+}
+
 async fn dispatch(
     shared: &Shared,
     catalog: &Catalog,
@@ -143,14 +186,7 @@ async fn dispatch(
     match request.method.as_str() {
         "ping" => Ok(Payload::new()),
         "getLicense" => Ok(payload("license", json!({ "valid": true }))),
-        "getOpenSubsonicExtensions" => Ok(payload(
-            "openSubsonicExtensions",
-            json!([
-                { "name": "apiKeyAuthentication", "versions": [1] },
-                { "name": "formPost", "versions": [1] },
-                { "name": "songLyrics", "versions": [1] },
-            ]),
-        )),
+        "getOpenSubsonicExtensions" => Ok(extensions(shared)),
         "getMusicFolders" => Ok(payload(
             "musicFolders",
             json!({ "musicFolder": [{ "id": 1, "name": "Music" }] }),
@@ -196,10 +232,11 @@ fn render(format: Format, server_version: &str, outcome: Result<Payload, Failure
             200
         }
         Err(failure) => {
-            body.insert(
-                "error".to_owned(),
-                json!({ "code": failure.code, "message": failure.message }),
-            );
+            let mut error = json!({ "code": failure.code, "message": failure.message });
+            if let Some(permission) = failure.permission {
+                error["permission"] = Value::from(permission);
+            }
+            body.insert("error".to_owned(), error);
             failure.status
         }
     };

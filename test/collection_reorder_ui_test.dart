@@ -14,6 +14,7 @@ import 'package:mornye/services/link/desktop/link_desktop_host.dart';
 import 'package:mornye/theme/app_theme.dart';
 import 'package:mornye/theme/mornye_theme.dart';
 import 'package:mornye/utils/desktop_platform.dart';
+import 'package:mornye/widgets/app_icon.dart';
 import 'package:mornye/widgets/collection_reorder_sliver.dart';
 import 'package:mornye/widgets/desktop/desktop_push_button.dart';
 import 'package:mornye/widgets/expressive_button.dart';
@@ -42,6 +43,10 @@ class _Collections extends LibraryCollectionsNotifier {
   int _writes = 0;
   bool _failSave = false;
 
+  List<String> get _playlistOrder => [
+    for (final entry in state.playlistById('mix')!.tracks) entry.key,
+  ];
+
   @override
   LibraryCollectionsState build() => LibraryCollectionsState(
     isLoaded: true,
@@ -58,8 +63,37 @@ class _Collections extends LibraryCollectionsNotifier {
     ],
   );
 
+  int _reads = 0;
+
   @override
-  Future<void> ensurePlaylistLoaded(String id) async {}
+  Future<void> ensurePlaylistLoaded(String id) async => _reads++;
+
+  /// What a sync leaves: the playlists without their songs.
+  void _forgetSongs() => state = state.copyWith(
+    playlists: [
+      UserPlaylistCollection(
+        id: 'mix',
+        name: 'My mix',
+        createdAt: DateTime(2026),
+        updatedAt: DateTime(2026),
+        tracks: const [],
+        tracksLoaded: false,
+        trackKeys: {'b', 'c'},
+      ),
+    ],
+  );
+
+  void _readSongs(List<CollectionTrackEntry> tracks) => state = state.copyWith(
+    playlists: [
+      state
+          .playlistById('mix')!
+          .withHydratedTracks(
+            tracks: tracks,
+            trackKeys: {for (final entry in tracks) entry.key},
+            membershipUnchanged: true,
+          ),
+    ],
+  );
 
   @override
   Future<bool> reorderPlaylistTracks(String id, List<String> keys) async {
@@ -165,6 +199,29 @@ void main() {
     return collections;
   }
 
+  testWidgets('a sync keeps the songs of an open playlist on show', (
+    tester,
+  ) async {
+    final collections = await open(
+      tester,
+      mode: LibraryTracksFolderMode.playlist,
+      editOrder: false,
+    );
+    expect(find.text('Song a'), findsOneWidget);
+    final reads = collections._reads;
+
+    collections._forgetSongs();
+    await tester.pumpAndSettle();
+    expect(collections._reads, reads + 1);
+    expect(find.text('Song a'), findsOneWidget);
+    expect(find.text('Song b'), findsOneWidget);
+
+    collections._readSongs(_entries.sublist(1));
+    await tester.pumpAndSettle();
+    expect(find.text('Song a'), findsNothing);
+    expect(find.text('Song b'), findsOneWidget);
+  });
+
   Future<void> moveFirstToLast(
     WidgetTester tester, {
     bool holdRow = false,
@@ -200,6 +257,64 @@ void main() {
     );
   }
 
+  testWidgets('a phone joins the rows to reorder as the playlist page does', (
+    tester,
+  ) async {
+    await open(tester, mode: LibraryTracksFolderMode.playlist);
+    final sliver = find.byType(CollectionReorderSliver);
+    final segments = tester.widgetList<TrackCardSegment>(
+      find.descendant(of: sliver, matching: find.byType(TrackCardSegment)),
+    );
+    expect(
+      [for (final s in segments) (s.first, s.last)],
+      [(true, false), (false, false), (false, true)],
+    );
+    final cards = find.descendant(of: sliver, matching: find.byType(TrackCard));
+    expect(cards, findsNWidgets(3));
+    for (final card in tester.widgetList<TrackCard>(cards)) {
+      expect(card.style, TrackCardStyle.filled);
+    }
+  });
+
+  for (final mornye in [false, true]) {
+    testWidgets('dragging a handle reorders and saves (Mornye: $mornye)', (
+      tester,
+    ) async {
+      final collections = await open(
+        tester,
+        mornye: mornye,
+        mode: LibraryTracksFolderMode.playlist,
+      );
+      final save = find.byKey(const ValueKey('collection-order-save'));
+      expect(tester.widget<ExpressiveButton>(save).onPressed, isNull);
+      final handles = find.byWidgetPredicate(
+        (widget) => widget is AppIcon && widget.icon == Icons.drag_handle,
+      );
+      expect(handles, findsNWidgets(3));
+      final rowHeight =
+          tester.getTopLeft(handles.at(1)).dy -
+          tester.getTopLeft(handles.at(0)).dy;
+      final gesture = await tester.startGesture(
+        tester.getCenter(handles.at(2)),
+      );
+      await tester.pump();
+      for (var step = 0; step < 10; step++) {
+        await gesture.moveBy(Offset(0, -rowHeight * 0.25));
+        await tester.pump();
+      }
+      await gesture.up();
+      await tester.pumpAndSettle();
+      expect(collections._writes, 0);
+      await tester.tap(save);
+      await tester.pumpAndSettle();
+      expect(collections._writes, 1);
+      expect(collections._playlistOrder, ['c', 'a', 'b']);
+      expect(find.text('Song order saved'), findsOneWidget);
+      expect(find.byType(CollectionReorderSliver), findsNothing);
+      expect(find.byType(LibraryTracksFolderScreen), findsOneWidget);
+    });
+  }
+
   for (final desktop in [false, true]) {
     for (final mornye in [false, true]) {
       for (final mode in LibraryTracksFolderMode.values) {
@@ -224,7 +339,7 @@ void main() {
               expect(collections._writes, 0);
               // A computer has no touch to hold.
               expect(
-                find.text('Drag a track by its handle to move it.'),
+                find.text('Drag a song by its handle to move it.'),
                 desktop && mornye ? findsOneWidget : findsNothing,
               );
               // A Mornye computer saves from a capsule push button.
@@ -277,7 +392,8 @@ void main() {
       await tester.tap(more);
       await tester.pumpAndSettle();
       for (final label in [
-        'Export as M3U8',
+        // Material keeps it on the page of ways to send.
+        if (mornye) 'Export as M3U8' else 'Send and share',
         'Edit order',
         'Rename playlist',
         'Change cover image',
@@ -294,6 +410,11 @@ void main() {
       }
       // Nothing to remove without a cover of the listener's own.
       expect(find.text('Remove cover image'), findsNothing);
+      if (!mornye) {
+        await tester.tap(find.text('Send and share'));
+        await tester.pumpAndSettle();
+        expect(find.text('Export as M3U8').hitTestable(), findsOneWidget);
+      }
     });
   }
 
@@ -342,13 +463,42 @@ void main() {
       expect(tester.getSize(handle), const Size.square(28));
       expect(
         tester
-            .widget<Text>(find.text('Drag a track by its handle to move it.'))
+            .widget<Text>(find.text('Drag a song by its handle to move it.'))
             .style
             ?.fontSize,
         12,
       );
     });
   }
+
+  testWidgets('a Material computer lines the order rows up with the table '
+      'they stand in for', (tester) async {
+    await open(
+      tester,
+      desktop: true,
+      mode: LibraryTracksFolderMode.playlist,
+      editOrder: false,
+    );
+    // Where the table's rows start.
+    final table = tester.getRect(find.byKey(const ValueKey('a')).first).left;
+    await tester.tap(more);
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Edit order'));
+    await tester.pumpAndSettle();
+    final card = find
+        .descendant(
+          of: find.byType(CollectionReorderSliver),
+          matching: find.byType(TrackCard),
+        )
+        .first;
+    final margin = TrackCardSegment.marginOf(
+      tester.element(find.text('Song a')),
+    );
+    expect(
+      tester.getRect(card).left + margin!.left,
+      moreOrLessEquals(table, epsilon: 0.5),
+    );
+  });
 
   testWidgets('discard keeps the original order', (tester) async {
     final collections = await open(tester);

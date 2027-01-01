@@ -8,6 +8,8 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:mornye/l10n/app_localizations.dart';
 import 'package:mornye/providers/music_player_provider.dart';
 import 'package:mornye/theme/app_theme.dart';
+import 'package:mornye/theme/material_motion.dart';
+import 'package:mornye/theme/app_tokens.dart';
 import 'package:mornye/theme/mornye_theme.dart';
 import 'package:mornye/theme/player_artwork_theme.dart';
 import 'package:mornye/widgets/album_track_tile.dart';
@@ -174,9 +176,87 @@ void main() {
       expect(DecorativePhase.debugClockRunning, isTrue);
     });
 
+    testWidgets('a low tier holds the Material bars only', (tester) async {
+      for (final mornye in [false, true]) {
+        await tester.pumpWidget(
+          MaterialApp(
+            theme: mornye
+                ? MornyeTheme.build(Brightness.light)
+                : AppTheme.light(),
+            home: const MaterialMotionScope(
+              tier: MaterialMotionTier.low,
+              child: Center(child: NowPlayingIndicator(playing: true)),
+            ),
+          ),
+        );
+        await tester.pumpAndSettle();
+        expect(DecorativePhase.debugClockRunning, mornye);
+      }
+    });
+
+    testWidgets('a cached Material row rests outside the screen', (
+      tester,
+    ) async {
+      final scroll = ScrollController();
+      addTearDown(scroll.dispose);
+      await tester.pumpWidget(
+        MaterialApp(
+          theme: AppTheme.light(),
+          home: SingleChildScrollView(
+            controller: scroll,
+            child: const Column(
+              children: [
+                NowPlayingIndicator(playing: true),
+                SizedBox(height: 1600),
+              ],
+            ),
+          ),
+        ),
+      );
+      expect(DecorativePhase.debugClockRunning, isTrue);
+      scroll.jumpTo(800);
+      await tester.pump();
+      expect(DecorativePhase.debugClockRunning, isFalse);
+      scroll.jumpTo(0);
+      await tester.pump();
+      expect(DecorativePhase.debugClockRunning, isTrue);
+    });
+
     testWidgets('stays still under reduced motion', (tester) async {
       await tester.pumpWidget(host(playing: true, reduceMotion: true));
       await tester.pump();
+      expect(DecorativePhase.debugClockRunning, isFalse);
+    });
+
+    testWidgets('restoring motion leaves a paused Material glyph at rest', (
+      tester,
+    ) async {
+      List<double> heights() {
+        final bars = find.descendant(
+          of: find.byType(NowPlayingIndicator),
+          matching: find.byType(CustomPaint),
+        );
+        final canvas = TestRecordingCanvas();
+        tester
+            .widget<CustomPaint>(bars)
+            .painter!
+            .paint(canvas, tester.getSize(bars));
+        return [
+          for (final call in canvas.invocations)
+            if (call.invocation.memberName == #drawRRect)
+              (call.invocation.positionalArguments.first as RRect).height,
+        ];
+      }
+
+      await tester.pumpWidget(host(playing: true));
+      await tester.pumpWidget(host(playing: false));
+      await tester.pumpAndSettle();
+      final rest = heights();
+      expect(rest, hasLength(3));
+      await tester.pumpWidget(host(playing: false, reduceMotion: true));
+      await tester.pumpWidget(host(playing: false));
+      await tester.pumpAndSettle();
+      expect(heights(), rest);
       expect(DecorativePhase.debugClockRunning, isFalse);
     });
 
@@ -564,6 +644,59 @@ void main() {
       expect(rowClip(tester).clipBehavior, Clip.none);
     });
 
+    testWidgets('changing songs keeps the cover and ink mounted', (
+      tester,
+    ) async {
+      final current = ValueNotifier(false);
+      addTearDown(current.dispose);
+      const cover = SizedBox.square(key: ValueKey('cover'), dimension: 56);
+      await tester.pumpWidget(
+        _app(
+          ValueListenableBuilder<bool>(
+            valueListenable: current,
+            builder: (context, value, _) => TrackCard(
+              leading: cover,
+              leadingArtwork: true,
+              title: 'Song',
+              isCurrent: value,
+              onTap: () {},
+            ),
+          ),
+        ),
+      );
+      await tester.pump();
+      final artwork = find.byWidget(cover);
+      final ink = find.descendant(
+        of: find.byType(AppContentCard),
+        matching: find.byType(InkWell),
+      );
+      final initialCover = tester.element(artwork);
+      final initialInk = tester.element(ink);
+      void checkRow() {
+        expect(tester.element(artwork), same(initialCover));
+        expect(tester.element(ink), same(initialInk));
+      }
+
+      // Reverse twice while both the clip and fill are still changing.
+      for (final active in [true, false, true]) {
+        current.value = active;
+        await tester.pump();
+        final inkDuringFade = tester.widget(ink);
+        await tester.pump(const Duration(milliseconds: 32));
+        checkRow();
+        expect(tester.widget(ink), same(inkDuringFade));
+      }
+      await _pumpFor(tester, _settle);
+      checkRow();
+      expect(rowClip(tester).clipBehavior, Clip.antiAlias);
+
+      current.value = false;
+      await _pumpFor(tester, _settle);
+      checkRow();
+      expect(rowClip(tester).clipBehavior, Clip.none);
+      expect(tester.binding.hasScheduledFrame, isFalse);
+    });
+
     testWidgets('a flat row fades its fill in without passing through dark', (
       tester,
     ) async {
@@ -657,6 +790,87 @@ void main() {
       expect(_textStyle(tester, 'Song')?.color, isNot(accent));
     });
 
+    testWidgets('Mornye marks the current track with bars where its accent '
+        'is white', (tester) async {
+      Widget tinted(Widget child) => Builder(
+        builder: (context) {
+          final theme = Theme.of(context);
+          return Theme(
+            data: theme.copyWith(
+              colorScheme: theme.colorScheme.copyWith(primary: Colors.white),
+            ),
+            child: child,
+          );
+        },
+      );
+      await tester.pumpWidget(_app(tinted(card(current: true)), mornye: true));
+      await tester.pump();
+      expect(
+        tester
+            .widget<NowPlayingIndicator>(find.byType(NowPlayingIndicator))
+            .color,
+        Colors.white,
+      );
+      // Without a button after them they end with the separator.
+      await tester.pumpWidget(
+        _app(
+          tinted(
+            const TrackCard(
+              style: TrackCardStyle.flat,
+              isCurrent: true,
+              leading: SizedBox.square(dimension: 56),
+              title: 'Song',
+              subtitle: Text('Artist'),
+            ),
+          ),
+          mornye: true,
+        ),
+      );
+      await tester.pump();
+      expect(
+        tester.getTopRight(find.byType(NowPlayingIndicator)).dx,
+        tester.getTopRight(find.byType(Divider)).dx,
+      );
+
+      await tester.pumpWidget(_app(tinted(card()), mornye: true));
+      await tester.pump();
+      expect(find.byType(NowPlayingIndicator), findsNothing);
+    });
+
+    testWidgets('a Mornye separator starts under the title', (tester) async {
+      for (final (style, width, artwork) in const [
+        (TrackCardStyle.flat, null, true),
+        (TrackCardStyle.flat, 48.0, true),
+        (TrackCardStyle.flat, 24.0, false),
+        (TrackCardStyle.filled, null, true),
+        (TrackCardStyle.filled, 48.0, true),
+      ]) {
+        await tester.pumpWidget(
+          _app(
+            Builder(
+              builder: (context) => TrackCard(
+                style: style,
+                leadingArtwork: artwork,
+                leadingWidth: width,
+                leading: SizedBox.square(
+                  dimension: width ?? context.tokens.coverList,
+                ),
+                title: 'Song',
+                subtitle: const Text('Artist'),
+              ),
+            ),
+            mornye: true,
+          ),
+        );
+        await tester.pump();
+        expect(
+          tester.getTopLeft(find.byType(Divider)).dx,
+          tester.getTopLeft(find.text('Song')).dx,
+          reason: '$style $width',
+        );
+      }
+    });
+
     testWidgets('Mornye keeps its selection tint', (tester) async {
       await tester.pumpWidget(_app(card(selected: true), mornye: true));
       await tester.pump();
@@ -728,8 +942,8 @@ void main() {
   });
 
   group('AlbumTrackTile', () {
-    Widget tile({required bool current}) => AlbumTrackTile(
-      trackNumber: 1,
+    Widget tile({required bool current, int? number = 1}) => AlbumTrackTile(
+      trackNumber: number,
       trackName: 'Song',
       artist: 'Artist',
       filePath: '/music/song.flac',
@@ -743,7 +957,20 @@ void main() {
       isPlaying: current,
     );
 
+    testWidgets('a missing number is a dash, not 0', (tester) async {
+      for (final number in [null, 0]) {
+        await tester.pumpWidget(_app(tile(current: false, number: number)));
+        await _pumpFor(tester, _settle);
+        expect(find.text('-'), findsOneWidget);
+        expect(find.text('0'), findsNothing);
+      }
+    });
+
     testWidgets('marks the current track and offers pause', (tester) async {
+      // A phone row ends in the tonal circle; a tablet's is a plain icon.
+      tester.view.physicalSize = const Size(390, 844);
+      tester.view.devicePixelRatio = 1;
+      addTearDown(tester.view.reset);
       await tester.pumpWidget(_app(tile(current: true), tapPlays: false));
       await _pumpFor(tester, _settle);
 

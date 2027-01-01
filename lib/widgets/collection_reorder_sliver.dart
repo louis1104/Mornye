@@ -11,6 +11,7 @@ import 'package:mornye/utils/desktop_platform.dart';
 import 'package:mornye/widgets/app_icon.dart';
 import 'package:mornye/widgets/cached_cover_image.dart';
 import 'package:mornye/widgets/desktop/track_table.dart';
+import 'package:mornye/widgets/reorder_lift.dart' show DragHandleArea;
 import 'package:mornye/widgets/scaled_drag_proxy.dart';
 import 'package:mornye/widgets/track_card.dart';
 
@@ -42,9 +43,21 @@ class _CollectionReorderSliverState extends State<CollectionReorderSliver> {
     if (mounted) widget.onDraggingChanged(false);
   }
 
+  /// On a Material computer the rows stand in for the song table, so their
+  /// boxes start where its box does, past the table's margin.
+  double _tableEdge(BuildContext context) =>
+      isDesktopPlatform && !context.isMornye
+      ? (TrackTableLayout.materialMargin - context.tokens.gapLg).clamp(
+          0.0,
+          double.infinity,
+        )
+      : 0;
+
   @override
   Widget build(BuildContext context) => SliverPadding(
-    padding: EdgeInsets.symmetric(horizontal: wideListInset(context)),
+    padding: EdgeInsets.symmetric(
+      horizontal: wideListInset(context) + _tableEdge(context),
+    ),
     sliver: SliverReorderableList(
       proxyDecorator: context.isMornye && isDesktopPlatform
           ? _desktopDragImage
@@ -251,6 +264,7 @@ class _CollectionReorderSliverState extends State<CollectionReorderSliver> {
     return TrackCard(
       style: collectionTrackCardStyle(context),
       leadingArtwork: true,
+      leadingWidth: size,
       leading: ClipRRect(
         borderRadius: context.tokens.borderRadiusThumb,
         child: track.coverUrl?.isNotEmpty == true
@@ -269,7 +283,7 @@ class _CollectionReorderSliverState extends State<CollectionReorderSliver> {
         maxLines: 1,
         overflow: TextOverflow.ellipsis,
       ),
-      trailing: ReorderableDragStartListener(
+      trailing: DragHandleArea(
         enabled: widget.enabled,
         index: index,
         child: SizedBox.square(

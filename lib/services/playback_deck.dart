@@ -2,9 +2,9 @@ import 'dart:async';
 import 'dart:math' as math;
 
 import 'package:flutter/foundation.dart';
+import 'package:mornye/models/output_tuning.dart';
 import 'package:mornye/utils/desktop_platform.dart';
 
-/// Transport state reported by a [PlaybackDeck].
 enum PlaybackDeckState { stopped, playing, paused, completed, disposed }
 
 /// The engine behind `PlaybackDependencies.createDeck`.
@@ -32,10 +32,24 @@ PlaybackEngine get playbackEngine {
   };
 }
 
-/// In-app output gain from 0 to 1 for platforms where the app must not change
-/// the system volume (desktop). Every deck multiplies the gain it is given
-/// (normalization, AutoMix fades) by this value. Mobile keeps it at 1.
+/// In-app PCM gain on desktop and when fine player volume is enabled on mobile.
+/// It reaches mixed decks as part of [playbackMixGain].
 final playbackOutputVolume = ValueNotifier<double>(1);
+
+/// The sleep timer's share of the volume: below 1 only in its last minute
+/// (see `SleepFade`). Kept apart from [playbackOutputVolume], which sliders
+/// show and the app remembers.
+final playbackSleepGain = ValueNotifier<double>(1);
+
+/// What mixed decks multiply their own gain by. [playbackMixGainChanges]
+/// tells when it moves.
+double get playbackMixGain =>
+    playbackOutputVolume.value * playbackSleepGain.value;
+
+final Listenable playbackMixGainChanges = Listenable.merge([
+  playbackOutputVolume,
+  playbackSleepGain,
+]);
 
 /// [playbackOutputVolume] as a stream: the current value, then each change.
 Stream<double> playbackOutputVolumeChanges() =>
@@ -131,6 +145,22 @@ final playbackTempoSupportRevision = ValueNotifier<int>(0);
 void notifyPlaybackTempoSupportChanged() =>
     playbackTempoSupportRevision.value++;
 
+/// What the output playing now can do with the listener's gain. The music
+/// player keeps it current for the deck that plays.
+enum PlaybackGainSupport {
+  full,
+
+  /// Quieter only: nothing on this output raises a song.
+  lowerOnly,
+
+  /// The song leaves the app unchanged, or another device plays it.
+  none,
+}
+
+final playbackGainSupport = ValueNotifier<PlaybackGainSupport>(
+  PlaybackGainSupport.full,
+);
+
 /// The `spatialAudio` setting. True lets the platform spatialize songs (its
 /// default on Android); false asks it never to. media3 decks and the
 /// audioplayers forks apply it; libmpv decks ignore it.
@@ -140,16 +170,51 @@ final playbackSpatialAudio = ValueNotifier<bool>(true);
 /// name. Empty until one is known; the output stays shared meanwhile.
 final playbackExclusiveDevice = ValueNotifier<String>('');
 
+/// The `outputTuning` setting: formats, rates and buffers set by hand.
+/// Android's outputs read it as each song loads; libmpv applies it at once
+/// while its output is exclusive.
+final playbackOutputTuning = ValueNotifier<OutputTuning>(const OutputTuning());
+
 /// Windows: Windows' id of the default output device, where libmpv and the
 /// Windows Dolby engine play. It changes when, for example, Bluetooth
 /// headphones connect or disconnect. Empty where the platform does not
 /// report it.
 final playbackOutputDevice = ValueNotifier<String>('');
+final playbackOutputDeviceName = ValueNotifier<String>('');
 
 /// Asks the platform for the default output device's id now, as
 /// [playbackOutputDevice] names it; null where it cannot tell. Windows sets
 /// it at startup.
 Future<String?> Function() playbackOutputDeviceQuery = () async => null;
+
+/// The loudness, in LUFS, at which the player will play the song at [path],
+/// where it knows better than the song's ReplayGain tags; null where the
+/// tags decide. Windows sets it for Dolby songs, which its decoders scale to
+/// their own level ([playbackPlayedLoudnessChanges] tells when it changes).
+FutureOr<double?> Function(String path) playbackPlayedLoudness = (_) => null;
+
+/// Tells listeners that [playbackPlayedLoudness] changed for a song, so
+/// normalization applies again.
+class PlayedLoudnessChanges extends ChangeNotifier {
+  /// The song whose loudness changed last; null when it may have changed for
+  /// every song ([changedAll]).
+  String? get path => _path;
+  String? _path;
+
+  void changed(String path) {
+    _path = path;
+    notifyListeners();
+  }
+
+  /// Tells listeners that [playbackPlayedLoudness] may have changed for every
+  /// song, such as when Windows' Dolby loudness changes.
+  void changedAll() {
+    _path = null;
+    notifyListeners();
+  }
+}
+
+final playbackPlayedLoudnessChanges = PlayedLoudnessChanges();
 
 /// Windows: the default output's volume as a gain, 0 when muted or at 0 %.
 /// Exclusive mode bypasses Windows' mixer, and on some devices, such as
@@ -197,7 +262,7 @@ abstract interface class QueuedPlaybackDeck implements PlaybackDeck {
 /// Every implementation also:
 /// - applies `playbackEqualizer` (`playback_equalizer.dart`) to its own output
 ///   and reports failures with `reportEqualizerError`, keyed by player id;
-/// - multiplies [setVolume] by [playbackOutputVolume];
+/// - multiplies [setVolume] by [playbackMixGain] and follows its changes;
 /// - multiplies [setPlaybackRate] by [playbackSpeed] and applies
 ///   [playbackPitch] at that effective rate, as far as [tempoSupport] says,
 ///   at once on every change, also mid-song and while paused (without
@@ -234,7 +299,7 @@ abstract interface class PlaybackDeck {
   /// keeping the source after completion). Called before each new source.
   Future<void> configureOutput();
 
-  /// Linear gain from 0 to 1, before [playbackOutputVolume].
+  /// Linear gain from 0 to 1, before [playbackMixGain].
   Future<void> setVolume(double volume);
   Future<void> setPlaybackRate(double rate);
 

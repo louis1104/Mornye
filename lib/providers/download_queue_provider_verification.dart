@@ -211,29 +211,17 @@ extension _DownloadQueueVerificationGate on DownloadQueueNotifier {
     return true;
   }
 
-  Duration _rateLimitBackoffDelay(String errorMsg) {
-    final lower = errorMsg.toLowerCase();
-    final retryAfterMatch = RegExp(
-      r'retry[- ]?after(?: seconds)?[:= ]+(\d+)',
-      caseSensitive: false,
-    ).firstMatch(lower);
-    final parsedSeconds = retryAfterMatch == null
-        ? null
-        : int.tryParse(retryAfterMatch.group(1) ?? '');
-    final seconds = (parsedSeconds ?? 30).clamp(5, 300).toInt();
-    return Duration(seconds: seconds);
-  }
-
   Future<bool> _handleRateLimitedDownload(
     DownloadItem item,
-    String errorMsg,
-  ) async {
+    String errorMsg, {
+    String? service,
+  }) async {
     if (_rateLimitRetriedItemIds.contains(item.id)) {
       return false;
     }
+    final delay = DownloadRetryBackoff.rateLimitDelay(errorMsg);
+    if (delay == null) return false;
     _rateLimitRetriedItemIds.add(item.id);
-
-    final delay = _rateLimitBackoffDelay(errorMsg);
     _log.i(
       'Rate limited while downloading ${item.track.name}; retrying after ${delay.inSeconds}s',
     );
@@ -252,7 +240,12 @@ extension _DownloadQueueVerificationGate on DownloadQueueNotifier {
       return true;
     }
     if (!_isPausePending(item.id)) {
-      await _rateLimitBackoff.wait(item.id, delay);
+      final reported = service?.trim() ?? '';
+      await _rateLimitBackoff.wait(
+        item.id,
+        delay,
+        service: reported.isEmpty ? item.service : reported,
+      );
     }
     if (!ref.mounted) return true;
     current = _findItemById(item.id);

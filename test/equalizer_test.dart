@@ -3,15 +3,17 @@ import 'dart:convert';
 import 'package:material_ui/material_ui.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
-import 'package:material_3_expressive/material_3_expressive.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 import 'package:mornye/l10n/l10n.dart';
 import 'package:mornye/models/equalizer_settings.dart';
 import 'package:mornye/providers/equalizer_provider.dart';
+import 'package:mornye/screens/equalizer/sound_shape.dart';
 import 'package:mornye/screens/equalizer_screen.dart';
 import 'package:mornye/services/playback_equalizer.dart';
 import 'package:mornye/theme/app_theme.dart';
 import 'package:mornye/theme/mornye_theme.dart';
+import 'package:mornye/utils/android_tv.dart';
+import 'package:mornye/widgets/app_bottom_sheet.dart';
 import 'package:mornye/widgets/app_menu_button.dart';
 import 'package:mornye/widgets/app_slider.dart';
 import 'package:mornye/widgets/expressive_button.dart';
@@ -20,6 +22,7 @@ import 'package:mornye/widgets/mornye_chrome.dart';
 import 'package:mornye/widgets/mornye_level_slider.dart';
 import 'package:mornye/widgets/settings_form.dart';
 import 'package:mornye/widgets/settings_form_choice.dart';
+import 'package:mornye/widgets/settings_group.dart';
 import 'package:mornye/widgets/slider_value_header.dart';
 
 import 'support/tooltip_finder.dart';
@@ -142,7 +145,9 @@ void main() {
         final page = tester.widget<Scaffold>(find.byType(Scaffold));
         // The band count, under the Graphic or Parametric choice.
         final picker = find
-            .byType(mornye ? MornyeSegmentedControl : M3EButtonGroup)
+            .byType(
+              mornye ? MornyeSegmentedControl : SettingsSegmentedChoice<int>,
+            )
             .last;
         final bandPicker = tester.widget(picker);
         Widget bass() => mornye
@@ -153,11 +158,28 @@ void main() {
                   .widgetList<AppSlider>(find.byType(AppSlider))
                   .firstWhere((slider) => slider.semanticLabel == 'Bass');
         final bassSlider = bass();
-        final gainSlider = mornye
-            ? tester
-                  .widgetList<MornyeLevelSlider>(find.byType(MornyeLevelSlider))
-                  .first
-            : tester.widgetList<AppSlider>(find.byType(AppSlider)).first;
+        // The shell can shrink or expand under an open equalizer.
+        tester.view.padding = const FakeViewPadding(bottom: 96);
+        await tester.pump();
+        expect(tester.widget<Scaffold>(find.byType(Scaffold)), same(page));
+        expect(tester.widget(picker), same(bandPicker));
+        expect(bass(), same(bassSlider));
+        // The refreshed Material page has its bands in one shape.
+        void setFirstBand(double gain) {
+          if (mornye) {
+            return tester
+                .widgetList<MornyeLevelSlider>(find.byType(MornyeLevelSlider))
+                .first
+                .onChanged!(gain);
+          }
+          final shape = tester.widget<SoundShape>(find.byType(SoundShape));
+          shape.onChanged(
+            shape.settings.copyWith(
+              gains: [gain, ...shape.settings.gains.skip(1)],
+            ),
+          );
+        }
+
         for (var i = 1; i <= 20; i++) {
           notifier.update(
             container.read(equalizerProvider).settings.copyWith(preamp: -i / 2),
@@ -167,12 +189,9 @@ void main() {
           expect(tester.widget(picker), same(bandPicker));
           expect(bass(), same(bassSlider));
         }
-        if (gainSlider is MornyeLevelSlider) {
-          gainSlider.onChanged!(5);
-        } else {
-          (gainSlider as AppSlider).onChanged!(5);
-        }
+        setFirstBand(5);
         await tester.pump();
+        expect(tester.widget<Scaffold>(find.byType(Scaffold)), same(page));
         if (bassSlider is MornyeLevelSlider) {
           bassSlider.onChanged!(3);
         } else {
@@ -234,7 +253,11 @@ void main() {
                   .widgetList<MornyeLevelSlider>(find.byType(MornyeLevelSlider))
                   .first
                   .value
-            : tester.widgetList<AppSlider>(find.byType(AppSlider)).first.value;
+            : tester
+                  .widget<SoundShape>(find.byType(SoundShape))
+                  .settings
+                  .gains
+                  .first;
         expect(bandValue.isNegative, isTrue);
         expect(tester.takeException(), isNull);
         await tester.pumpWidget(const SizedBox.shrink());
@@ -403,7 +426,9 @@ void main() {
     expect(restored.read(equalizerProvider).presets.length, 3);
   });
 
-  testWidgets('preset actions end the row on a wide page', (tester) async {
+  testWidgets('preset actions end the row on a television', (tester) async {
+    debugAndroidTvOverride = true;
+    addTearDown(() => debugAndroidTvOverride = null);
     tester.view.physicalSize = const Size(1200, 3000);
     tester.view.devicePixelRatio = 1;
     addTearDown(tester.view.reset);
@@ -519,20 +544,23 @@ void main() {
     await tester.pumpAndSettle();
     double savedPreamp() =>
         container.read(equalizerProvider).presets.single.settings.preamp;
-    Future<void> saveAs(String name) async {
-      await tester.tap(find.text('Save preset'));
-      await tester.pumpAndSettle();
-      await tester.enterText(find.byType(EditableText), name);
-      await tester.tap(find.text('Save').last);
+    Future<void> save() async {
+      await tester.tap(find.widgetWithText(FilledButton, 'Save'));
       await tester.pumpAndSettle();
     }
 
-    await saveAs('Desk');
+    await tester.tap(findByTooltip('Show menu'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Save preset'));
+    await tester.pumpAndSettle();
+    await tester.enterText(find.byType(EditableText), 'Desk');
+    await save();
     expect(find.text('Replace "Desk"?'), findsOneWidget);
+    // Cancel leads back to the name.
     await tester.tap(find.text('Cancel'));
     await tester.pumpAndSettle();
     expect(savedPreamp(), 0);
-    await saveAs('Desk');
+    await save();
     await tester.tap(find.text('Replace'));
     await tester.pumpAndSettle();
     expect(savedPreamp(), -3);
@@ -560,14 +588,6 @@ void main() {
     await tester.pumpAndSettle();
     container.read(equalizerProvider.notifier).savePreset('Desk');
     await tester.pumpAndSettle();
-    await tester.tap(
-      find.byWidgetPredicate(
-        (widget) => widget is AppMenuButton && widget.tooltip == 'Presets',
-      ),
-    );
-    await tester.pumpAndSettle();
-    await tester.tap(find.text('Manage presets'));
-    await tester.pumpAndSettle();
     final delete = findByTooltip('Delete preset');
     await tester.tap(delete.first);
     await tester.pumpAndSettle();
@@ -581,6 +601,58 @@ void main() {
     await tester.pumpAndSettle();
     expect(container.read(equalizerProvider).presets, isEmpty);
     await tester.pumpWidget(const SizedBox.shrink());
+  });
+
+  testWidgets('a Mornye preset pick plays and closes the sheet at once', (
+    tester,
+  ) async {
+    tester.view.physicalSize = const Size(412, 915);
+    tester.view.devicePixelRatio = 1;
+    addTearDown(tester.view.reset);
+    final container = ProviderContainer();
+    addTearDown(container.dispose);
+    await tester.pumpWidget(
+      UncontrolledProviderScope(
+        container: container,
+        child: MaterialApp(
+          theme: MornyeTheme.build(Brightness.dark),
+          localizationsDelegates: AppLocalizations.localizationsDelegates,
+          supportedLocales: AppLocalizations.supportedLocales,
+          home: const EqualizerScreen(),
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Presets'));
+    await tester.pumpAndSettle();
+    final options = find.byType(AppSheetOptions);
+    await tester.tap(find.descendant(of: options, matching: find.text('Rock')));
+    await tester.pump();
+    expect(container.read(equalizerProvider).settings.gains.first, 4);
+    await tester.pumpAndSettle();
+    expect(options, findsNothing);
+    expect(tester.takeException(), isNull);
+    await tester.pumpWidget(const SizedBox.shrink());
+  });
+
+  testWidgets('whole kilohertz bands leave out the decimal', (tester) async {
+    tester.view.physicalSize = const Size(1200, 3000);
+    tester.view.devicePixelRatio = 1;
+    addTearDown(tester.view.reset);
+    await tester.pumpWidget(
+      ProviderScope(
+        child: MaterialApp(
+          theme: AppTheme.light(),
+          localizationsDelegates: AppLocalizations.localizationsDelegates,
+          supportedLocales: AppLocalizations.supportedLocales,
+          home: const EqualizerScreen(),
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+    expect(find.text('1k'), findsOneWidget);
+    expect(find.text('16k'), findsOneWidget);
+    expect(find.text('1.0k'), findsNothing);
   });
 
   for (final mornye in [false, true]) {
@@ -616,7 +688,7 @@ void main() {
         final picker = find.byWidgetPredicate(
           (widget) => mornye
               ? widget is MornyeSegmentedControl && widget.labels.length == 4
-              : widget is M3EButtonGroup && widget.actions.length == 4,
+              : widget is SettingsSegmentedChoice<int>,
         );
         await tester.scrollUntilVisible(
           picker,
@@ -635,19 +707,15 @@ void main() {
         await tester.pumpAndSettle();
         expect(container.read(equalizerProvider).settings.gains.length, 31);
         expect(tester.takeException(), isNull);
-        // The first slider on the page is the lowest band's fader.
-        final onChanged = mornye
-            ? tester
-                  .widgetList<MornyeLevelSlider>(find.byType(MornyeLevelSlider))
-                  .first
-                  .onChanged
-            : tester
-                  .widgetList<AppSlider>(find.byType(AppSlider))
-                  .first
-                  .onChanged;
-        onChanged!(5);
-        await tester.pump();
-        expect(container.read(equalizerProvider).settings.gains.first, 5);
+        if (mornye) {
+          // The first slider on the page is the lowest band's fader.
+          tester
+              .widgetList<MornyeLevelSlider>(find.byType(MornyeLevelSlider))
+              .first
+              .onChanged!(5);
+          await tester.pump();
+          expect(container.read(equalizerProvider).settings.gains.first, 5);
+        }
         // Drags over the vertical faders adjust gains instead of scrolling.
         tester
             .state<ScrollableState>(find.byType(Scrollable).first)
@@ -655,11 +723,15 @@ void main() {
             .jumpTo(0);
         await tester.pumpAndSettle();
         final save = find.text('Save preset');
-        await tester.scrollUntilVisible(
-          save,
-          150,
-          scrollable: find.byType(Scrollable).first,
-        );
+        if (mornye) {
+          await tester.scrollUntilVisible(
+            save,
+            150,
+            scrollable: find.byType(Scrollable).first,
+          );
+        } else {
+          await tester.tap(findByTooltip('Show menu'));
+        }
         await tester.pumpAndSettle();
         await tester.tap(save);
         await tester.pumpAndSettle();

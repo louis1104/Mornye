@@ -10,8 +10,11 @@ import 'package:mornye/providers/library_browse_provider.dart';
 import 'package:mornye/providers/settings_provider.dart';
 import 'package:mornye/screens/mornye_library_screen.dart';
 import 'package:mornye/theme/mornye_theme.dart';
+import 'package:mornye/widgets/library_search_results.dart';
+import 'package:mornye/widgets/mornye_tablet_scope.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
+import 'support/pump_frames.dart';
 import 'support/tooltip_finder.dart';
 
 class _Settings extends SettingsNotifier {
@@ -44,10 +47,13 @@ Future<SharedPreferences> _pump(
   bool reduceMotion = false,
   double textScale = 1,
   List<String>? opened,
+  bool? besideSidebar,
 }) async {
   SharedPreferences.setMockInitialValues({});
   final preferences = await SharedPreferences.getInstance();
-  tester.view.physicalSize = const Size(390, 844);
+  tester.view.physicalSize = besideSidebar == null
+      ? const Size(390, 844)
+      : const Size(995, 695);
   tester.view.devicePixelRatio = 1;
   addTearDown(tester.view.reset);
   await tester.pumpWidget(
@@ -84,7 +90,15 @@ Future<SharedPreferences> _pump(
           child: child!,
         ),
         home: Scaffold(
-          body: MornyeLibraryScreen(onOpenSection: (opened ?? []).add),
+          body: besideSidebar == null
+              ? MornyeLibraryScreen(onOpenSection: (opened ?? []).add)
+              : MornyeTabletScope(
+                  width: 1194,
+                  barWidth: besideSidebar ? null : 400,
+                  rootInset: 0,
+                  besideSidebar: besideSidebar,
+                  child: MornyeLibraryScreen(onOpenSection: (opened ?? []).add),
+                ),
         ),
       ),
     ),
@@ -180,6 +194,54 @@ void main() {
     );
     await tester.tap(find.text('Downloads'));
     expect(opened, ['downloads']);
+    expect(tester.takeException(), isNull);
+  });
+
+  testWidgets('a tablet has the sections in two columns under its tabs', (
+    tester,
+  ) async {
+    final opened = <String>[];
+    await _pump(tester, besideSidebar: false, opened: opened);
+    Offset at(String label) => tester.getTopLeft(find.text(label));
+    expect(at('Artists').dy, at('Playlists').dy);
+    expect(at('Artists').dx, greaterThan(995 / 2));
+    expect(at('Songs').dy, at('Albums').dy);
+    expect(at('Albums').dy, greaterThan(at('Playlists').dy));
+
+    await tester.tap(find.text('Songs'));
+    expect(opened, ['all']);
+    expect(tester.takeException(), isNull);
+  });
+
+  testWidgets('beside the sidebar the page holds only what is new', (
+    tester,
+  ) async {
+    await _pump(tester, besideSidebar: true);
+    for (final label in _labels) {
+      expect(find.text(label), findsNothing);
+    }
+    expect(find.text('Recently Added'), findsOneWidget);
+    expect(find.text('Album 0'), findsOneWidget);
+    expect(findByTooltip('Edit Library'), findsNothing);
+    expect(findByTooltip('Open audio'), findsOneWidget);
+    expect(tester.takeException(), isNull);
+  });
+
+  testWidgets('closing the search brings the whole Library back', (
+    tester,
+  ) async {
+    await _pump(tester);
+    await tester.tap(findByTooltip('Search your library'));
+    await tester.pumpAndSettle();
+    await tester.enterText(find.byType(TextField), 'zzz');
+    await pumpFrames(tester);
+    expect(find.byType(LibrarySearchResults), findsOneWidget);
+
+    await tester.tap(findByTooltip('Search your library'));
+    await pumpFrames(tester);
+    expect(find.byType(TextField), findsNothing);
+    expect(find.byType(LibrarySearchResults), findsNothing);
+    expect(_visibleOrder(tester), _labels);
     expect(tester.takeException(), isNull);
   });
 

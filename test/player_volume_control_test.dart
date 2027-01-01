@@ -12,6 +12,7 @@ import 'package:mornye/l10n/l10n.dart';
 import 'package:mornye/models/settings.dart';
 import 'package:mornye/providers/music_player_provider.dart';
 import 'package:mornye/providers/settings_provider.dart';
+import 'package:mornye/services/audio_route_info.dart';
 import 'package:mornye/services/playback_deck.dart';
 import 'package:mornye/services/playback_output_volume.dart';
 import 'package:mornye/services/remote_playback.dart';
@@ -19,6 +20,7 @@ import 'package:mornye/services/system_volume_service.dart';
 import 'package:mornye/theme/mornye_theme.dart';
 import 'package:mornye/utils/desktop_platform.dart';
 import 'package:mornye/widgets/app_slider.dart';
+import 'package:mornye/widgets/motion/glyph_swap.dart';
 import 'package:mornye/widgets/player_volume_control.dart';
 
 /// Another device at 80% volume.
@@ -34,6 +36,21 @@ class _Remote extends Fake implements RemotePlayback {
 
 void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
+
+  test('Android sends the fraction to the active music route', () async {
+    const channel = MethodChannel('com.zarz.mornye/audio_route');
+    final calls = <MethodCall>[];
+    final messenger =
+        TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger;
+    messenger.setMockMethodCallHandler(
+      channel,
+      (call) async => calls.add(call),
+    );
+    addTearDown(() => messenger.setMockMethodCallHandler(channel, null));
+    await setAndroidMusicVolume(0.375);
+    expect(calls.single.method, 'setMusicVolume');
+    expect(calls.single.arguments, {'fraction': 0.375});
+  });
 
   test('In-app volume writes suppress the system volume panel', () async {
     const channel = MethodChannel('com.kurenai7968.volume_controller.method');
@@ -116,6 +133,22 @@ void main() {
     );
     expect(track.left, 12);
     expect(track.right, 114.5 - 12);
+    expect(
+      tester.renderObject(slider),
+      paints
+        ..rrect()
+        ..rrect(
+          rrect: RRect.fromLTRBR(
+            0,
+            14.5,
+            102.5,
+            20.5,
+            const Radius.circular(3),
+          ),
+        )
+        ..rrect(color: const Color(0x33000000))
+        ..rrect(color: Colors.white),
+    );
     expect(tester.takeException(), isNull);
   });
 
@@ -416,5 +449,35 @@ void main() {
     expect(above, greaterThan(0));
     // Below, the bubble keeps the same gap off the handle.
     expect(await heldGap(below: true), moreOrLessEquals(above));
+  });
+
+  testWidgets('Material swaps the speaker glyph to muted on a spring', (
+    tester,
+  ) async {
+    final volumes = StreamController<double>();
+    addTearDown(volumes.close);
+    await tester.pumpWidget(
+      ProviderScope(
+        overrides: [
+          systemVolumeProvider.overrideWith((ref) => volumes.stream),
+          systemVolumeWriterProvider.overrideWith((ref) => (value) async {}),
+        ],
+        child: MaterialApp(
+          localizationsDelegates: AppLocalizations.localizationsDelegates,
+          supportedLocales: AppLocalizations.supportedLocales,
+          home: const Scaffold(body: Center(child: PlayerVolumeControl())),
+        ),
+      ),
+    );
+    volumes.add(0.5);
+    await tester.pumpAndSettle();
+    Finder speaker(bool muted) => find.byWidgetPredicate(
+      (widget) => widget is GlyphSwap && widget.value == muted,
+    );
+    expect(speaker(false), findsOneWidget);
+    volumes.add(0);
+    await tester.pumpAndSettle();
+    expect(speaker(true), findsOneWidget);
+    expect(tester.takeException(), isNull);
   });
 }

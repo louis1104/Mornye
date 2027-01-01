@@ -5,6 +5,37 @@ import 'package:mornye/models/theme_settings.dart';
 import 'package:mornye/utils/artist_utils.dart';
 
 void main() {
+  test('lock screen lyrics default to the original and restore by name', () {
+    const original = LockScreenLyricsPreference.original;
+    expect(const AppSettings().lockScreenLyricsPreference, original);
+    for (final json in <Map<String, dynamic>>[
+      {},
+      {'lockScreenLyricsPreference': null},
+      {'lockScreenLyricsPreference': 'unknown'},
+      {'lockScreenLyricsPreference': 1},
+    ]) {
+      expect(AppSettings.fromJson(json).lockScreenLyricsPreference, original);
+    }
+    const settings = AppSettings(
+      lyricsRomanize: false,
+      lyricsRomanizedMainLine: false,
+      playerLyricSnippetTranslation: true,
+    );
+    for (final choice in LockScreenLyricsPreference.values) {
+      final next = settings.copyWith(lockScreenLyricsPreference: choice);
+      expect(next.toJson(), {
+        ...settings.toJson(),
+        'lockScreenLyricsPreference': choice.name,
+      });
+      expect(
+        AppSettings.fromJson(
+          next.toJson(),
+        ).copyWith(lockScreenLyrics: true).lockScreenLyricsPreference,
+        choice,
+      );
+    }
+  });
+
   test('startup tab round-trips and falls back to Home for old settings', () {
     expect(const AppSettings().startupTab, StartupTab.home);
     for (final json in <Map<String, dynamic>>[
@@ -253,6 +284,31 @@ void main() {
     }
   });
 
+  test('the artist list and an artist\'s albums restore their orders', () {
+    const fresh = AppSettings();
+    expect(fresh.libraryArtistSort, 'a-z');
+    expect(fresh.libraryArtistAlbumSort, 'year-desc');
+    for (final invalid in [null, '', 'unsupported', 42]) {
+      final settings = AppSettings.fromJson({
+        'libraryArtistSort': invalid,
+        'libraryArtistAlbumSort': invalid,
+      });
+      expect(settings.libraryArtistSort, 'a-z');
+      expect(settings.libraryArtistAlbumSort, 'year-desc');
+    }
+    for (final sort in ['songs', 'latest']) {
+      final settings = fresh.copyWith(libraryArtistSort: sort);
+      expect(AppSettings.fromJson(settings.toJson()).libraryArtistSort, sort);
+    }
+    for (final sort in ['year-asc', 'a-z']) {
+      final settings = fresh.copyWith(libraryArtistAlbumSort: sort);
+      expect(
+        AppSettings.fromJson(settings.toJson()).libraryArtistAlbumSort,
+        sort,
+      );
+    }
+  });
+
   test(
     'retired quality conversion settings do not enable automatic conversion',
     () {
@@ -328,6 +384,27 @@ void main() {
       ]);
     });
 
+    test('drops the lyrics sources that are gone from a saved order', () {
+      List<String> restore(List<String> saved) =>
+          AppSettings.fromJson({'lyricsProviders': saved}).lyricsProviders;
+      expect(
+        restore([
+          'spotify',
+          'lrclib',
+          'netease',
+          'extension:example',
+          'musixmatch',
+          'apple_music',
+          'deezer',
+          'youtube',
+        ]),
+        ['lrclib', 'extension:example', 'apple_music'],
+      );
+      // Someone who kept only a source that is gone gets the defaults.
+      expect(restore(['musixmatch']), const AppSettings().lyricsProviders);
+      expect(restore([]), isEmpty);
+    });
+
     test('copyWith updates values and can clear nullable provider fields', () {
       const settings = AppSettings(
         downloadFallbackExtensionIds: ['fallback.ext'],
@@ -380,7 +457,6 @@ void main() {
         localLibraryEnabled: true,
         localLibraryPath: '/music',
         hasCompletedTutorial: true,
-        musixmatchLanguage: 'id',
         lyricsAppleElrcWordSync: true,
         lastSeenVersion: '4.5.0',
         deduplicateDownloads: false,
@@ -411,7 +487,6 @@ void main() {
       expect(decoded.localLibraryEnabled, isTrue);
       expect(decoded.localLibraryPath, '/music');
       expect(decoded.hasCompletedTutorial, isTrue);
-      expect(decoded.musixmatchLanguage, 'id');
       expect(decoded.lyricsAppleElrcWordSync, isTrue);
       expect(decoded.lastSeenVersion, '4.5.0');
       expect(
@@ -444,6 +519,7 @@ void main() {
         useDynamicColor: false,
         seedColorValue: 0xff123456,
         useAmoled: true,
+        softLightBackground: true,
         style: AppThemeStyle.mornye,
         mornyeAccent: MornyeAccent.blue,
         useSystemFont: true,
@@ -457,6 +533,9 @@ void main() {
       expect(decoded.seedColor, const Color(0xff123456));
       expect(copied.themeMode, ThemeMode.light);
       expect(copied.useAmoled, isTrue);
+      expect(copied.softLightBackground, isTrue);
+      expect(decoded.copyWith(softLightBackground: false), isNot(decoded));
+      expect(ThemeSettings.fromJson({}).softLightBackground, isFalse);
       expect(decoded.style, AppThemeStyle.mornye);
       expect(decoded.mornyeAccent, MornyeAccent.blue);
       expect(copied.mornyeAccent, MornyeAccent.blue);

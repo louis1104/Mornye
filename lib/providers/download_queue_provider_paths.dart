@@ -3,7 +3,7 @@ part of 'download_queue_provider.dart';
 
 extension DownloadQueuePaths on DownloadQueueNotifier {
   Directory _defaultDocumentsOutputDir(String documentsPath) {
-    return Directory('$documentsPath/$_defaultOutputFolderName');
+    return Directory(p.join(documentsPath, _defaultOutputFolderName));
   }
 
   Directory _defaultAndroidDownloadOutputDir(String storageRootPath) {
@@ -252,6 +252,10 @@ extension DownloadQueuePaths on DownloadQueueNotifier {
     if (relativeDir.isEmpty) {
       return baseDir;
     }
+    // Extensions may write in the folder returned here.
+    if (relativeDir.split(RegExp(r'[/\\]')).any((p) => p == '.' || p == '..')) {
+      throw StateError('Download folder leaves the chosen folder');
+    }
 
     final fullPath =
         '$baseDir${Platform.pathSeparator}'
@@ -275,10 +279,9 @@ extension DownloadQueuePaths on DownloadQueueNotifier {
     }
 
     var sanitized = buffer.toString().trim();
-    sanitized = sanitized.replaceAll(_trimDotsAndSpacesRegex, '');
     sanitized = sanitized.replaceAll(_multiWhitespaceRegex, ' ');
     sanitized = sanitized.replaceAll(_multiUnderscoreRegex, '_');
-    sanitized = sanitized.replaceAll(_trimUnderscoresAndSpacesRegex, '');
+    sanitized = sanitized.replaceAll(_trimNameEdgesRegex, '');
 
     if (sanitized.isEmpty) {
       return 'Unknown';
@@ -304,9 +307,7 @@ extension DownloadQueuePaths on DownloadQueueNotifier {
   }
 
   String _trimSafeName(String value) {
-    var trimmed = value.trim();
-    trimmed = trimmed.replaceAll(_trimDotsAndSpacesRegex, '');
-    trimmed = trimmed.replaceAll(_trimUnderscoresAndSpacesRegex, '');
+    final trimmed = value.trim().replaceAll(_trimNameEdgesRegex, '');
     return trimmed.isEmpty ? 'Unknown' : trimmed;
   }
 
@@ -853,6 +854,7 @@ extension DownloadQueuePaths on DownloadQueueNotifier {
       'year': _extractYear(track.releaseDate) ?? '',
       'date': track.releaseDate ?? '',
       'isrc': track.isrc ?? '',
+      'upc': track.upc ?? '',
       'provider': provider,
       'provider_id': providerTrackId,
       'playlist_position': playlistPosition,

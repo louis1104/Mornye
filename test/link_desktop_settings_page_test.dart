@@ -2,17 +2,20 @@ import 'package:material_ui/material_ui.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
-import 'package:mornye/l10n/app_localizations.dart';
+import 'package:mornye/l10n/l10n.dart';
 import 'package:mornye/models/settings.dart';
 import 'package:mornye/providers/settings_provider.dart';
 import 'package:mornye/screens/settings/link_desktop_settings_page.dart';
 import 'package:mornye/services/link/desktop/link_desktop_backend.dart';
 import 'package:mornye/services/link/desktop/link_desktop_host.dart';
+import 'package:mornye/services/link/link_pairing_code.dart';
 import 'package:mornye/theme/app_theme.dart';
 import 'package:mornye/theme/mornye_theme.dart';
 import 'package:mornye/utils/desktop_platform.dart';
 import 'package:mornye/widgets/beta_badge.dart';
+import 'package:mornye/widgets/link/link_pairing_qr.dart';
 import 'package:mornye/widgets/link/link_transfers_view.dart';
+import 'package:mornye/widgets/settings_group.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
 import 'support/link_desktop_fakes.dart';
@@ -38,6 +41,8 @@ void main() {
       await tester.pump();
     }
     await tester.pump(const Duration(milliseconds: 500));
+    // A row that left goes a frame after its motion ends.
+    await tester.pump(const Duration(milliseconds: 100));
   }
 
   Future<void> pumpPage(
@@ -45,10 +50,15 @@ void main() {
     bool mornye = false,
     bool enabled = true,
     bool pushed = false,
+    Locale? locale,
+    bool? trustNetwork,
+    List<String>? trustedSubnets,
   }) async {
     SharedPreferences.setMockInitialValues({
       linkDesktopEnabledKey: enabled,
       linkDesktopNameKey: 'Studio',
+      linkDesktopTrustNetworkKey: ?trustNetwork,
+      linkDesktopTrustedSubnetsKey: ?trustedSubnets,
     });
     tester.view.physicalSize = const Size(1200, 2400);
     tester.view.devicePixelRatio = 1;
@@ -63,7 +73,8 @@ void main() {
           theme: mornye
               ? MornyeTheme.build(Brightness.light)
               : AppTheme.light(),
-          localizationsDelegates: AppLocalizations.localizationsDelegates,
+          locale: locale,
+          localizationsDelegates: appLocalizationsDelegates,
           supportedLocales: AppLocalizations.supportedLocales,
           // Pushed over a root page, as in the app, so a stray pop shows.
           initialRoute: pushed ? '/link' : '/',
@@ -79,6 +90,19 @@ void main() {
   }
 
   Finder pin() => find.byKey(const ValueKey('link-pairing-pin'));
+
+  testWidgets(
+    'Ukrainian desktop sharing uses the localized heading and switch',
+    (tester) async {
+      const locale = Locale('uk');
+      await pumpPage(tester, locale: locale, enabled: false);
+      final uk = lookupAppLocalizations(locale);
+      expect(find.text(uk.linkDesktopSettingsTitle), findsWidgets);
+      expect(find.text(uk.linkDesktopEnableTitle), findsOneWidget);
+      expect(find.text(uk.linkDesktopEnableSubtitle), findsOneWidget);
+      expect(tester.takeException(), isNull);
+    },
+  );
 
   for (final mornye in [false, true]) {
     final style = mornye ? 'Mornye' : 'Material';
@@ -96,7 +120,9 @@ void main() {
         findsOneWidget,
       );
       expect(find.byKey(const ValueKey('link-firewall-hint')), findsNothing);
-      expect(find.byKey(const ValueKey('link-pair')), findsNothing);
+      // The Material page keeps the row, out of use.
+      final pair = find.byKey(const ValueKey('link-pair'));
+      expect(pair, mornye ? findsNothing : findsOneWidget);
 
       await tester.tap(find.byKey(const ValueKey('link-enable')));
       await settle(tester);
@@ -107,7 +133,8 @@ void main() {
       expect(find.text('https://192.168.1.5:47710'), findsOneWidget);
       expect(find.text('ab12 cd34'), findsOneWidget);
       expect(find.text('0 songs shared'), findsOneWidget);
-      expect(find.byKey(const ValueKey('link-pair')), findsOneWidget);
+      expect(pair, findsOneWidget);
+      expect(tester.widget<SettingsItem>(pair).onTap, isNotNull);
       final prefs = await SharedPreferences.getInstance();
       expect(prefs.getBool(linkDesktopEnabledKey), isTrue);
 
@@ -115,56 +142,68 @@ void main() {
       await settle(tester);
       expect(backend.calls.last, 'devices');
       expect(backend.calls, contains('stop'));
-      expect(find.byKey(const ValueKey('link-pair')), findsNothing);
-      expect(tester.takeException(), isNull);
-    });
-
-    testWidgets('$style: the pairing dialog closes when a phone pairs', (
-      tester,
-    ) async {
-      await pumpPage(tester, mornye: mornye);
-      await tester.tap(find.byKey(const ValueKey('link-pair')));
-      await settle(tester);
-
-      expect(backend.calls, contains('beginPairing'));
-      expect(pin(), findsOneWidget);
-      expect(tester.widget<Text>(pin()).data, '123 456');
-      expect(
-        find.text('Check that your phone shows security code ab12 cd34.'),
-        findsOneWidget,
-      );
-      expect(
-        find.textContaining(RegExp(r'The code expires in [45]:\d\d')),
-        findsOneWidget,
-      );
-
-      backend.deviceList = [
-        const LinkPairedDevice(
-          deviceId: 'p1',
-          name: 'Pixel',
-          platform: 'android',
-          connected: true,
-        ),
-      ];
-      backend.pairingEvent(
-        const LinkPairedEvent(
-          deviceId: 'p1',
-          name: 'Pixel',
-          platform: 'android',
-        ),
-      );
-      await settle(tester);
-
-      expect(pin(), findsNothing);
-      expect(find.text('Paired with Pixel'), findsOneWidget);
-      expect(find.byKey(const ValueKey('link-device-p1')), findsOneWidget);
-      expect(backend.calls, isNot(contains('endPairing')));
+      expect(pair, mornye ? findsNothing : findsOneWidget);
+      if (!mornye) expect(tester.widget<SettingsItem>(pair).onTap, isNull);
       expect(tester.takeException(), isNull);
     });
   }
 
+  // The Mornye style asks in a dialog; the Material page of a computer is in
+  // desk_pairing_page_test.dart.
+  testWidgets('the pairing dialog closes when a phone pairs', (tester) async {
+    await pumpPage(tester, mornye: true);
+    await tester.tap(find.byKey(const ValueKey('link-pair')));
+    await settle(tester);
+
+    expect(backend.calls, contains('beginPairing'));
+    expect(pin(), findsOneWidget);
+    expect(
+      find.descendant(
+        of: pin(),
+        matching: find.bySemanticsLabel('1 2 3 4 5 6'),
+      ),
+      findsOneWidget,
+    );
+    final code = tester.widget<LinkPairingQr>(find.byType(LinkPairingQr));
+    expect(LinkPairingCode.parse(code.text)!.secret, '0f' * 16);
+    expect(find.bySemanticsLabel('Pairing code to scan'), findsOneWidget);
+    // A low window scrolls it instead of cutting it off.
+    tester.view.physicalSize = const Size(1200, 400);
+    await settle(tester);
+    expect(tester.takeException(), isNull);
+    tester.view.physicalSize = const Size(1200, 2400);
+    await settle(tester);
+    expect(
+      find.text('Check that your phone shows security code ab12 cd34.'),
+      findsOneWidget,
+    );
+    expect(
+      find.textContaining(RegExp(r'The code expires in [45]:\d\d')),
+      findsOneWidget,
+    );
+
+    backend.deviceList = [
+      const LinkPairedDevice(
+        deviceId: 'p1',
+        name: 'Pixel',
+        platform: 'android',
+        connected: true,
+      ),
+    ];
+    backend.pairingEvent(
+      const LinkPairedEvent(deviceId: 'p1', name: 'Pixel', platform: 'android'),
+    );
+    await settle(tester);
+
+    expect(pin(), findsNothing);
+    expect(find.text('Paired with Pixel'), findsOneWidget);
+    expect(find.byKey(const ValueKey('link-device-p1')), findsOneWidget);
+    expect(backend.calls, isNot(contains('endPairing')));
+    expect(tester.takeException(), isNull);
+  });
+
   testWidgets('cancelling the pairing dialog ends the window', (tester) async {
-    await pumpPage(tester);
+    await pumpPage(tester, mornye: true);
     await tester.tap(find.byKey(const ValueKey('link-pair')));
     await settle(tester);
     await tester.tap(find.text('Cancel'));
@@ -176,7 +215,7 @@ void main() {
   testWidgets('the end event after cancelling does not pop the page', (
     tester,
   ) async {
-    await pumpPage(tester, pushed: true);
+    await pumpPage(tester, mornye: true, pushed: true);
     await tester.tap(find.byKey(const ValueKey('link-pair')));
     await settle(tester);
     await tester.tap(find.text('Cancel'));
@@ -192,7 +231,7 @@ void main() {
   });
 
   testWidgets('an expired or exhausted window is reported', (tester) async {
-    await pumpPage(tester);
+    await pumpPage(tester, mornye: true);
     await tester.tap(find.byKey(const ValueKey('link-pair')));
     await settle(tester);
     backend.pairingEvent(
@@ -220,6 +259,55 @@ void main() {
     );
   });
 
+  testWidgets(
+    'adding a USB link updates the address and open QR without a new PIN',
+    (tester) async {
+      await pumpPage(tester, mornye: true);
+      await tester.tap(find.byKey(const ValueKey('link-pair')));
+      await settle(tester);
+      LinkPairingCode read() => LinkPairingCode.parse(
+        tester.widget<LinkPairingQr>(find.byType(LinkPairingQr)).text,
+      )!;
+      final original = read();
+      backend.addresses = const [];
+      await tester.pump(const Duration(seconds: 5));
+      await settle(tester);
+      expect(find.byType(LinkPairingQr), findsNothing);
+      expect(pin(), findsOneWidget);
+      // Desktop network settings can take focus while the QR is visible.
+      tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.inactive);
+      backend.addresses = const ['https://192.168.42.27:47710'];
+      await tester.pump(const Duration(seconds: 5));
+      await settle(tester);
+      final usb = read();
+      tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.resumed);
+      expect(usb.hosts, ['192.168.42.27']);
+      expect(usb.secret, original.secret);
+      expect(usb.fingerprint, original.fingerprint);
+      expect(usb.serverId, original.serverId);
+      expect(
+        backend.calls.where((call) => call == 'beginPairing'),
+        hasLength(1),
+      );
+      expect(
+        backend.calls.where((call) => call.startsWith('start:')),
+        hasLength(1),
+      );
+      await tester.tap(find.text('Cancel'));
+      await settle(tester);
+      expect(find.text(backend.addresses.single), findsOneWidget);
+
+      await tester.pumpWidget(const SizedBox());
+      await settle(tester);
+      final checks = backend.calls.where((call) => call == 'status').length;
+      await tester.pump(const Duration(seconds: 10));
+      expect(
+        backend.calls.where((call) => call == 'status'),
+        hasLength(checks),
+      );
+    },
+  );
+
   testWidgets('the countdown closes the dialog when the code expires', (
     tester,
   ) async {
@@ -228,10 +316,12 @@ void main() {
       expiresMs: DateTime.now().millisecondsSinceEpoch + 2500,
       fingerprint: fakeFingerprint,
     );
-    await pumpPage(tester);
+    await pumpPage(tester, mornye: true);
     await tester.tap(find.byKey(const ValueKey('link-pair')));
     await settle(tester);
     expect(pin(), findsOneWidget);
+    // Without an address on the network only the PIN is left.
+    expect(find.byType(LinkPairingQr), findsNothing);
     // The countdown reads the wall clock; let it pass the expiry.
     await tester.runAsync(
       () => Future<void>.delayed(const Duration(milliseconds: 2600)),
@@ -260,7 +350,7 @@ void main() {
         lastSeenMs: 1700000000000,
       ),
     ];
-    await pumpPage(tester);
+    await pumpPage(tester, mornye: true);
     expect(find.text('Connected'), findsOneWidget);
     expect(find.textContaining('Subsonic app · Last seen'), findsOneWidget);
 
@@ -287,7 +377,7 @@ void main() {
     backend.deviceList = [
       const LinkPairedDevice(deviceId: 'p1', name: 'Pixel', platform: 'ios'),
     ];
-    await pumpPage(tester, enabled: false);
+    await pumpPage(tester, mornye: true, enabled: false);
     expect(find.byKey(const ValueKey('link-device-p1')), findsOneWidget);
     expect(find.byKey(const ValueKey('link-pair')), findsNothing);
     expect(find.byKey(const ValueKey('link-add-app')), findsNothing);
@@ -308,6 +398,72 @@ void main() {
     await tester.tap(toggle);
     await tester.pump();
     expect(container.read(settingsProvider).linkHideDisconnectedSongs, isFalse);
+  });
+
+  testWidgets('Trust this network is saved and sent to the server', (
+    tester,
+  ) async {
+    await pumpPage(tester);
+    final toggle = find.byKey(const ValueKey('link-trust-network'));
+    expect(toggle, findsOneWidget);
+    expect(find.text('Trust this network'), findsOneWidget);
+    // Off by default, and the server is told so when it starts.
+    expect(backend.trustNetwork, isFalse);
+    final container = ProviderScope.containerOf(tester.element(toggle));
+    expect(container.read(linkDesktopHostProvider).trustNetwork, isFalse);
+
+    // Turning it on remembers the network the computer is on now.
+    await tester.ensureVisible(toggle);
+    await tester.tap(toggle);
+    await settle(tester);
+    expect(container.read(linkDesktopHostProvider).trustNetwork, isTrue);
+    expect(backend.trustNetwork, isTrue);
+    expect(backend.trustedSubnets, ['192.168.1.0/24']);
+    final prefs = await SharedPreferences.getInstance();
+    expect(prefs.getBool(linkDesktopTrustNetworkKey), isTrue);
+    expect(prefs.getStringList(linkDesktopTrustedSubnetsKey), [
+      '192.168.1.0/24',
+    ]);
+
+    await tester.tap(toggle);
+    await settle(tester);
+    expect(backend.trustNetwork, isFalse);
+    expect(backend.trustedSubnets, isEmpty);
+    expect(prefs.getBool(linkDesktopTrustNetworkKey), isFalse);
+    expect(prefs.getStringList(linkDesktopTrustedSubnetsKey), isNull);
+
+    // On again on another network, the new one replaces the old.
+    backend.hostSubnets = const ['10.0.0.0/24'];
+    await tester.tap(toggle);
+    await settle(tester);
+    expect(prefs.getStringList(linkDesktopTrustedSubnetsKey), ['10.0.0.0/24']);
+  });
+
+  testWidgets('a saved Trust this network applies when the server starts', (
+    tester,
+  ) async {
+    backend.hostSubnets = const ['10.0.0.0/24'];
+    await pumpPage(
+      tester,
+      trustNetwork: true,
+      trustedSubnets: const ['192.168.1.0/24'],
+    );
+    expect(backend.trustNetwork, isTrue);
+    // The remembered network, not the one the computer is on now.
+    expect(backend.trustedSubnets, ['192.168.1.0/24']);
+    final toggle = find.byKey(const ValueKey('link-trust-network'));
+    final container = ProviderScope.containerOf(tester.element(toggle));
+    expect(container.read(linkDesktopHostProvider).trustNetwork, isTrue);
+  });
+
+  testWidgets('Trust this network without a remembered network stays off', (
+    tester,
+  ) async {
+    await pumpPage(tester, trustNetwork: true);
+    expect(backend.trustNetwork, isFalse);
+    final toggle = find.byKey(const ValueKey('link-trust-network'));
+    final container = ProviderScope.containerOf(tester.element(toggle));
+    expect(container.read(linkDesktopHostProvider).trustNetwork, isFalse);
   });
 
   for (final mornye in [false, true]) {

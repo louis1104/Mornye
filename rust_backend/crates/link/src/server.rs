@@ -3,7 +3,9 @@
 //! port is the requested one, else the persisted one, else the first free
 //! port of 47710..=47729, else an OS-assigned port.
 
+use crate::pair_requests::PairRequests;
 use crate::pairing::Pairing;
+use crate::permissions::{self, Surface};
 use crate::store::Store;
 use crate::types::{Host, HostError, Shared};
 use crate::ws::Clients;
@@ -39,8 +41,14 @@ pub struct Tuning {
     pub request_timeout: Duration,
     /// How long a pairing PIN stays valid.
     pub pairing_ttl: Duration,
-    /// Minimum time between pairing requests from one address (429).
+    /// Minimum time between the `pair/start` of one address (429).
     pub pair_interval: Duration,
+    /// How long after `pair/start` its `pair/finish` may come.
+    pub pair_session_ttl: Duration,
+    /// How long a phone that asks to pair waits for an answer.
+    pub pair_request_ttl: Duration,
+    /// How long one `pair/wait` holds the connection at most.
+    pub pair_wait: Duration,
     /// WebSocket ping period.
     pub ping_interval: Duration,
     /// WebSocket clients silent this long are dropped; also the time a new
@@ -58,6 +66,9 @@ impl Default for Tuning {
             request_timeout: Duration::from_secs(20),
             pairing_ttl: Duration::from_secs(5 * 60),
             pair_interval: Duration::from_secs(1),
+            pair_session_ttl: Duration::from_secs(30),
+            pair_request_ttl: Duration::from_secs(2 * 60),
+            pair_wait: Duration::from_secs(25),
             ping_interval: Duration::from_secs(20),
             idle_timeout: Duration::from_secs(60),
             bind: None,
@@ -71,6 +82,7 @@ pub(crate) struct State {
     pub(crate) shared: Arc<Shared>,
     pub(crate) store: Store,
     pub(crate) pairing: Pairing,
+    pub(crate) pair_requests: PairRequests,
     pub(crate) clients: Clients,
     pub(crate) fingerprint: String,
     /// The bound listener address.
@@ -90,11 +102,38 @@ impl State {
         self.local.port()
     }
 
+    /// Queues `message` for `device_id`, or every client, that may receive
+    /// its `type` now. Returns how many clients it was queued for.
+    pub(crate) fn push(&self, device_id: Option<&str>, message: &Value) -> usize {
+        let need = permissions::for_push(permissions::kind(message));
+        self.clients
+            .send_where(device_id, &message.to_string(), |id| {
+                self.store.check(id, Surface::Mornye, need).is_ok()
+            })
+    }
+
     /// `linkClients` with the current client list.
     pub(crate) fn emit_clients(&self) {
         self.shared
             .host
             .event("linkClients", json!({"clients": self.clients.list()}));
+    }
+
+    /// Whether this host announces, and so answers, `pair/request`.
+    pub(crate) fn pairs_on_request(&self) -> bool {
+        self.shared
+            .config
+            .features
+            .as_ref()
+            .is_some_and(|features| features.iter().any(|f| f == crate::PAIR_COMPARE_FEATURE))
+    }
+
+    /// `linkPaired` for a device that just paired.
+    pub(crate) fn emit_paired(&self, record: &crate::store::DeviceRecord) {
+        self.shared.host.event(
+            "linkPaired",
+            json!({"deviceId": record.device_id, "name": record.name, "platform": record.platform}),
+        );
     }
 
     pub(crate) fn emit_pairing_ended(&self, reason: &str) {
@@ -265,15 +304,49 @@ pub(crate) async fn serve(state: Arc<State>, listener: TcpListener, acceptor: Tl
     }
 }
 
-/// Non-loopback, non-link-local interface addresses, IPv4 first.
+/// A QR carries at most six addresses. Put active LAN adapters ahead of
+/// tunnels and inactive adapters, keeping every address for manual entry.
 fn interface_addresses() -> Vec<IpAddr> {
-    let mut ips: Vec<IpAddr> = if_addrs::get_if_addrs()
-        .unwrap_or_default()
+    let interfaces = if_addrs::get_if_addrs().unwrap_or_default();
+    ordered_addresses(
+        interfaces
+            .iter()
+            .filter(|it| !it.is_loopback() && !it.is_link_local())
+            .map(|it| (it.ip(), it.is_oper_up() && !it.is_p2p())),
+    )
+}
+
+fn ordered_addresses(addresses: impl Iterator<Item = (IpAddr, bool)>) -> Vec<IpAddr> {
+    let mut ranked: Vec<_> = addresses.collect();
+    ranked.sort_unstable_by_key(|&(ip, active)| {
+        let lan = crate::pair_requests::is_local_address(ip);
+        (!active, !lan, ip.is_ipv6(), ip)
+    });
+    let mut seen = std::collections::HashSet::new();
+    ranked
         .into_iter()
-        .filter(|interface| !interface.is_loopback() && !interface.is_link_local())
-        .map(|interface| interface.ip())
-        .collect();
-    ips.sort_by_key(|ip| (ip.is_ipv6(), *ip));
-    ips.dedup();
-    ips
+        .map(|(ip, _)| ip)
+        .filter(|ip| seen.insert(*ip))
+        .collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn active_lan_addresses_fit_the_pairing_code_before_tunnels() {
+        let usb = IpAddr::from([192, 168, 42, 27]);
+        let hotspot = IpAddr::from([172, 20, 10, 3]);
+        let other = IpAddr::from([203, 0, 113, 9]);
+        let tunnels = (1..=7).map(|n| (IpAddr::from([10, 0, 0, n]), false));
+        let ips = ordered_addresses(tunnels.chain([
+            (other, true),
+            (usb, false),
+            (hotspot, true),
+            (usb, true),
+        ]));
+        assert_eq!(&ips[..3], &[hotspot, usb, other]);
+        assert_eq!(ips.len(), 10);
+    }
 }

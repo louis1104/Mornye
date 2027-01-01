@@ -1,11 +1,24 @@
 part of 'network_storage_service.dart';
 
-/// One cancellable, original-file download. HTTP connections and SMB leases
+/// One cancellable download. HTTP connections and SMB leases
 /// belong to this transfer, so cancellation never interrupts another reader.
 class NetworkFileDownload {
-  NetworkFileDownload(this.storage);
+  NetworkFileDownload(
+    this.storage, {
+    this.playback = false,
+    this.streamKbps = 0,
+  });
 
   final NetworkStorageService storage;
+
+  /// A whole file needed to start playback uses the same SMB session as a
+  /// stream, so it does not queue behind library scans and offline saves.
+  final bool playback;
+
+  /// Only temporary playback copies opt into a capped stream. An explicit
+  /// offline save always requests the original, regardless of network type.
+  final int streamKbps;
+
   HttpClient? _http;
   NetworkSmbClient? _smb;
   bool _closed = false;
@@ -59,6 +72,7 @@ class NetworkFileDownload {
             connection,
             networkTarget(connection, path),
             shared: true,
+            playback: playback,
           );
           _smb = smb;
           _check();
@@ -75,7 +89,7 @@ class NetworkFileDownload {
             client.close();
           }
         case NetworkProtocol.webdav || NetworkProtocol.http:
-          final client = storage._client();
+          final client = storage._client(connection);
           _http = client;
           final response = await storage._request(
             client,
@@ -129,24 +143,28 @@ class NetworkFileDownload {
           connection,
           networkTarget(connection, path),
           shared: true,
+          playback: playback,
         );
         _smb = smb;
         _check();
-        final stat = await smb.stat().timeout(NetworkStorageService.timeout);
-        if (!stat.isFile) throw const HttpException('Not an audio file');
-        total = stat.size;
-        bytes = smb.read(0, stat.size).timeout(NetworkStorageService.timeout);
+        total = await smb.readSize().timeout(NetworkStorageService.timeout);
+        bytes = smb.read(0, total).timeout(NetworkStorageService.timeout);
       } else {
-        final client = storage._client();
+        final client = storage._client(connection);
         _http = client;
         final subsonic = connection.protocol == NetworkProtocol.subsonic;
-        final target = subsonic
-            ? _subsonicTarget(connection, 'download', {
-                'id':
-                    subsonicSongIdFromPath(path) ??
-                    (throw const FormatException('Expected a song')),
-              })
-            : networkTarget(connection, path);
+        final Uri target;
+        if (!subsonic) {
+          target = networkTarget(connection, path);
+        } else if (streamKbps > 0) {
+          target = _subsonicMediaTarget(connection, path, kbps: streamKbps);
+        } else {
+          target = _subsonicTarget(connection, 'download', {
+            'id':
+                subsonicSongIdFromPath(path) ??
+                (throw const FormatException('Expected a song')),
+          });
+        }
         final response = await storage._request(
           client,
           connection,
@@ -181,9 +199,13 @@ class NetworkFileDownload {
         if (received == 0 || (total != null && received != total)) {
           throw const HttpException('Audio download ended early');
         }
-      } finally {
-        await writer.close();
+      } on Object {
+        // addStream may already have closed the file. Keep the original
+        // read error so playback can distinguish a disconnect from disk I/O.
+        await writer.close().catchError((Object _) => null);
+        rethrow;
       }
+      await writer.close();
     } on HttpException catch (error) {
       // Request URLs can contain credentials. Never forward those URLs.
       throw HttpException(error.message);

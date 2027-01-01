@@ -6,7 +6,9 @@ import 'package:crypto/crypto.dart';
 import 'package:path/path.dart' as p;
 import 'package:path_provider/path_provider.dart';
 import 'package:mornye/services/network_offline_saver.dart';
+import 'package:mornye/services/network_storage_error.dart';
 import 'package:mornye/services/network_storage_service.dart';
+import 'package:mornye/services/network_stream_quality.dart';
 import 'package:mornye/services/source_deletion_events.dart';
 import 'package:mornye/utils/logger.dart';
 
@@ -30,8 +32,15 @@ abstract interface class NetworkPlaybackTransfer {
 }
 
 class _StorageTransfer implements NetworkPlaybackTransfer {
-  _StorageTransfer(NetworkStorageService storage)
-    : _download = NetworkFileDownload(storage);
+  _StorageTransfer(
+    NetworkStorageService storage, {
+    required bool playback,
+    required int kbps,
+  }) : _download = NetworkFileDownload(
+         storage,
+         playback: playback,
+         streamKbps: kbps,
+       );
 
   final NetworkFileDownload _download;
 
@@ -56,11 +65,12 @@ class _StorageTransfer implements NetworkPlaybackTransfer {
 }
 
 class _Entry {
-  _Entry(this.file, this.size, this.identity, this.verifiedAt);
+  _Entry(this.file, this.size, this.identity, this.verifiedAt, this.kbps);
 
   final String file;
   final int size;
   final String? identity;
+  final int kbps;
 
   /// When the server last confirmed [identity]; never persisted, so a copy
   /// from an earlier run is checked once before it plays.
@@ -71,17 +81,20 @@ class _Entry {
     'file': file,
     'size': size,
     'identity': identity,
+    if (kbps > 0) 'kbps': kbps,
   };
 }
 
 class _Job {
-  _Job(this.source, this.transfer);
+  _Job(this.source, this.transfer, this.kbps);
 
   final String source;
   final NetworkPlaybackTransfer transfer;
+  final int kbps;
   bool cancelled = false;
 
   void cancel() {
+    if (cancelled) return;
     cancelled = true;
     transfer.close();
   }
@@ -108,6 +121,7 @@ class _TooLarge implements Exception {
 class NetworkPlaybackCache {
   NetworkPlaybackCache({
     Future<Directory> Function()? directory,
+    NetworkStorageService? storage,
     NetworkPlaybackTransfer Function()? transfer,
     bool Function(String source)? cacheable,
     SourceDeletionEvents? connectionRemovals,
@@ -119,18 +133,18 @@ class NetworkPlaybackCache {
     this.verifyTimeout = const Duration(seconds: 3),
     this.retryAfter = const Duration(minutes: 5),
   }) : _directory = directory ?? _defaultDirectory,
-       _transfer =
-           transfer ?? (() => _StorageTransfer(NetworkStorageService.instance)),
+       _storage = storage ?? NetworkStorageService.instance,
+       _transfer = transfer,
        _cacheable = cacheable ?? _defaultCacheable,
        _now = now ?? DateTime.now {
-    (connectionRemovals ?? NetworkStorageService.instance.connectionRemovals)
-        .subscribe(_removeHost);
+    (connectionRemovals ?? _storage.connectionRemovals).subscribe(_removeHost);
   }
 
   static final instance = NetworkPlaybackCache();
 
   final Future<Directory> Function() _directory;
-  final NetworkPlaybackTransfer Function() _transfer;
+  final NetworkStorageService _storage;
+  final NetworkPlaybackTransfer Function()? _transfer;
   final bool Function(String) _cacheable;
   final DateTime Function() _now;
   final int maxBytes, maxFiles, maxFileBytes;
@@ -148,7 +162,7 @@ class NetworkPlaybackCache {
 
   /// Copies in least recently used order.
   final _entries = <String, _Entry>{};
-  final _failed = <String, DateTime>{};
+  final _failed = <String, ({DateTime at, bool retryable})>{};
 
   /// Songs larger than [maxFileBytes], which stream for the rest of the run.
   final _tooLarge = <String>{};
@@ -159,6 +173,9 @@ class NetworkPlaybackCache {
   final _epochs = <String, int>{};
   final _recent = <String>[];
   List<String> _wanted = const [];
+  // More than one song may start streaming before the next queue update.
+  final _streaming = <String>{};
+  String? _playbackSource;
   _Job? _active;
   Future<void>? _loading;
   Future<void> _saving = Future.value();
@@ -172,6 +189,13 @@ class NetworkPlaybackCache {
 
   static bool _defaultCacheable(String source) =>
       canSaveNetworkOfflineSource(source) && _extension(source).isNotEmpty;
+
+  NetworkPlaybackTransfer _newTransfer({
+    required bool playback,
+    int kbps = 0,
+  }) =>
+      _transfer?.call() ??
+      _StorageTransfer(_storage, playback: playback, kbps: kbps);
 
   /// The lower-case file extension of [source] with its dot, or empty when
   /// it has none a player can use as a type hint.
@@ -188,16 +212,37 @@ class NetworkPlaybackCache {
     return root != null && p.isWithin(root, path);
   }
 
+  Future<int?> _quality(String source) async {
+    try {
+      return await _storage.playbackKbps(source).timeout(verifyTimeout);
+    } catch (_) {
+      // An unknown cap must never start a full-size transfer.
+      return null;
+    }
+  }
+
+  // The cap limits transfers. Reuse a better copy already on disk, but
+  // never play a mobile conversion after switching back to Original.
+  Future<_Entry?> _playbackEntry(String source) async {
+    final entry = _entries[source];
+    if (entry == null || entry.kbps == 0) return entry;
+    final kbps = await _quality(source);
+    if (!identical(entry, _entries[source])) return null;
+    if (kbps == null || (kbps > 0 && entry.kbps >= kbps)) return entry;
+    await _drop(source, entry);
+    return null;
+  }
+
   /// The complete copy of [source], or null when there is none yet or the
   /// server reports that its file changed.
-  Future<String?> lookup(String source) async {
+  Future<String?> lookup(String source, {bool forPlayback = false}) async {
     if (_unavailable || !_cacheable(source)) return null;
     try {
       await _ensureLoaded();
     } catch (_) {
       return null;
     }
-    final entry = _entries[source];
+    final entry = await _playbackEntry(source);
     if (entry == null) return null;
     final file = File(p.join(_root!, entry.file));
     if (!await file.exists() || await file.length() != entry.size) {
@@ -207,7 +252,7 @@ class NetworkPlaybackCache {
     final verifiedAt = entry.verifiedAt;
     if (verifiedAt == null || _now().difference(verifiedAt) > verifiedFor) {
       final epoch = _epochs[source] ?? 0;
-      final transfer = _transfer();
+      final transfer = _newTransfer(playback: forPlayback);
       String? current;
       var known = false;
       try {
@@ -246,7 +291,11 @@ class NetworkPlaybackCache {
 
   /// Keeps copies of [sources], in order of priority, downloading the ones
   /// missing one at a time. A download of a song no longer listed stops.
-  void want(List<String> sources) {
+  void want(
+    List<String> sources, {
+    bool forPlayback = false,
+    String? playingSource,
+  }) {
     if (_unavailable) return;
     final wanted = <String>[];
     for (final source in sources) {
@@ -254,12 +303,32 @@ class NetworkPlaybackCache {
     }
     if (wanted.isEmpty && _wanted.isEmpty && _active == null) return;
     _wanted = List.unmodifiable(wanted);
+    _playbackSource = forPlayback ? wanted.firstOrNull : null;
     final active = _active;
     if (active != null && !wanted.contains(active.source)) active.cancel();
+    _streaming.clear();
+    if (playingSource != null) streamInstead(playingSource);
     for (final source in _waiters.keys.toList()) {
       if (!wanted.contains(source)) _complete(source, false);
     }
     unawaited(_pump());
+  }
+
+  /// An early skip can start a live stream while the next song is still
+  /// being prefetched. Stop that capped transfer as soon as the player
+  /// takes over, even before its first position update.
+  void streamInstead(String source) {
+    if (!_wanted.contains(source) || source == _playbackSource) return;
+    _streaming.add(source);
+    final active = _active;
+    if (active != null && active.source == source && active.kbps > 0) {
+      active.cancel();
+    }
+  }
+
+  /// Stop prioritizing a copy once the player no longer waits for it.
+  void finishPlaybackWait(String source) {
+    if (_playbackSource == source) _playbackSource = null;
   }
 
   /// Whether [source] has a complete copy within [within]. False at once
@@ -271,10 +340,14 @@ class NetworkPlaybackCache {
     } catch (_) {
       return false;
     }
-    if (_entries.containsKey(source)) return true;
+    if (_entries.containsKey(source) && await _playbackEntry(source) != null) {
+      return true;
+    }
     if (!_wanted.contains(source) || _failedRecently(source)) return false;
     if (within <= Duration.zero) return false;
     final waiter = _waiters.putIfAbsent(source, Completer<bool>.new);
+    // A lookup may have just discarded a lower-quality copy.
+    unawaited(_pump());
     return waiter.future.timeout(within, onTimeout: () => false);
   }
 
@@ -311,10 +384,17 @@ class NetworkPlaybackCache {
     }
   }
 
+  bool _inCooldown(String source) {
+    final failure = _failed[source];
+    return failure != null && _now().difference(failure.at) < retryAfter;
+  }
+
   bool _failedRecently(String source) {
     if (_tooLarge.contains(source)) return true;
-    final failedAt = _failed[source];
-    return failedAt != null && _now().difference(failedAt) < retryAfter;
+    if (!_inCooldown(source)) return false;
+    // Only the song being opened gets a second read after a dropped
+    // connection. A failed retry observes the normal cache cooldown.
+    return source != _playbackSource || !_failed[source]!.retryable;
   }
 
   void _complete(String source, bool ready) {
@@ -352,6 +432,7 @@ class NetworkPlaybackCache {
               size,
               row['identity'] as String?,
               null,
+              row['kbps'] as int? ?? 0,
             );
             kept.add(name);
           }
@@ -379,6 +460,9 @@ class NetworkPlaybackCache {
       rethrow;
     }
   }
+
+  /// Wait for index writes already queued before removing the cache directory.
+  Future<void> flush() => _saving;
 
   void _save() {
     final root = _root;
@@ -415,11 +499,27 @@ class NetworkPlaybackCache {
     try {
       await _ensureLoaded();
       while (true) {
-        final source = _wanted
+        final wanted = _wanted;
+        final source = wanted
             .where((s) => !_entries.containsKey(s) && !_failedRecently(s))
             .firstOrNull;
         if (source == null) break;
-        await _download(source);
+        // Choose at the start of each transfer. A queued song can start on
+        // mobile data even if its predecessor started on Wi-Fi.
+        final kbps = await _quality(source);
+        if (!identical(wanted, _wanted)) continue;
+        if (kbps == null) {
+          _failed[source] = (at: _now(), retryable: false);
+          _complete(source, false);
+          continue;
+        }
+        if (kbps > 0 && _streaming.contains(source)) {
+          // The player already has this stream. Don't fetch it again for replay.
+          _wanted = _wanted.where((s) => s != source).toList();
+          _complete(source, false);
+          continue;
+        }
+        await _download(source, kbps);
       }
     } catch (error) {
       _log.w('Network playback cache unavailable: $error');
@@ -435,8 +535,14 @@ class NetworkPlaybackCache {
     }
   }
 
-  Future<void> _download(String source) async {
-    final job = _Job(source, _transfer());
+  Future<void> _download(String source, int kbps) async {
+    final retry = _inCooldown(source);
+    if (retry) _log.i('Retrying a network read for playback');
+    final job = _Job(
+      source,
+      _newTransfer(playback: source == _playbackSource, kbps: kbps),
+      kbps,
+    );
     _active = job;
     final epoch = _epochs[source] ?? 0;
     final root = _root!;
@@ -469,8 +575,12 @@ class NetworkPlaybackCache {
       // A new name for each version keeps a copy the player holds open
       // from blocking its replacement.
       final version = identity ?? '${_now().microsecondsSinceEpoch}';
-      final key = sha256.convert(utf8.encode('$source\n$version'));
-      final name = '$key${_extension(source)}';
+      final key = sha256.convert(utf8.encode('$source\n$version\n$kbps'));
+      final ext = _extension(source);
+      final suffix = kbps == 0
+          ? ext
+          : '.${networkStreamSuffix(kbps: kbps, suffix: ext.substring(1))}';
+      final name = '$key$suffix';
       await temp.rename(p.join(root, name));
       if (job.cancelled || (_epochs[source] ?? 0) != epoch) {
         await _deleteQuietly(File(p.join(root, name)));
@@ -480,7 +590,7 @@ class NetworkPlaybackCache {
       if (previous != null && previous.file != name) {
         await _deleteQuietly(File(p.join(root, previous.file)));
       }
-      _entries[source] = _Entry(name, size, identity, _now());
+      _entries[source] = _Entry(name, size, identity, _now(), kbps);
       _failed.remove(source);
       await _evict();
       _save();
@@ -496,11 +606,17 @@ class NetworkPlaybackCache {
         if (error is _TooLarge) {
           _tooLarge.add(source);
         } else {
-          _log.w('Network song was not cached: ${error.runtimeType}');
-          _failed[source] = _now();
+          final reason = classifyNetworkStorageError(error);
+          final transient =
+              reason == NetworkStorageError.timeout ||
+              reason == NetworkStorageError.unreachable;
+          _failed[source] = (at: _now(), retryable: !retry && transient);
+          _log.w(
+            'Network song was not cached: ${reason.name} (${error.runtimeType})',
+          );
         }
         await _deleteQuietly(temp);
-        _complete(source, false);
+        if (_failedRecently(source)) _complete(source, false);
       }
     } finally {
       job.transfer.close();

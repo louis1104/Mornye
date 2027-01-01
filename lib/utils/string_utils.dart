@@ -1,3 +1,12 @@
+import 'package:unorm_dart/unorm_dart.dart' as unicode;
+
+/// Joins a letter and its loose accent into the one character, so an "n" with
+/// a separate tilde draws as "ñ". Tags and file names written on some
+/// systems store accents apart, and the bundled fonts do not place a loose
+/// accent over its letter. Plain ASCII text comes back untouched.
+String composeUnicode(String value) =>
+    value.codeUnits.every((unit) => unit < 128) ? value : unicode.nfc(value);
+
 String? normalizeOptionalString(String? value) {
   if (value == null) return null;
   final trimmed = value.trim();
@@ -93,6 +102,13 @@ String formatSampleRateKHz(int sampleRate) {
   final precision = sampleRate % 1000 == 0 ? 0 : 1;
   return '${khz.toStringAsFixed(precision)}kHz';
 }
+
+final _joinedAudioUnit = RegExp(r'(\d)(kbps|kHz)\b');
+
+/// An audio label as people read it, "MP3 320 kbps" or "24-bit/96 kHz".
+/// Stored labels and file names keep the unit against its number.
+String spacedAudioUnits(String label) =>
+    label.replaceAllMapped(_joinedAudioUnit, (unit) => '${unit[1]} ${unit[2]}');
 
 String? buildDisplayAudioQuality({
   int? bitDepth,

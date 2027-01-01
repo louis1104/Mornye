@@ -5,6 +5,7 @@ import 'package:flutter_riverpod/misc.dart' show Override;
 import 'package:flutter_test/flutter_test.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:mornye/l10n/l10n.dart';
+import 'package:mornye/models/library_artist_grouping.dart';
 import 'package:mornye/models/library_database_models.dart';
 import 'package:mornye/models/settings.dart';
 import 'package:mornye/models/unified_library_item.dart';
@@ -14,18 +15,18 @@ import 'package:mornye/providers/library_browse_provider.dart';
 import 'package:mornye/providers/library_collections_provider.dart';
 import 'package:mornye/providers/music_player_provider.dart';
 import 'package:mornye/providers/settings_provider.dart';
-import 'package:mornye/screens/library_artist_screen.dart';
 import 'package:mornye/screens/library_mix_screen.dart';
+import 'package:mornye/screens/mornye_library_artist_page.dart';
 import 'package:mornye/screens/mornye_library_screen.dart';
 import 'package:mornye/services/playable_media.dart' show PlayableMedia;
-import 'package:mornye/theme/app_theme.dart';
 import 'package:mornye/theme/mornye_theme.dart';
 import 'package:mornye/utils/desktop_platform.dart';
 import 'package:mornye/widgets/app_sliver_header.dart';
 import 'package:mornye/widgets/desktop/artist_album_sections.dart';
 import 'package:mornye/widgets/desktop/desktop_selection.dart';
 import 'package:mornye/widgets/desktop/track_table.dart'
-    show albumRowSelectionColor;
+    show SliverTrackTable, albumRowSelectionColor;
+import 'package:mornye/widgets/library_track_selection_bar.dart';
 
 import 'support/fixed_settings.dart';
 import 'support/tooltip_finder.dart';
@@ -105,51 +106,55 @@ LibraryBrowseEntry _artist(String name) => LibraryBrowseEntry(
   trackCount: 2,
 );
 
-List<Override> _overrides(_Player player, {List<UnifiedLibraryItem>? songs}) =>
-    [
-      settingsProvider.overrideWith(
-        () => FixedSettingsNotifier(
-          const AppSettings(
-            listeningStatisticsEnabled: false,
-            libraryAlbumSortMode: 'a-z',
-          ),
-        ),
+List<Override> _overrides(
+  _Player player, {
+  List<UnifiedLibraryItem>? songs,
+  LibraryArtistGrouping grouping = LibraryArtistGrouping.album,
+}) => [
+  settingsProvider.overrideWith(
+    () => FixedSettingsNotifier(
+      AppSettings(
+        libraryArtistGrouping: grouping,
+        listeningStatisticsEnabled: false,
+        libraryAlbumSortMode: 'a-z',
       ),
-      downloadHistoryProvider.overrideWith(_History.new),
-      libraryCollectionsProvider.overrideWith(_Collections.new),
-      libraryBrowsePageLoaderProvider.overrideWithValue(
-        (request) async => LibraryBrowsePage([_artist('Ana'), _artist('Bea')]),
-      ),
-      libraryAllSongsProvider.overrideWith((ref) async => songs ?? _songs),
-      libraryArtistSongsProvider.overrideWith(
-        (ref, artist) async => [
-          for (final song in _songs)
-            if (song.artistName.contains(artist)) song,
-        ],
-      ),
-      currentMediaItemProvider.overrideWithBuild(
-        (ref, notifier) => const Stream.empty(),
-      ),
-      playbackPlayingProvider.overrideWith((ref) => false),
-      musicPlayerControllerProvider.overrideWithValue(player),
-    ];
+    ),
+  ),
+  downloadHistoryProvider.overrideWith(_History.new),
+  libraryCollectionsProvider.overrideWith(_Collections.new),
+  libraryBrowsePageLoaderProvider.overrideWithValue(
+    (request) async => LibraryBrowsePage([_artist('Ana'), _artist('Bea')]),
+  ),
+  libraryAllSongsProvider.overrideWith((ref) async => songs ?? _songs),
+  libraryArtistSongsProvider.overrideWith(
+    (ref, artist) async => [
+      for (final song in _songs)
+        if (song.artistName.contains(artist)) song,
+    ],
+  ),
+  currentMediaItemProvider.overrideWithBuild(
+    (ref, notifier) => const Stream.empty(),
+  ),
+  playbackPlayingProvider.overrideWith((ref) => false),
+  musicPlayerControllerProvider.overrideWithValue(player),
+];
 
-Widget _app(List<Override> overrides, Widget body, {bool mornye = true}) =>
-    ProviderScope(
-      overrides: overrides,
-      child: MaterialApp(
-        theme: mornye ? MornyeTheme.build(Brightness.dark) : AppTheme.dark(),
-        localizationsDelegates: AppLocalizations.localizationsDelegates,
-        supportedLocales: AppLocalizations.supportedLocales,
-        home: Scaffold(body: body),
-      ),
-    );
+Widget _app(List<Override> overrides, Widget body) => ProviderScope(
+  overrides: overrides,
+  child: MaterialApp(
+    theme: MornyeTheme.build(Brightness.dark),
+    localizationsDelegates: AppLocalizations.localizationsDelegates,
+    supportedLocales: AppLocalizations.supportedLocales,
+    home: Scaffold(body: body),
+  ),
+);
 
 /// The All Artists page in a 1400 x 887 window, beside a 508 pt list and
 /// its 1 pt border.
 Future<_Player> _pumpPage(
   WidgetTester tester, {
   List<UnifiedLibraryItem>? songs,
+  LibraryArtistGrouping grouping = LibraryArtistGrouping.album,
 }) async {
   tester.view.physicalSize = const Size(1400, 887);
   tester.view.devicePixelRatio = 1;
@@ -157,7 +162,7 @@ Future<_Player> _pumpPage(
   final player = _Player();
   await tester.pumpWidget(
     _app(
-      _overrides(player, songs: songs),
+      _overrides(player, songs: songs, grouping: grouping),
       const Row(
         crossAxisAlignment: CrossAxisAlignment.stretch,
         children: [
@@ -185,6 +190,16 @@ Finder get _hairlines => find.byWidgetPredicate(
       widget is SizedBox && widget.height == 1 && widget.child is ColoredBox,
 );
 
+/// A row of the artist list; its ink lies over the text.
+Finder _listRow(String name) => find.descendant(
+  of: find.byKey(const ValueKey('artist-rows')),
+  matching: find.text(name),
+);
+
+String _shownArtist(WidgetTester tester) => tester
+    .widget<MornyeLibraryArtistPage>(find.byType(MornyeLibraryArtistPage))
+    .artist;
+
 void main() {
   setUp(() {
     DesktopDoubleClick.reset();
@@ -203,6 +218,77 @@ void main() {
       [for (final song in groups.last.items) song.trackName],
       ['Light', 'Glow'],
     );
+  });
+
+  test('all credits include album collaborators and guests once each', () {
+    final groups = artistAlbumGroups(
+      [
+        _song('Pair', artist: 'Ana & Cleo', album: 'Pairs', track: 1),
+        _song(
+          'Guest',
+          artist: 'Ana feat. Dan',
+          album: 'Guests',
+          track: 1,
+          albumArtist: 'Ana, Cleo',
+        ),
+        _song('Solo', artist: 'Cleo', album: 'Solo', track: 1),
+        _song('Group', artist: 'Simon & Garfunkel', album: 'Hits', track: 1),
+      ],
+      sort: 'a-z',
+      grouping: LibraryArtistGrouping.all,
+    );
+    expect(
+      {
+        for (final group in groups)
+          group.name: [for (final song in group.items) song.trackName],
+      },
+      {
+        'Ana': ['Guest', 'Pair'],
+        'Cleo': ['Guest', 'Pair', 'Solo'],
+        'Dan': ['Guest'],
+        'Simon & Garfunkel': ['Group'],
+      },
+    );
+  });
+
+  testWidgets('a song under two artists plays and selects once', (
+    tester,
+  ) async {
+    final player = await _pumpPage(
+      tester,
+      grouping: LibraryArtistGrouping.all,
+      songs: [
+        _song('Pair', artist: 'Ana & Cleo', album: 'Pairs', track: 1),
+        _song('Solo', artist: 'Cleo', album: 'Solo', track: 1),
+      ],
+    );
+    // Ana's Pairs, then Cleo's Pairs; Solo is built when scrolled near.
+    final tables = find.byType(SliverTrackTable);
+    expect(tables, findsAtLeastNWidgets(2));
+
+    // Opening the song under either artist starts there, and the queue
+    // has it once, followed by the rest of the page.
+    for (final table in [0, 1]) {
+      tester.widget<SliverTrackTable>(tables.at(table)).onActivate('Pair');
+      await _settle(tester);
+      final (queue, index) = player.queues.removeLast();
+      expect(queue, [
+        'network://example/Pair.flac',
+        'network://example/Solo.flac',
+      ], reason: '$table');
+      expect(index, 0, reason: '$table');
+    }
+
+    tester
+        .widget<DesktopListScope>(find.byType(DesktopListScope))
+        .onSelectAll!();
+    await _settle(tester);
+    final bar = tester.widget<LibraryTrackSelectionBar>(
+      find.byType(LibraryTrackSelectionBar),
+    );
+    expect(bar.selectedCount, 2);
+    expect(bar.allSelected, isTrue);
+    expect(tester.takeException(), isNull);
   });
 
   testWidgets('each artist stacks a smaller name, a hairline and albums', (
@@ -287,32 +373,28 @@ void main() {
     );
     await _settle(tester);
 
-    final all = find.text('All Artists');
+    final all = _listRow('All Artists');
     expect(all, findsOneWidget);
     expect(find.byIcon(CupertinoIcons.music_mic), findsOneWidget);
-    // The first row, over the artists' 54 pt rows.
     expect(
       tester.getTopLeft(all).dy,
-      lessThan(tester.getTopLeft(find.text('Ana').first).dy),
+      lessThan(tester.getTopLeft(_listRow('Ana')).dy),
     );
-    expect(find.byType(LibraryArtistScreen), findsNothing);
+    expect(find.byType(MornyeLibraryArtistPage), findsNothing);
     expect(
       tester.widget<LibraryMixScreen>(find.byType(LibraryMixScreen)).allArtists,
       isTrue,
     );
 
     // A click on an artist shows that artist; All Artists comes back.
-    await tester.tap(find.text('Bea').first);
+    await tester.tapAt(tester.getCenter(_listRow('Bea')));
     await _settle(tester);
-    expect(
-      tester
-          .widget<LibraryArtistScreen>(find.byType(LibraryArtistScreen))
-          .artist,
-      'Bea',
-    );
-    await tester.tap(all);
+    expect(_shownArtist(tester), 'Bea');
+    await tester.sendKeyEvent(LogicalKeyboardKey.escape);
     await _settle(tester);
-    expect(find.byType(LibraryArtistScreen), findsNothing);
+    await tester.tapAt(tester.getCenter(all));
+    await _settle(tester);
+    expect(find.byType(MornyeLibraryArtistPage), findsNothing);
 
     // Open in a name's More menu shows that artist too.
     final more = const DefaultMaterialLocalizations().showMenuTooltip;
@@ -320,12 +402,7 @@ void main() {
     await tester.pumpAndSettle();
     await tester.tap(find.text('Open').last);
     await _settle(tester);
-    expect(
-      tester
-          .widget<LibraryArtistScreen>(find.byType(LibraryArtistScreen))
-          .artist,
-      'Ana',
-    );
+    expect(_shownArtist(tester), 'Ana');
     expect(tester.takeException(), isNull);
   });
 
@@ -345,26 +422,22 @@ void main() {
     );
     await _settle(tester);
     final scheme = Theme.of(
-      tester.element(find.text('All Artists')),
+      tester.element(_listRow('All Artists')),
     ).colorScheme;
-    final gray = Color.alphaBlend(
-      scheme.onSurface.withValues(alpha: 0.12),
-      scheme.surface,
-    );
+    final gray = scheme.onSurface.withValues(alpha: 0.12);
 
     // The shown row's rounded fill, found from a row's text.
     Color? fillOf(String row) {
       final fill = find.descendant(
-        of: find.ancestor(
-          of: find.text(row).first,
-          matching: find.byType(Stack),
-        ),
+        of: find
+            .ancestor(of: _listRow(row), matching: find.byType(Stack))
+            .first,
         matching: find.byWidgetPredicate(
           (widget) =>
               widget is DecoratedBox &&
               widget.decoration is BoxDecoration &&
               (widget.decoration as BoxDecoration).borderRadius ==
-                  BorderRadius.circular(7),
+                  BorderRadius.circular(9),
         ),
       );
       if (fill.evaluate().isEmpty) return null;
@@ -375,55 +448,41 @@ void main() {
 
     // Gray until a click in the list gives it the keyboard.
     expect(fillOf('All Artists'), gray);
-    await tester.tap(find.text('Ana').first);
+    await tester.tapAt(tester.getCenter(_listRow('All Artists')));
     await _settle(tester);
-    expect(fillOf('Ana'), albumRowSelectionColor(scheme));
+    expect(fillOf('All Artists'), albumRowSelectionColor(scheme));
 
-    await tester.sendKeyEvent(LogicalKeyboardKey.arrowDown);
+    // The arrows walk the list beside the page.
+    for (final artist in ['Ana', 'Bea']) {
+      await tester.sendKeyEvent(LogicalKeyboardKey.arrowDown);
+      await _settle(tester);
+      expect(_shownArtist(tester), artist);
+      expect(fillOf(artist), albumRowSelectionColor(scheme));
+    }
+    final page = find.byType(MornyeLibraryArtistPage);
+    expect(tester.getRect(page).left, greaterThan(200));
+
+    // Enter gives the page the whole window and Esc brings the list back.
+    await tester.sendKeyEvent(LogicalKeyboardKey.enter);
     await _settle(tester);
-    expect(
-      tester
-          .widget<LibraryArtistScreen>(find.byType(LibraryArtistScreen))
-          .artist,
-      'Bea',
-    );
+    expect(tester.getRect(page).left, 0);
+    await tester.sendKeyEvent(LogicalKeyboardKey.escape);
+    await _settle(tester);
+    expect(tester.getRect(page).left, greaterThan(200));
+    expect(fillOf('Bea'), albumRowSelectionColor(scheme));
+
     // Up stops at All Artists.
     for (var i = 0; i < 3; i++) {
       await tester.sendKeyEvent(LogicalKeyboardKey.arrowUp);
     }
     await _settle(tester);
-    expect(find.byType(LibraryArtistScreen), findsNothing);
+    expect(page, findsNothing);
     expect(fillOf('All Artists'), albumRowSelectionColor(scheme));
 
     // A click in the pane takes the keyboard there and grays the row.
     await tester.tapAt(const Offset(1100, 600));
     await _settle(tester);
     expect(fillOf('All Artists'), gray);
-    expect(tester.takeException(), isNull);
-  });
-
-  testWidgets('the Material style lists only the artists', (tester) async {
-    tester.view.physicalSize = const Size(1400, 887);
-    tester.view.devicePixelRatio = 1;
-    addTearDown(tester.view.reset);
-    await tester.pumpWidget(
-      _app(
-        _overrides(_Player()),
-        MornyeLibraryScreen(
-          page: MornyeLibraryPage.artists,
-          onOpenSection: (_) {},
-        ),
-        mornye: false,
-      ),
-    );
-    await _settle(tester);
-    expect(find.text('All Artists'), findsNothing);
-    expect(
-      tester
-          .widget<LibraryArtistScreen>(find.byType(LibraryArtistScreen))
-          .artist,
-      'Ana',
-    );
     expect(tester.takeException(), isNull);
   });
 }

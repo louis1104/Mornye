@@ -39,11 +39,7 @@ class _DownloadFallbackExtensionsPageState
     final extState = ref.read(extensionProvider);
     final settings = ref.read(settingsProvider);
 
-    _extensions = extState.extensions
-        .where(
-          (extension) => extension.enabled && extension.hasDownloadProvider,
-        )
-        .toList();
+    _extensions = extState.downloadProviders();
 
     final savedIds = settings.downloadFallbackExtensionIds;
     if (savedIds == null) {
@@ -67,6 +63,8 @@ class _DownloadFallbackExtensionsPageState
     final wideInset = desktop ? 0.0 : wideListInset(context);
     final rowSide = desktop ? MornyeSettingsTheme.desktopColumnEdge : 16.0;
     final textSide = desktop ? rowSide + context.tokens.rowPaddingH : 16.0;
+    // Material opens straight on the list, which the row leading here names.
+    final phone = materialRefreshedLayout(context);
 
     return MornyeSettingsTheme(
       child: PopScope(
@@ -103,27 +101,33 @@ class _DownloadFallbackExtensionsPageState
                     ),
                 ],
               ),
-              SliverToBoxAdapter(
-                child: Padding(
-                  padding: EdgeInsets.fromLTRB(
-                    textSide + wideInset,
-                    desktop ? 8 : 16,
-                    textSide + wideInset,
-                    desktop ? 8 : 16,
-                  ),
-                  child: Text(
-                    context.l10n.providerPriorityFallbackExtensionsDescription,
-                    style: Theme.of(context).textTheme.bodyMedium?.copyWith(
-                      color: colorScheme.onSurfaceVariant,
+              if (!phone)
+                SliverToBoxAdapter(
+                  child: Padding(
+                    padding: EdgeInsets.fromLTRB(
+                      textSide + wideInset,
+                      desktop ? 8 : 16,
+                      textSide + wideInset,
+                      desktop ? 8 : 16,
+                    ),
+                    child: Text(
+                      context
+                          .l10n
+                          .providerPriorityFallbackExtensionsDescription,
+                      style: Theme.of(context).textTheme.bodyMedium?.copyWith(
+                        color: colorScheme.onSurfaceVariant,
+                      ),
                     ),
                   ),
                 ),
-              ),
               if (_extensions.isEmpty)
                 SliverToBoxAdapter(
                   child: Padding(
-                    padding: EdgeInsets.symmetric(
-                      horizontal: textSide + wideInset,
+                    padding: EdgeInsets.fromLTRB(
+                      textSide + wideInset,
+                      phone ? 8 : 0,
+                      textSide + wideInset,
+                      0,
                     ),
                     child: Container(
                       padding: EdgeInsets.all(desktop ? 0 : 20),
@@ -149,30 +153,11 @@ class _DownloadFallbackExtensionsPageState
                   ),
                   sliver: SliverToBoxAdapter(
                     child: SettingsGroup(
-                      margin: EdgeInsets.zero,
-                      children: List.generate(_extensions.length, (index) {
-                        final extension = _extensions[index];
-                        final isSelected = _selectedExtensionIds.contains(
-                          extension.id,
-                        );
-                        return SettingsSwitchItem(
-                          icon: Icons.extension_rounded,
-                          title: extension.displayName,
-                          subtitle: extension.id,
-                          value: isSelected,
-                          showDivider: index != _extensions.length - 1,
-                          onChanged: (value) {
-                            setState(() {
-                              if (value) {
-                                _selectedExtensionIds.add(extension.id);
-                              } else {
-                                _selectedExtensionIds.remove(extension.id);
-                              }
-                              _hasChanges = true;
-                            });
-                          },
-                        );
-                      }),
+                      margin: phone
+                          ? const EdgeInsets.only(top: 8)
+                          : EdgeInsets.zero,
+                      connected: phone ? true : null,
+                      children: _rows(),
                     ),
                   ),
                 ),
@@ -200,6 +185,28 @@ class _DownloadFallbackExtensionsPageState
       ),
     );
   }
+
+  List<Widget> _rows() => List.generate(_extensions.length, (index) {
+    final extension = _extensions[index];
+    final isSelected = _selectedExtensionIds.contains(extension.id);
+    return SettingsSwitchItem(
+      icon: Icons.extension_rounded,
+      title: extension.displayName,
+      subtitle: extension.id,
+      value: isSelected,
+      showDivider: index != _extensions.length - 1,
+      onChanged: (value) {
+        setState(() {
+          if (value) {
+            _selectedExtensionIds.add(extension.id);
+          } else {
+            _selectedExtensionIds.remove(extension.id);
+          }
+          _hasChanges = true;
+        });
+      },
+    );
+  });
 
   void _saveChanges() {
     final allExtensionIds = _extensions

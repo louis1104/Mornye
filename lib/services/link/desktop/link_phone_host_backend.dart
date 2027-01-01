@@ -5,6 +5,7 @@ import 'package:bonsoir/bonsoir.dart';
 import 'package:flutter/services.dart';
 import 'package:mornye/constants/app_info.dart';
 import 'package:mornye/services/link/desktop/link_desktop_backend.dart';
+import 'package:mornye/services/link/link_permissions.dart';
 import 'package:mornye/services/link/link_protocol.dart';
 import 'package:mornye/utils/logger.dart';
 import 'package:path_provider/path_provider.dart';
@@ -213,6 +214,20 @@ class ChannelLinkHostBackend implements LinkDesktopBackend {
       _call('linkRevoke', {'deviceId': deviceId});
 
   @override
+  Future<Set<LinkPermission>> setPermissions(
+    String deviceId,
+    Set<LinkPermission> permissions,
+  ) async => linkStoredPermissions(
+    _object(
+      await _call('linkSetPermissions', {
+        'deviceId': deviceId,
+        'permissions': linkPermissionsToJson(permissions),
+      }),
+    ),
+    permissions,
+  );
+
+  @override
   Future<LinkAppKey> createKey(String name) async => LinkAppKey.fromJson(
     _object(await _call('linkCreateKey', {'name': name})),
   );
@@ -249,6 +264,34 @@ class ChannelLinkHostBackend implements LinkDesktopBackend {
   }
 
   @override
+  Future<List<String>> setTrustNetwork(
+    bool trust, {
+    List<String>? subnets,
+  }) async {
+    final trusted = _object(
+      await _call('linkSetTrustNetwork', {'trust': trust, 'subnets': ?subnets}),
+    )['subnets'];
+    return [
+      if (trusted is List)
+        for (final subnet in trusted)
+          if (subnet is String) subnet,
+    ];
+  }
+
+  @override
+  Future<bool> answerPairRequest(
+    String requestId, {
+    required bool allow,
+  }) async =>
+      _object(
+        await _call('linkAnswerPairRequest', {
+          'requestId': requestId,
+          'allow': allow,
+        }),
+      )['answered'] ==
+      true;
+
+  @override
   Stream<LinkRequestEvent> get requests =>
       _named('linkRequest').map(LinkRequestEvent.fromJson);
 
@@ -267,6 +310,16 @@ class ChannelLinkHostBackend implements LinkDesktopBackend {
         LinkPairedEvent.fromJson(event.arguments)
       else if (event.method == 'linkPairingEnded')
         LinkPairingEndedEvent.fromReason(event.arguments['reason']?.toString()),
+    ],
+  );
+
+  @override
+  Stream<LinkPairRequestEvent> get pairRequests => _events.expand(
+    (event) => [
+      if (event.method == 'linkPairRequest')
+        LinkPairRequestAsked.fromJson(event.arguments)
+      else if (event.method == 'linkPairRequestEnded')
+        LinkPairRequestEnded.fromJson(event.arguments),
     ],
   );
 

@@ -66,6 +66,8 @@ class LinkAppSettingsAccess implements LinkSoundSettingsAccess {
           notifier.setSkipForwardSeconds(value.toInt());
         case LinkAppSettingKeys.resumeRewind when value is bool:
           notifier.setResumeRewind(value);
+        case LinkAppSettingKeys.queuePlaysFirst when value is bool:
+          notifier.setQueuePlaysFirst(value);
         case LinkAppSettingKeys.queueNoDuplicates when value is bool:
           notifier.setQueueNoDuplicates(value);
         case LinkAppSettingKeys.autoplay when value is bool:
@@ -84,7 +86,6 @@ final linkAppSettingsAccessProvider = Provider<LinkSoundSettingsAccess>(
   LinkAppSettingsAccess.new,
 );
 
-/// This device's app settings sync state.
 final linkAppSettingsSyncProvider = Provider<LinkSoundSync>(
   (ref) => LinkSoundSync(
     access: ref.watch(linkAppSettingsAccessProvider),
@@ -101,7 +102,6 @@ final linkAppSettingsSyncOptionProvider =
       ),
     );
 
-/// The app settings group ("Sync settings").
 final linkAppSettingsSyncGroup = LinkSyncGroup(
   op: LinkSoundSyncOps.app,
   scope: LinkSyncScopes.app,
@@ -115,10 +115,10 @@ final linkAppSettingsSyncGroup = LinkSyncGroup(
   ],
 );
 
-/// Runs the app settings group on phones; the app root keeps it alive.
-final linkAppSettingsSyncRunnerProvider =
-    NotifierProvider<LinkPreferenceSyncRunner, void>(
-      () => LinkPreferenceSyncRunner(linkAppSettingsSyncGroup),
+final linkAppSettingsSyncRunnerForServerProvider = NotifierProvider.autoDispose
+    .family<LinkPreferenceSyncRunner, void, String>(
+      (serverId) =>
+          LinkPreferenceSyncRunner(linkAppSettingsSyncGroup, serverId),
     );
 
 /// Registers the app settings exchange on the host's [router] and watches

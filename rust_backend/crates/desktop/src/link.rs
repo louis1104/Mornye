@@ -3,7 +3,8 @@
 //! A request the server forwards becomes the inbound call `linkRequest`
 //! (kind 12), and Dart answers it with `linkReply`; the server's other
 //! events become the inbound calls `linkMessage`, `linkClients`,
-//! `linkPaired` and `linkPairingEnded`. The glue itself is
+//! `linkPaired`, `linkPairingEnded`, `linkPairRequest` and
+//! `linkPairRequestEnded`. The glue itself is
 //! [`mornye_link::bridge`], shared with the phone backend.
 
 use crate::call::{Args, CallError, CallResult, Reply};
@@ -80,6 +81,11 @@ impl Link {
         reply(self.bridge.revoke(&paths(config), args.value()))
     }
 
+    /// `linkSetPermissions {"deviceId", "permissions"}`; works while stopped.
+    pub(crate) fn set_permissions(&self, config: &Config, args: &Args) -> CallResult {
+        reply(self.bridge.set_permissions(&paths(config), args.value()))
+    }
+
     /// `linkCreateKey {"name"}`.
     pub(crate) fn create_key(&self, args: &Args) -> CallResult {
         reply(self.bridge.create_key(args.value()))
@@ -93,6 +99,17 @@ impl Link {
     /// `linkEmbeddedPictures {"paths": [String]}`: `{"pictures": [bool|null]}`.
     pub(crate) fn embedded_pictures(&self, args: &Args) -> CallResult {
         reply(self.bridge.embedded_pictures(args.value()))
+    }
+
+    /// `linkSetTrustNetwork {"trust": bool, "subnets"?}`: `{"subnets"}`;
+    /// works while stopped.
+    pub(crate) fn set_trust_network(&self, args: &Args) -> CallResult {
+        reply(self.bridge.set_trust_network(args.value()))
+    }
+
+    /// `linkAnswerPairRequest {"requestId", "allow"}`: `{"answered": bool}`.
+    pub(crate) fn answer_pair_request(&self, args: &Args) -> CallResult {
+        reply(self.bridge.answer_pair_request(args.value()))
     }
 
     /// `linkSend {"deviceId"?, "message"}`: `{"delivered": <int>}`.
@@ -187,6 +204,15 @@ mod tests {
                 "invalid_arguments"
             );
         }
+        assert_eq!(
+            link.answer_pair_request(&args(json!({"requestId": "r", "allow": false})))
+                .unwrap(),
+            Reply::Json(json!({"answered": false}))
+        );
+        assert!(
+            link.set_trust_network(&args(json!({"trust": true})))
+                .is_ok()
+        );
         link.end_pairing();
         link.stop();
         assert_eq!(

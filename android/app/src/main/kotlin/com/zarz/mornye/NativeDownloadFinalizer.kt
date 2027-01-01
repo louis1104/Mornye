@@ -137,6 +137,16 @@ object NativeDownloadFinalizer {
         // is complete; failures past that point are bookkeeping and must never
         // trigger the destructive cleanup below.
         var outputPublished = result.optBoolean("already_exists", false)
+        var redirectedByHook = false
+        fun discard(path: String) = deleteFinalizerOwnedOutput(context, path) {
+            NativeFinalizationPolicy.ownsPublishedFile(
+                path = path,
+                published = initialPath,
+                redirected = redirectedByHook,
+                mayReplaceAnother = result.optBoolean("already_exists", false) ||
+                    input.request.optBoolean("allow_quality_variant", false),
+            )
+        }
         try {
             var qualityMetadataRefreshed = false
             if (!result.optBoolean("already_exists", false)) {
@@ -151,9 +161,11 @@ object NativeDownloadFinalizer {
                     finalizeMetadata(context, effectiveInput, state)
                 }
                 checkCancelled(shouldCancel)
+                val beforeHooks = state.filePath
                 timedStage("extension post-processing") {
                     runPostProcessing(context, effectiveInput, state, shouldCancel)
                 }
+                redirectedByHook = beforeHooks != state.filePath && !isDeferredSafPublish(effectiveInput)
                 checkCancelled(shouldCancel)
                 try {
                     timedStage("automatic conversion") {
@@ -199,6 +211,20 @@ object NativeDownloadFinalizer {
                     android.util.Log.w(TAG, "Quality metadata refresh failed (non-fatal): ${e.message}")
                 }
                 qualityMetadataRefreshed = true
+                val expected = requestedDurationMs(effectiveInput) / 1000
+                val actual = result.optInt("actual_duration", 0)
+                if (NativeFinalizationPolicy.durationMismatch(expected, actual)) {
+                    // Only discard a new output we own. A hook may point at a
+                    // different file, and an existing download never enters here.
+                    val removed = !redirectedByHook && discard(state.filePath)
+                    if (!removed) result.remove("duration_retry_exclude")
+                    result.put("success", false)
+                    result.put("error_type", "duration_mismatch")
+                    result.put("error", "Audio duration mismatch: expected ${expected}s, received ${actual}s")
+                    result.put("native_finalizer_cleaned_output", removed)
+                    result.remove("replaygain")
+                    return result
+                }
                 try {
                     finalizeQualityVariantFilename(context, effectiveInput, state)
                 } catch (e: Exception) {
@@ -288,7 +314,7 @@ object NativeDownloadFinalizer {
             if (history != null) result.put("history_item", historyToJson(history))
         } catch (e: CancellationException) {
             if (!outputPublished) {
-                cleanupFailedFinalizationOutput(context, result, initialPath, state.filePath)
+                cleanupFailedFinalizationOutput(result, initialPath, state.filePath, ::discard)
             }
             result.put("success", false)
             result.put("error", "Native finalization cancelled")
@@ -296,7 +322,7 @@ object NativeDownloadFinalizer {
             result.put("native_finalized", false)
         } catch (e: Exception) {
             if (!outputPublished) {
-                cleanupFailedFinalizationOutput(context, result, initialPath, state.filePath)
+                cleanupFailedFinalizationOutput(result, initialPath, state.filePath, ::discard)
             }
             result.put("success", false)
             result.put("error", "Native finalization failed: ${e.message}")
@@ -337,7 +363,8 @@ object NativeDownloadFinalizer {
 
         var albumsWritten = 0
         var filesWritten = 0
-        for ((_, group) in grouped) {
+        val completeAlbums = org.json.JSONArray()
+        for ((albumKey, group) in grouped) {
             if (group.size <= 1) continue
             var sumWeightedPower = 0.0
             var sumDuration = 0.0
@@ -359,25 +386,27 @@ object NativeDownloadFinalizer {
             val fields = JSONObject()
                 .put("replaygain_album_gain", albumGain)
                 .put("replaygain_album_peak", albumPeak)
-            var wroteForAlbum = false
+            var songsWritten = 0
             for (entry in group) {
                 val path = entry.optString("file_path", "")
                 if (path.isBlank()) continue
                 try {
                     writeReplayGainFields(context, path, fields)
                     filesWritten++
-                    wroteForAlbum = true
+                    songsWritten++
                 } catch (e: Exception) {
                     android.util.Log.w("Mornye", "Failed to write native album ReplayGain: ${e.message}")
                 }
             }
-            if (wroteForAlbum) albumsWritten++
+            if (songsWritten > 0) albumsWritten++
+            if (songsWritten == group.size) completeAlbums.put(albumKey)
         }
 
         return JSONObject()
             .put("success", true)
             .put("albums_written", albumsWritten)
             .put("files_written", filesWritten)
+            .put("complete_albums", completeAlbums)
             .toString()
     }
 
@@ -392,10 +421,10 @@ object NativeDownloadFinalizer {
     }
 
     private fun cleanupFailedFinalizationOutput(
-        context: Context,
         result: JSONObject,
         initialPath: String,
         currentPath: String,
+        discard: (String) -> Boolean,
     ) {
         if (result.optBoolean("already_exists", false)) return
 
@@ -407,14 +436,14 @@ object NativeDownloadFinalizer {
 
         var cleanedAny = false
         for (path in paths) {
-            cleanedAny = deleteFinalizerOwnedOutput(context, path) || cleanedAny
+            cleanedAny = discard(path) || cleanedAny
         }
         if (cleanedAny) {
             result.put("native_finalizer_cleaned_output", true)
         }
     }
 
-    private fun deleteFinalizerOwnedOutput(context: Context, path: String): Boolean {
+    private fun deleteFinalizerOwnedOutput(context: Context, path: String, isPublished: () -> Boolean): Boolean {
         if (path.startsWith("content://")) {
             return SafDownloadHandler.deleteContentUri(context, path)
         }
@@ -426,7 +455,9 @@ object NativeDownloadFinalizer {
             val canonicalPath = file.canonicalPath
             val appDataPath = File(context.applicationInfo.dataDir).canonicalPath
             val cachePath = context.cacheDir.canonicalPath
-            if (!canonicalPath.startsWith("$appDataPath/") && !canonicalPath.startsWith("$cachePath/")) {
+            if (!canonicalPath.startsWith("$appDataPath/") && !canonicalPath.startsWith("$cachePath/") &&
+                !isPublished()
+            ) {
                 return false
             }
             file.delete()
@@ -537,6 +568,4 @@ object NativeDownloadFinalizer {
         val trimmed = value?.trim().orEmpty()
         return if (trimmed.equals("null", ignoreCase = true)) "" else trimmed
     }
-
-    internal fun q(value: String): String = "\"${value.replace("\"", "\\\"")}\""
 }

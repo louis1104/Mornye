@@ -4,6 +4,40 @@ import 'package:mornye/utils/string_utils.dart';
 
 part 'track.g.dart';
 
+final _invalidPageCharacters = RegExp(r'[\s\x00-\x1f\x7f\\]');
+
+/// A public catalog page, never a preview or a local playback path.
+String? trackPageUrl(Object? value) {
+  if (value is! String) return null;
+  final text = value.trim();
+  if (text.isEmpty || _invalidPageCharacters.hasMatch(text)) return null;
+  final uri = Uri.tryParse(text);
+  if (uri == null ||
+      !(uri.isScheme('https') || uri.isScheme('http')) ||
+      uri.host.isEmpty ||
+      uri.userInfo.isNotEmpty) {
+    return null;
+  }
+  return text;
+}
+
+/// The page of this song, even when the catalog also supplies an album page.
+String? catalogTrackPage(Map<String, dynamic> data) {
+  final direct =
+      trackPageUrl(data['external_urls']) ?? trackPageUrl(data['external_url']);
+  if (direct != null) return direct;
+  final links = data['external_links'];
+  if (links is Map) {
+    for (final entry in links.entries) {
+      final kind = entry.key.toString().toLowerCase().split('_').last;
+      if (kind != 'track' && kind != 'song') continue;
+      final url = trackPageUrl(entry.value);
+      if (url != null) return url;
+    }
+  }
+  return null;
+}
+
 @JsonSerializable()
 class Track {
   final String id;
@@ -17,8 +51,7 @@ class Track {
   final String? headerVideoUrl;
   final String? isrc;
   final String? previewUrl;
-
-  /// The page this item came from on its own site, when the source gave one.
+  @JsonKey(includeIfNull: false, fromJson: trackPageUrl)
   final String? externalUrl;
   final int duration;
   final int? trackNumber;
@@ -148,7 +181,7 @@ class Track {
       audioQuality: data['audio_quality']?.toString(),
       audioModes: data['audio_modes']?.toString(),
       previewUrl: data['preview_url']?.toString(),
-      externalUrl: _externalUrlFrom(data),
+      externalUrl: catalogTrackPage(data),
       explicit: parseExplicitFlag(data['explicit']),
       upc: normalizeOptionalString(
         (data['upc'] ?? data['barcode'])?.toString(),
@@ -218,7 +251,11 @@ class Track {
       headerVideoUrl: headerVideoUrl ?? this.headerVideoUrl,
       isrc: isrc ?? this.isrc,
       previewUrl: previewUrl ?? this.previewUrl,
-      externalUrl: externalUrl ?? this.externalUrl,
+      externalUrl:
+          (id == null || id == this.id) &&
+              (source == null || source == this.source)
+          ? externalUrl
+          : null,
       duration: duration ?? this.duration,
       trackNumber: trackNumber ?? this.trackNumber,
       discNumber: discNumber ?? this.discNumber,

@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Build the audio-only Media3 FFmpeg renderer. Its private static libraries
-# must not resolve symbols from FFmpegKit, which uses a different FFmpeg ABI.
+# must not resolve symbols from FFmpegKit, which uses a different codec build.
 set -euo pipefail
 
 output=$1
@@ -24,10 +24,10 @@ fetch() {
     fi
 }
 
-revision=7c650ca1dd1928c4d521fd905d52571d2e8035ae
+revision=4374b419f9acaf0aa8be5328433cb62765718d85
 source_dir="$work/FFmpeg-$revision"
 fetch "https://codeload.github.com/ferrellsl/ffmpeg-ac4/tar.gz/$revision" "$work/ffmpeg.tar.gz" \
-    7a8736189ca326f071db3e44f5d38eb7165b5aa41b3ffdec1fe8fb05afb4c0d8
+    18dcce166fecd8a1067246d7888ef522863140a7f67c3f5bd5ee476820cb4129
 mkdir -p "$source_dir"
 tar -xzf "$work/ffmpeg.tar.gz" --strip-components=1 -C "$source_dir"
 # The source archive records these shell tools as ordinary data files.
@@ -63,12 +63,14 @@ for abi in "$@"; do
         --strip="$bin/llvm-strip" --disable-everything --disable-autodetect --disable-programs \
         --disable-doc --disable-network --disable-avformat --disable-avdevice --disable-avfilter \
         --disable-swscale --disable-debug --enable-small --enable-pic --enable-swresample \
-        --enable-decoder=ac3,eac3,ac4,alac --extra-cflags="-fvisibility=hidden -ffunction-sections -fdata-sections"
+        --enable-decoder=ac3,eac3,ac4,alac,flac --extra-cflags="-fvisibility=hidden -ffunction-sections -fdata-sections"
     make -s -j4
+    # Match the app's native libraries. APS2 works on API 24, unlike RELR.
     "$bin/${target}24-clang++" -std=c++17 -Os -fvisibility=hidden -shared -static-libstdc++ \
         -idirafter . -idirafter "$source_dir" "$work/ffmpeg_jni.cc" \
         -Wl,--start-group libswresample/libswresample.a libavcodec/libavcodec.a libavutil/libavutil.a \
         -Wl,--end-group -Wl,--exclude-libs,ALL -Wl,-Bsymbolic -Wl,--gc-sections \
+        -Wl,--pack-dyn-relocs=android -Wl,--icf=safe \
         -Wl,-z,max-page-size=16384 -Wl,--no-undefined -landroid -llog -lm -latomic \
         -o "$output/jni/$abi/libffmpegJNI.so"
 done

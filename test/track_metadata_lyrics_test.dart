@@ -10,6 +10,10 @@ import 'package:shared_preferences/shared_preferences.dart';
 import 'package:mornye/l10n/l10n.dart';
 import 'package:mornye/providers/download_history_provider.dart';
 import 'package:mornye/screens/track_metadata_screen.dart';
+import 'package:mornye/services/player_lyrics_persistence.dart';
+import 'package:mornye/theme/mornye_theme.dart';
+import 'package:mornye/widgets/lyrics_finder/lyrics_finder.dart';
+import 'package:mornye/widgets/song_details/song_words.dart';
 
 void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
@@ -17,11 +21,17 @@ void main() {
   final messenger =
       TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger;
 
-  for (final fallbackExplicit in [false, true]) {
+  for (final (mornye, fallbackExplicit) in [
+    (false, false),
+    (false, true),
+    (true, true),
+  ]) {
+    final look = mornye ? 'Fetch from Online' : 'Look online';
+    final save = mornye ? 'Embed Lyrics' : 'Save to file';
     for (final fileExplicit in <bool?>[true, false, null]) {
       testWidgets(
         'lyrics embed preserves tags with fallback explicit=$fallbackExplicit '
-        'and file explicit=$fileExplicit',
+        'and file explicit=$fileExplicit (Mornye=$mornye)',
         (tester) async {
           SharedPreferences.setMockInitialValues({});
           tester.view.physicalSize = const Size(1000, 2400);
@@ -32,6 +42,7 @@ void main() {
           final workingPath = '${Directory.systemTemp.path}/lyrics-test.opus';
           const lyrics = '[00:01.00]Fresh online lyrics';
           List<String>? embedArguments;
+          var copies = 0;
           const ffmpeg = MethodChannel('flutter.arthenica.com/ffmpeg_kit');
           const events = MethodChannel(
             'flutter.arthenica.com/ffmpeg_kit_event',
@@ -59,14 +70,17 @@ void main() {
               case 'getSafFileModTimes':
                 return '{}';
               case 'safCopyToTemp':
-                return workingPath;
+                return copies++ == 0 ? '' : workingPath;
               case 'extractCoverToFile':
                 return jsonEncode({'error': 'No cover'});
               case 'getLyricsLRCWithSource':
-                final online = (call.arguments as Map)['file_path'] == '';
+                return jsonEncode({'lyrics': '', 'source': ''});
+              case 'getEnabledLyricsProviders':
+                return jsonEncode(['lrclib']);
+              case 'getLyricsFromProvider':
                 return jsonEncode({
-                  'lyrics': online ? lyrics : '',
-                  'source': online ? 'Example Lyrics' : '',
+                  'lyrics': lyrics,
+                  'sync_type': 'LINE_SYNCED',
                 });
               case 'readFileMetadata':
                 if ((call.arguments as Map)['file_path'] != workingPath) {
@@ -103,6 +117,7 @@ void main() {
           await tester.pumpWidget(
             ProviderScope(
               child: MaterialApp(
+                theme: mornye ? MornyeTheme.build(Brightness.dark) : null,
                 localizationsDelegates: AppLocalizations.localizationsDelegates,
                 supportedLocales: AppLocalizations.supportedLocales,
                 home: TrackMetadataScreen(
@@ -122,37 +137,65 @@ void main() {
             ),
           );
           await tester.pumpAndSettle();
-          await tester.ensureVisible(find.text('Fetch from Online'));
-          await tester.tap(find.text('Fetch from Online'));
+          // Lyrics a file lacks are asked for once more after a moment.
+          await tester.pump(const Duration(seconds: 6));
           await tester.pumpAndSettle();
+          await tester.ensureVisible(find.text(look));
+          await tester.tap(find.text(look));
+          await tester.pumpAndSettle();
+          expect(find.byType(LyricsFinder), findsOneWidget);
+          expect(find.text('Synced · 1 line'), findsWidgets);
+          expect(copies, 0);
+          await tester.tap(find.text('Save lyrics'));
+          await tester.pumpAndSettle();
+          // The file could not be opened: its lyrics are kept for another try.
+          expect(copies, 1);
+          expect(find.byType(SnackBar), findsOneWidget);
+          await tester.pump(const Duration(seconds: 10));
+          await tester.pumpAndSettle();
+          expect(find.byType(SnackBar), findsNothing);
           expect(find.text('Fresh online lyrics'), findsOneWidget);
-          // The box spans the card, not just the longest line, so its
-          // scrollbar sits at the card's edge.
-          final lyricsBox = find.ancestor(
-            of: find.text('Fresh online lyrics'),
-            matching: find.byType(Scrollbar),
-          );
-          final titleRow = find
-              .ancestor(
-                of: find.text('Lyrics').last,
-                matching: find.byType(Row),
-              )
-              .first;
-          expect(
-            tester.getSize(lyricsBox).width,
-            moreOrLessEquals(tester.getSize(titleRow).width, epsilon: 1),
-          );
-          await tester.ensureVisible(find.text('Embed Lyrics'));
+          if (mornye) {
+            // The box spans the group, not just the longest line, so its
+            // scrollbar sits at the group's edge.
+            final lyricsBox = find.ancestor(
+              of: find.text('Fresh online lyrics'),
+              matching: find.byType(Scrollbar),
+            );
+            final sourceRow = find
+                .ancestor(
+                  of: find.textContaining('LRCLIB'),
+                  matching: find.byType(Row),
+                )
+                .first;
+            expect(
+              tester.getSize(lyricsBox).width,
+              moreOrLessEquals(tester.getSize(sourceRow).width, epsilon: 1),
+            );
+          } else {
+            await tester.tap(find.text('Fresh online lyrics'));
+            await tester.pumpAndSettle();
+          }
+          await tester.ensureVisible(find.text(save));
           // Start the file work outside the fake clock so its cleanup can finish.
           await tester.runAsync(() async {
-            await tester.tap(find.text('Embed Lyrics'));
+            await tester.tap(find.text(save));
             for (var i = 0; i < 100 && embedArguments == null; i++) {
               await Future<void>.delayed(const Duration(milliseconds: 10));
             }
-            await Future<void>.delayed(const Duration(milliseconds: 50));
+            // A spinner turns until the working copy is gone again.
+            for (var i = 0; i < 40; i++) {
+              await tester.pump(const Duration(milliseconds: 50));
+              await Future<void>.delayed(const Duration(milliseconds: 10));
+              if (!tester.binding.hasScheduledFrame) break;
+            }
           });
           await tester.pumpAndSettle();
           expect(embedArguments, isNotNull);
+          expect(
+            embedArguments,
+            containsAllInOrder(['-map_metadata', '0:s:a:0']),
+          );
           final tags = <String, String>{};
           for (var i = 0; i < embedArguments!.length - 1; i++) {
             if (embedArguments![i] != '-metadata') continue;
@@ -185,8 +228,77 @@ void main() {
     }
   }
 
+  testWidgets('lyrics for the song that plays wait until it ends', (
+    tester,
+  ) async {
+    SharedPreferences.setMockInitialValues({});
+    tester.view.physicalSize = const Size(1000, 2400);
+    tester.view.devicePixelRatio = 1;
+    addTearDown(tester.view.reset);
+    const path = 'content://library/document/playing.flac';
+    const lyrics = '[00:01.00]Fresh online lyrics';
+    final calls = <String>[];
+    messenger.setMockMethodCallHandler(channel, (call) async {
+      calls.add(call.method);
+      return switch (call.method) {
+        'safStat' => jsonEncode({'exists': true, 'size': 100}),
+        'getLyricsLRCWithSource' => jsonEncode({'lyrics': '', 'source': ''}),
+        'getEnabledLyricsProviders' => jsonEncode(['lrclib']),
+        'getLyricsFromProvider' => jsonEncode({
+          'lyrics': lyrics,
+          'sync_type': 'LINE_SYNCED',
+        }),
+        'editFileMetadata' => jsonEncode({'success': true, 'method': 'native'}),
+        _ => '{}',
+      };
+    });
+    addTearDown(() => messenger.setMockMethodCallHandler(channel, null));
+    final player = Object();
+    await safPlayerLyrics.hold(player, path);
+    await tester.pumpWidget(
+      ProviderScope(
+        child: MaterialApp(
+          localizationsDelegates: AppLocalizations.localizationsDelegates,
+          supportedLocales: AppLocalizations.supportedLocales,
+          home: TrackMetadataScreen(
+            item: DownloadHistoryItem(
+              id: 'playing-song',
+              trackName: 'Title',
+              artistName: 'Artist',
+              albumName: 'Album',
+              filePath: path,
+              service: 'example-provider',
+              downloadedAt: DateTime(2026),
+              format: 'flac',
+            ),
+          ),
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+    await tester.pump(const Duration(seconds: 6));
+    await tester.pumpAndSettle();
+    await tester.ensureVisible(find.text('Look online'));
+    await tester.tap(find.text('Look online'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Save lyrics'));
+    await tester.pump();
+    await tester.pump(const Duration(seconds: 1));
+    expect(safPlayerLyrics.pendingLyrics(path), lyrics);
+    expect(find.text('Fresh online lyrics'), findsWidgets);
+    expect(calls, isNot(contains('safCopyToTemp')));
+    expect(calls, isNot(contains('editFileMetadata')));
+
+    safPlayerLyrics.release(player);
+    await tester.pump(const Duration(seconds: 1));
+    expect(calls, contains('editFileMetadata'));
+    await tester.pumpWidget(const SizedBox());
+    await tester.pump(const Duration(seconds: 10));
+  });
+
   for (final scenario in [
     'fallback',
+    'filename only',
     'local',
     'instrumental',
     'empty',
@@ -202,7 +314,9 @@ void main() {
           case 'safStat':
             return jsonEncode({'exists': true, 'size': 100});
           case 'readAudioMetadata':
-            return '{}';
+            return jsonEncode({
+              'metadataFromFilename': scenario == 'filename only',
+            });
           case 'getLyricsLRCWithSource':
             // Opening metadata must never trigger an online lyrics request.
             expect((call.arguments as Map)['file_path'], path);
@@ -271,168 +385,131 @@ void main() {
     });
   }
 
-  testWidgets('lyrics embedded before a swipe go back to their own song', (
-    tester,
-  ) async {
-    SharedPreferences.setMockInitialValues({});
-    tester.view.physicalSize = const Size(1000, 2400);
-    tester.view.devicePixelRatio = 1;
-    addTearDown(tester.view.reset);
-    final embedding = Completer<void>();
-    final written = <String>[];
-    messenger.setMockMethodCallHandler(channel, (call) async {
-      final arguments = call.arguments is Map ? call.arguments as Map : null;
-      switch (call.method) {
-        case 'safStat':
-          return jsonEncode({'exists': true, 'size': 100});
-        case 'readAudioMetadata':
-        case 'readFileMetadata':
-        case 'getSafFileModTimes':
-          return '{}';
-        case 'getLyricsLRCWithSource':
-          final online = arguments!['file_path'] == '';
-          return jsonEncode({
-            'lyrics': online ? '[00:01.00]A line of the first song' : '',
-            'source': online ? 'Example Lyrics' : '',
-          });
-        case 'safCopyToTemp':
-          return '${Directory.systemTemp.path}/embed-swipe-test.flac';
-        case 'embedLyricsToFile':
-          await embedding.future;
-          return jsonEncode({'success': true});
-        case 'writeTempToSaf':
-          written.add(arguments!['saf_uri'] as String);
-          return jsonEncode({'success': true});
-        default:
-          return null;
-      }
-    });
-    addTearDown(() => messenger.setMockMethodCallHandler(channel, null));
-    final items = [
-      for (final name in ['First song', 'Second song'])
-        DownloadHistoryItem(
-          id: name,
-          trackName: name,
-          artistName: 'Artist',
-          albumName: 'Album',
-          filePath: 'content://library/document/$name.flac',
-          service: 'example-provider',
-          downloadedAt: DateTime(2026),
-          format: 'flac',
-        ),
-    ];
-    await tester.pumpWidget(
-      ProviderScope(
-        child: MaterialApp(
-          localizationsDelegates: AppLocalizations.localizationsDelegates,
-          supportedLocales: AppLocalizations.supportedLocales,
-          home: TrackMetadataScreen(
-            item: items.first,
-            historyNavigationItems: items,
-            navigationIndex: 0,
-          ),
-        ),
-      ),
-    );
-    await tester.pumpAndSettle();
-    await tester.ensureVisible(find.text('Fetch from Online'));
-    await tester.tap(find.text('Fetch from Online'));
-    await tester.pumpAndSettle();
-    await tester.ensureVisible(find.text('Embed Lyrics'));
-    await tester.tap(find.text('Embed Lyrics'));
-    await tester.pump();
+  for (final extension in ['flac', 'mp3', 'm4a', null]) {
+    final embed = extension != null;
+    final format = extension ?? 'flac';
+    testWidgets(
+      embed
+          ? 'lyrics embedded before a swipe go back to their own song ($format)'
+          : 'lyrics that are not saved leave the song as it was',
+      (tester) async {
+        SharedPreferences.setMockInitialValues({});
+        tester.view.physicalSize = const Size(1000, 2400);
+        tester.view.devicePixelRatio = 1;
+        addTearDown(tester.view.reset);
+        final pending = Completer<void>();
+        var started = false;
+        Future<void> waitForSwipe() {
+          started = true;
+          return pending.future;
+        }
 
-    // Swipe to the next song while the first song's file is being written.
-    await tester.fling(
-      find.byType(TrackMetadataScreen),
-      const Offset(-400, 0),
-      1500,
-    );
-    await tester.pumpAndSettle();
-    expect(find.text('Second song'), findsWidgets);
-
-    embedding.complete();
-    await tester.pumpAndSettle();
-    expect(written, [items.first.filePath]);
-    expect(tester.takeException(), isNull);
-  });
-
-  testWidgets('online lyrics of a song swiped away stay off the next song', (
-    tester,
-  ) async {
-    SharedPreferences.setMockInitialValues({});
-    tester.view.physicalSize = const Size(1000, 2400);
-    tester.view.devicePixelRatio = 1;
-    addTearDown(tester.view.reset);
-    final online = Completer<void>();
-    messenger.setMockMethodCallHandler(channel, (call) async {
-      switch (call.method) {
-        case 'safStat':
-          return jsonEncode({'exists': true, 'size': 100});
-        case 'readAudioMetadata':
-        case 'readFileMetadata':
-        case 'getSafFileModTimes':
-          return '{}';
-        case 'getLyricsLRCWithSource':
-          if ((call.arguments as Map)['file_path'] != '') {
-            return jsonEncode({'lyrics': '', 'source': ''});
+        final written = <String>[];
+        messenger.setMockMethodCallHandler(channel, (call) async {
+          final arguments = call.arguments is Map
+              ? call.arguments as Map
+              : null;
+          switch (call.method) {
+            case 'safStat':
+              return jsonEncode({'exists': true, 'size': 100});
+            case 'readAudioMetadata':
+            case 'readFileMetadata':
+            case 'getSafFileModTimes':
+              return '{}';
+            case 'getLyricsLRCWithSource':
+              return jsonEncode({'lyrics': '', 'source': ''});
+            case 'getEnabledLyricsProviders':
+              return jsonEncode(['lrclib']);
+            case 'getLyricsFromProvider':
+              return jsonEncode({
+                'lyrics': '[00:01.00]A line of the first song',
+                'sync_type': 'LINE_SYNCED',
+              });
+            case 'safCopyToTemp':
+              return '${Directory.systemTemp.path}/embed-swipe-test.$format';
+            case 'editFileMetadata':
+              expect(arguments!['file_path'], endsWith('.$format'));
+              expect(jsonDecode(arguments['metadata_json'] as String), {
+                'lyrics': '[00:01.00]A line of the first song',
+                'artist_tag_mode': anything,
+                'cover_path': '',
+              });
+              await waitForSwipe();
+              return jsonEncode({'success': true, 'method': 'native'});
+            case 'embedLyricsToFile':
+              await waitForSwipe();
+              return jsonEncode({'success': true});
+            case 'writeTempToSaf':
+              written.add(arguments!['saf_uri'] as String);
+              return jsonEncode({'success': true});
+            default:
+              return null;
           }
-          await online.future;
-          return jsonEncode({
-            'lyrics': '[00:01.00]A line of the first song',
-            'source': 'Example Lyrics',
-          });
-        default:
-          return null;
-      }
-    });
-    addTearDown(() => messenger.setMockMethodCallHandler(channel, null));
-    final items = [
-      for (final name in ['First song', 'Second song'])
-        DownloadHistoryItem(
-          id: name,
-          trackName: name,
-          artistName: 'Artist',
-          albumName: 'Album',
-          filePath: 'content://library/document/$name.flac',
-          service: 'example-provider',
-          downloadedAt: DateTime(2026),
-          format: 'flac',
-        ),
-    ];
-    await tester.pumpWidget(
-      ProviderScope(
-        child: MaterialApp(
-          localizationsDelegates: AppLocalizations.localizationsDelegates,
-          supportedLocales: AppLocalizations.supportedLocales,
-          home: TrackMetadataScreen(
-            item: items.first,
-            historyNavigationItems: items,
-            navigationIndex: 0,
+        });
+        addTearDown(() => messenger.setMockMethodCallHandler(channel, null));
+        final items = [
+          for (final name in ['First song', 'Second song'])
+            DownloadHistoryItem(
+              id: name,
+              trackName: name,
+              artistName: 'Artist',
+              albumName: 'Album',
+              filePath: 'content://library/document/$name.$format',
+              service: 'example-provider',
+              downloadedAt: DateTime(2026),
+              format: format,
+            ),
+        ];
+        await tester.pumpWidget(
+          ProviderScope(
+            child: MaterialApp(
+              localizationsDelegates: AppLocalizations.localizationsDelegates,
+              supportedLocales: AppLocalizations.supportedLocales,
+              home: TrackMetadataScreen(
+                item: items.first,
+                historyNavigationItems: items,
+                navigationIndex: 0,
+              ),
+            ),
           ),
-        ),
-      ),
-    );
-    await tester.pumpAndSettle();
-    await tester.ensureVisible(find.text('Fetch from Online'));
-    await tester.tap(find.text('Fetch from Online'));
-    await tester.pump();
+        );
+        await tester.pumpAndSettle();
+        // Lyrics a file lacks are asked for once more after a moment.
+        await tester.pump(const Duration(seconds: 6));
+        await tester.pumpAndSettle();
+        await tester.ensureVisible(find.text('Look online'));
+        await tester.tap(find.text('Look online'));
+        await tester.pumpAndSettle();
+        expect(find.byType(LyricsFinder), findsOneWidget);
+        expect(started, isFalse);
+        await tester.tap(find.text(embed ? 'Save lyrics' : 'Cancel'));
+        await tester.pumpAndSettle();
+        expect(find.byType(LyricsFinder), findsNothing);
+        expect(started, embed);
+        expect(
+          find.text('A line of the first song'),
+          embed ? findsOneWidget : findsNothing,
+        );
 
-    // Swipe to the next song while the first song's lyrics are on their way.
-    await tester.fling(
-      find.byType(TrackMetadataScreen),
-      const Offset(-400, 0),
-      1500,
-    );
-    await tester.pumpAndSettle();
-    expect(find.text('Second song'), findsWidgets);
-    expect(find.text('No lyrics found in this file'), findsOneWidget);
+        await tester.fling(
+          find.byType(TrackMetadataScreen),
+          const Offset(-400, 0),
+          1500,
+        );
+        await tester.pumpAndSettle();
+        await tester.pump(const Duration(seconds: 6));
+        await tester.pumpAndSettle();
+        expect(find.text('Second song'), findsWidgets);
+        expect(find.text('No lyrics found in this file'), findsOneWidget);
 
-    online.complete();
-    await tester.pumpAndSettle();
-    expect(find.text('A line of the first song'), findsNothing);
-    expect(find.text('Embed Lyrics'), findsNothing);
-    expect(find.text('No lyrics found in this file'), findsOneWidget);
-    expect(tester.takeException(), isNull);
-  });
+        pending.complete();
+        await tester.pumpAndSettle();
+        expect(written, embed ? [items.first.filePath] : isEmpty);
+        expect(find.text('A line of the first song'), findsNothing);
+        expect(find.byType(SongWordsSheet), findsNothing);
+        expect(find.text('No lyrics found in this file'), findsOneWidget);
+        expect(tester.takeException(), isNull);
+      },
+    );
+  }
 }

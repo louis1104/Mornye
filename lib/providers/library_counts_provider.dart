@@ -1,4 +1,5 @@
 import 'package:flutter_riverpod/flutter_riverpod.dart';
+import 'package:mornye/models/library_source.dart';
 import 'package:mornye/providers/download_history_provider.dart';
 import 'package:mornye/providers/local_library_provider.dart';
 import 'package:mornye/services/library_database.dart';
@@ -33,7 +34,8 @@ class LibraryCountsRequest {
 
   QueueLibraryDbQuery toDbQuery() => QueueLibraryDbQuery(
     searchQuery: searchQuery,
-    source: filterSource,
+    source: LibrarySource.kind(filterSource),
+    sourceId: LibrarySource.folderId(filterSource),
     quality: filterQuality,
     format: filterFormat,
     metadata: filterMetadata,
@@ -42,7 +44,7 @@ class LibraryCountsRequest {
 
   bool get allowsInMemoryHistoryFallback =>
       searchQuery.trim().isEmpty &&
-      filterSource != 'local' &&
+      LibrarySource.kind(filterSource) != LibrarySource.local &&
       filterQuality == null &&
       filterFormat == null &&
       filterMetadata == null;
@@ -81,4 +83,15 @@ final libraryCountsProvider = FutureProvider.autoDispose
         ref.watch(localLibraryIndexRevisionProvider);
       }
       return LibraryDatabase.instance.getQueueCounts(request.toDbQuery());
+    });
+
+/// Only watched by visible folder rows in Settings. Downloads can be moved
+/// or removed independently of a scan, so both indexes affect the breakdown.
+final libraryFolderCountsProvider = FutureProvider.autoDispose
+    .family<LibraryFolderCounts, ({String id, String path})>((ref, folder) {
+      ref.watch(
+        downloadHistoryProvider.select((state) => state.loadedIndexVersion),
+      );
+      ref.watch(localLibraryIndexRevisionProvider);
+      return LibraryDatabase.instance.getFolderCounts(folder.id, folder.path);
     });

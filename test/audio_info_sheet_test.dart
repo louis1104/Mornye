@@ -9,14 +9,29 @@ import 'package:mornye/controllers/player_metadata_controller.dart';
 import 'package:mornye/l10n/app_localizations.dart';
 import 'package:mornye/models/equalizer_settings.dart';
 import 'package:mornye/services/audio_route_info.dart';
+import 'package:mornye/services/linux_audio_route.dart';
 import 'package:mornye/services/music_playback_deck.dart';
+import 'package:mornye/services/music_player_service.dart';
 import 'package:mornye/services/playback_deck.dart';
 import 'package:mornye/services/playback_equalizer.dart';
 import 'package:mornye/services/saf_siblings.dart';
 import 'package:mornye/theme/mornye_theme.dart';
 import 'package:mornye/widgets/audio_info_sheet.dart';
+import 'package:mornye/widgets/motion/glyph_swap.dart';
 
 const _route = MethodChannel('com.zarz.mornye/audio_route');
+
+class _DirectPlayback extends Fake implements MusicPlayerHandler {
+  @override
+  PlaybackProcessing get processing => const PlaybackProcessing(
+    normalizationGain: 1,
+    direct: true,
+    autoMixRate: 1,
+  );
+
+  @override
+  Future<void> refreshOutputStatus() async {}
+}
 
 void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
@@ -53,6 +68,28 @@ void main() {
     expect(info.spatialAvailable, isFalse);
     expect(info.stream, isNull);
   });
+
+  test(
+    'Linux selects the sink carrying this process and ignores other clients',
+    () {
+      final sinks = [
+        {'index': 2, 'description': 'Speakers'},
+        {'index': 5, 'description': 'Headphones'},
+      ];
+      final inputs = [
+        {
+          'sink': 2,
+          'properties': {'application.process.id': '90'},
+        },
+        {
+          'sink': 5,
+          'properties': {'application.process.id': '40'},
+        },
+      ];
+      expect(linuxPlaybackSink(inputs, sinks, 40), 'Headphones');
+      expect(linuxPlaybackSink(inputs, sinks, 77), isNull);
+    },
+  );
 
   test('exclusive access alone does not verify unchanged samples', () {
     expect(
@@ -92,6 +129,56 @@ void main() {
     expect(
       audioBitPerfectStatus(directActive: false, exclusiveActive: false),
       AudioBitPerfectStatus.systemMixed,
+    );
+  });
+
+  test('USB software gain changes bit-perfect status only below 0 dB', () {
+    for (final db in [0.0, -0.5, -48.0, -96.0]) {
+      expect(
+        audioBitPerfectStatus(
+          directActive: true,
+          exclusiveActive: false,
+          usbSoftwareDb: db,
+        ),
+        db == 0
+            ? AudioBitPerfectStatus.verified
+            : AudioBitPerfectStatus.processed,
+      );
+    }
+    for (final lossy in [true, false]) {
+      expect(
+        audioBitPerfectStatus(
+          directActive: true,
+          exclusiveActive: false,
+          usbSoftwareDb: -48.0,
+          resampled: !lossy,
+          lossySource: lossy,
+        ),
+        lossy
+            ? AudioBitPerfectStatus.lossySource
+            : AudioBitPerfectStatus.resampled,
+      );
+    }
+  });
+
+  test('names the way to the output, not the system mixer for each', () {
+    final l10n = lookupAppLocalizations(const Locale('en'));
+    String label(String driver, {bool direct = true, bool exclusive = false}) =>
+        audioInfoSignalPathLabel(
+          l10n,
+          cast: false,
+          direct: direct,
+          exclusive: exclusive,
+          driver: driver,
+        );
+    expect(label('android'), l10n.audioInfoPathAndroidUsb);
+    expect(label('usb_direct'), l10n.audioInfoPathDirect);
+    expect(label('aaudio_exclusive'), l10n.audioInfoPathExclusive);
+    expect(label('aaudio_shared'), l10n.audioInfoPathSystem);
+    expect(label('android', direct: false), l10n.audioInfoPathSystem);
+    expect(
+      label('android', direct: false, exclusive: true),
+      l10n.audioInfoPathExclusive,
     );
   });
 
@@ -388,6 +475,11 @@ void main() {
     expect(reads, initialReads + 1);
     expect(find.text('Bluetooth codec format'), findsNothing);
     expect(find.text('Phone speaker · Example phone'), findsOneWidget);
+    bluetooth = true;
+    await tester.pump(const Duration(seconds: 2));
+    await tester.pump();
+    expect(find.text('Bluetooth · Example earbuds'), findsOneWidget);
+    expect(find.text('Phone speaker · Example phone'), findsNothing);
   });
 
   testWidgets('Android defaults do not claim DAC resampling', (tester) async {
@@ -550,6 +642,41 @@ void main() {
       expect(reads, greaterThan(before));
       await tester.scrollUntilVisible(find.text('USB audio · Second DAC'), 200);
       expect(find.text('USB audio · First DAC'), findsNothing);
+
+      final handler = _DirectPlayback();
+      musicPlayerRuntime.attach(handler);
+      addTearDown(() {
+        musicPlayerRuntime.detach(handler);
+        usbHardwareVolume.value = null;
+      });
+      void updateSoftwareLevel(double db) {
+        usbHardwareVolume.value = UsbVolumeState({
+          'available': true,
+          'software': true,
+          'currentDb': db,
+          'minDb': -96,
+          'stepDb': 0.5,
+        });
+      }
+
+      updateSoftwareLevel(-48);
+      usbAudioStatus.value = const UsbAudioStatus(
+        driver: 'usb_direct',
+        reason: 'active',
+        device: 'Second DAC',
+        sampleRate: 44100,
+        bitDepth: 16,
+      );
+      await tester.pumpAndSettle();
+      expect(find.text('No, audio processing is active'), findsOneWidget);
+      expect(find.text('Controlled by the device'), findsNothing);
+      expect(find.text('-48.0 dB'), findsOneWidget);
+      final readsBeforeVolumeChange = reads;
+      updateSoftwareLevel(0);
+      await tester.pumpAndSettle();
+      expect(find.text('Yes, unaltered samples'), findsOneWidget);
+      expect(find.text('0.0 dB'), findsOneWidget);
+      expect(reads, readsBeforeVolumeChange);
       await tester.pumpWidget(const SizedBox());
     });
   }
@@ -649,6 +776,13 @@ void main() {
       await tester.pump();
       expect(copied, hasLength(1));
       expect(find.text('Audio info copied'), findsOneWidget);
+      // The Material button swaps its glyph for a check on a spring.
+      expect(
+        find.byWidgetPredicate(
+          (widget) => widget is GlyphSwap && widget.value == false,
+        ),
+        mornye ? findsNothing : findsOneWidget,
+      );
       await tester.pump(const Duration(seconds: 2));
       await tester.pumpAndSettle();
       expect(find.text('Copy report'), findsOneWidget);
@@ -804,5 +938,17 @@ void main() {
     await tester.pumpAndSettle();
     await tester.scrollUntilVisible(find.text('USB audio · Current DAC'), 200);
     expect(find.text('USB audio · Stale DAC'), findsNothing);
+
+    // The same song is read again: its rows wait for the new answer.
+    playbackExclusiveStatus.value = ExclusiveOutputStatus.active;
+    await tester.pump();
+    expect(replies, hasLength(4));
+    expect(find.text('USB audio · Current DAC'), findsOneWidget);
+    replies.last.complete({
+      'mixerSampleRate': 96000,
+      'device': {'type': 'usb', 'name': 'Next DAC'},
+    });
+    await tester.pumpAndSettle();
+    expect(find.text('USB audio · Next DAC'), findsOneWidget);
   });
 }

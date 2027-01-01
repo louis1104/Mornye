@@ -197,6 +197,115 @@ void main() {
     },
   );
 
+  test('a queue survives reopening without PRAGMA encoding', () async {
+    Future<Database> open() => AppStateDatabase.openWithFactory(
+      databaseFactoryFfi,
+      '${root.path}/utf8_only.db',
+    );
+    final songs = [for (var i = 0; i < 141; i++) _song(i)];
+    final db = await open();
+    try {
+      final errors = <Object>[];
+      await PlaybackSessionWriter(
+        database: AppStateDatabase.withDatabase(
+          _Watched(db, omitEncoding: true),
+        ),
+        onError: errors.add,
+      ).persist(
+        queue: () => (media: songs, originalIndices: null),
+        index: 7,
+        position: const Duration(seconds: 42),
+        shuffle: false,
+        repeatMode: 'all',
+      );
+      expect(errors, isEmpty);
+    } finally {
+      await db.close();
+    }
+
+    final reopened = await open();
+    addTearDown(reopened.close);
+    final session = await AppStateDatabase.withDatabase(
+      _Watched(reopened, omitEncoding: true),
+    ).getPlaybackSession();
+    expect(session?['media'], jsonDecode(_legacyJson(songs)));
+    expect(session?['index'], 7);
+    expect(session?['positionMs'], 42000);
+    expect(session?['repeat'], 'all');
+  });
+
+  test(
+    'an earlier database gains the previous queue beside what it held',
+    () async {
+      final path = '${root.path}/earlier.db';
+      final before = await AppStateDatabase.openWithFactory(
+        databaseFactoryFfi,
+        path,
+      );
+      final earlier = AppStateDatabase.withDatabase(before);
+      final errors = <Object>[];
+      final songs = [for (var i = 0; i < 3; i++) _song(i)];
+      Future<void> persist(AppStateDatabase to) =>
+          PlaybackSessionWriter(database: to, onError: errors.add).persist(
+            queue: () => (media: songs, originalIndices: null),
+            index: 2,
+            position: const Duration(seconds: 9),
+            shuffle: false,
+            repeatMode: 'none',
+          );
+      await persist(earlier);
+      await earlier.archivePlaybackSession(songs[2].toJson());
+      await persist(earlier);
+      // The database as version 5 left it.
+      await before.execute('DROP TABLE ${PlaybackResumeStore.previousTable}');
+      await before.execute('PRAGMA user_version = 5');
+      await before.close();
+
+      final opened = await AppStateDatabase.openWithFactory(
+        databaseFactoryFfi,
+        path,
+      );
+      addTearDown(opened.close);
+      final store = AppStateDatabase.withDatabase(opened);
+      final resume = await store.getPlaybackResumeSession();
+      expect(resume?['index'], 2);
+      expect(await store.hasPreviousQueue(), isFalse);
+      expect(await store.getPreviousQueue(), isNull);
+
+      final writer = PlaybackSessionWriter(
+        database: store,
+        onError: errors.add,
+      );
+      await writer.keepPrevious((
+        queue: (media: songs, originalIndices: [2, 0, 1]),
+        index: 1,
+        position: const Duration(seconds: 33),
+        shuffle: true,
+        repeatMode: 'all',
+      ));
+      expect(await store.hasPreviousQueue(), isTrue);
+      expect(await writer.previous(), {
+        'version': 2,
+        'media': jsonDecode(_legacyJson(songs, [2, 0, 1])),
+        'index': 1,
+        'positionMs': 33000,
+        'shuffle': true,
+        'repeat': 'all',
+      });
+      // Neither the queue playing nor what Home continues changed.
+      expect((await store.getPlaybackSession())?['positionMs'], 9000);
+      expect(await store.getPlaybackResumeSession(), resume);
+
+      await store.relocatePlaybackSource(songs[0].source, '/moved.flac');
+      final moved = (await store.getPreviousQueue())?['media'] as List;
+      expect((moved.first as Map)['source'], '/moved.flac');
+      await writer.clearPrevious();
+      expect(await store.hasPreviousQueue(), isFalse);
+      expect((await store.getPlaybackSession())?['index'], 2);
+      expect(errors, isEmpty);
+    },
+  );
+
   test('a database in another encoding stores the same text', () async {
     final other = await databaseFactoryFfi.openDatabase(
       inMemoryDatabasePath,
@@ -262,14 +371,16 @@ void main() {
         '${root.path}/cover_$i.jpg',
     };
 
-    final watched = _Watched(db);
+    final watched = _Watched(db, omitEncoding: true);
     expect(
       await readStoredLibraryCoverPaths(root, [
         (database: watched, table: 'playback_session', column: 'media_json'),
       ]),
       covers,
     );
-    final session = await store.getPlaybackSession();
+    final session = await AppStateDatabase.withDatabase(
+      watched,
+    ).getPlaybackSession();
     expect(session?['media'], jsonDecode(legacy));
     expect(session?['index'], 9999);
     expect(session?['positionMs'], 61000);
@@ -366,9 +477,10 @@ String _sameText(String text) => text;
 /// Records the largest value any read returns and how many long-text
 /// pieces it read, through the database and its transactions.
 class _Watched implements Database {
-  _Watched(this._db);
+  _Watched(this._db, {this.omitEncoding = false});
 
   final Database _db;
+  final bool omitEncoding;
   int largest = 0;
   int pieces = 0;
 
@@ -376,6 +488,8 @@ class _Watched implements Database {
     String sql,
     List<Map<String, Object?>> rows,
   ) {
+    // SQLite built with SQLITE_OMIT_UTF16 silently ignores this pragma.
+    if (omitEncoding && sql.toLowerCase() == 'pragma encoding') return const [];
     if (sql.contains('substr(')) pieces++;
     for (final row in rows) {
       for (final value in row.values) {
@@ -395,6 +509,10 @@ class _Watched implements Database {
     String sql, [
     List<Object?>? arguments,
   ]) async => watch(sql, await _db.rawQuery(sql, arguments));
+
+  @override
+  Future<int> rawInsert(String sql, [List<Object?>? arguments]) =>
+      _db.rawInsert(sql, arguments);
 
   @override
   Future<T> transaction<T>(

@@ -2,16 +2,25 @@ import 'dart:io';
 import 'dart:typed_data';
 
 import 'package:audio_service/audio_service.dart';
+import 'package:flutter/services.dart';
 import 'package:flutter/widgets.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:integration_test/integration_test.dart';
 import 'package:mornye/models/settings.dart';
 import 'package:mornye/services/app_state_database.dart';
 import 'package:mornye/services/listening_statistics.dart';
+import 'package:mornye/services/media3_playback_deck.dart';
+import 'package:mornye/services/music_playback_deck.dart';
 import 'package:mornye/services/music_player_service.dart';
 import 'package:mornye/services/playback_deck.dart';
 
 class _SessionStore implements AppStateDatabase {
+  @override
+  Future<Map<String, dynamic>?> getPlaybackSession() async => null;
+
+  @override
+  Future<void> archivePlaybackSession(Map<String, dynamic> media) async {}
+
   @override
   Future<void> savePlaybackSession({
     required Uint8List mediaJson,
@@ -56,6 +65,10 @@ Uint8List _silentWav() {
 
 /// Run with android_background_playback_driver.dart on a dedicated emulator.
 /// The driver backgrounds the activity and turns off the screen using adb.
+/// Use --dart-define=MORNYE_TEST_MEDIA3=true for the new playback engine
+/// or --dart-define=MORNYE_TEST_GAPLESS=false for ordinary track changes.
+/// Use --dart-define=MORNYE_TEST_NATIVE_STALL=true with the default engine
+/// to pause MediaPlayer without telling the Dart deck or the media session.
 void main() {
   final binding = IntegrationTestWidgetsFlutterBinding.ensureInitialized();
   testWidgets('local playback survives screen off and background resume', (
@@ -68,14 +81,24 @@ void main() {
     final file = await File(
       '${directory.path}/silence.wav',
     ).writeAsBytes(_silentWav());
-    late PlaybackDeck deck;
-    final runtime = MusicPlayerRuntime(
-      settings: const AppSettings(
-        pauseOnMute: false,
-        autoplayPersonalization: false,
+    final next = await file.copy('${directory.path}/next.wav');
+    final decks = <PlaybackDeck>[];
+    const settings = AppSettings(
+      pauseOnMute: false,
+      autoplayPersonalization: false,
+      media3Engine: bool.fromEnvironment('MORNYE_TEST_MEDIA3'),
+      gaplessPlayback: bool.fromEnvironment(
+        'MORNYE_TEST_GAPLESS',
+        defaultValue: true,
       ),
+    );
+    final runtime = MusicPlayerRuntime(
       dependencies: PlaybackDependencies(
-        createDeck: (id) => deck = const PlaybackDependencies().createDeck(id),
+        createDeck: (id) {
+          final deck = const PlaybackDependencies().createDeck(id);
+          decks.add(deck);
+          return deck;
+        },
         sessionDatabase: _SessionStore(),
         recorder: ListeningRecorder(
           write: (_) async {},
@@ -83,7 +106,7 @@ void main() {
           now: DateTime.now,
         ),
       ),
-    );
+    )..configure(settings);
     try {
       final handler = await runtime.initialize();
       await handler.setQueueAndPlay([
@@ -94,17 +117,90 @@ void main() {
           artist: 'Test fixture',
           duration: const Duration(seconds: 90),
         ),
+        PlayableMedia(
+          id: 'background-next',
+          source: next.path,
+          title: 'Background playback test (next)',
+          artist: 'Test fixture',
+          duration: const Duration(seconds: 90),
+        ),
       ]);
       await Future<void>.delayed(const Duration(seconds: 2));
-      final before = (await deck.getCurrentPosition())!;
+      final first = decks.single;
+      expect(
+        first is Media3EngineDeck && first.activeDeck is Media3PlaybackDeck,
+        settings.media3Engine,
+      );
+      const stall = bool.fromEnvironment('MORNYE_TEST_NATIVE_STALL');
+      if (first case Media3EngineDeck(
+        activeDeck: final Media3PlaybackDeck player,
+      )) {
+        expect(
+          stall,
+          isFalse,
+          reason: 'The stall fixture requires MediaPlayer',
+        );
+        expect(await player.isOutputPlaying(), isTrue);
+      }
+      if (stall) {
+        final wait = Stopwatch()..start();
+        while (binding.lifecycleState != AppLifecycleState.paused &&
+            wait.elapsed < const Duration(seconds: 8)) {
+          await Future<void>.delayed(const Duration(milliseconds: 100));
+        }
+        expect(binding.lifecycleState, AppLifecycleState.paused);
+      }
+      final before = (await first.getCurrentPosition())!;
       expect(before, greaterThan(const Duration(milliseconds: 500)));
+      final generation = handler.playbackRequestGeneration;
+      final elapsed = Stopwatch()..start();
+      if (stall) {
+        final player =
+            (first as Media3EngineDeck).activeDeck as AudioplayersPlaybackDeck;
+        await const MethodChannel(
+          'xyz.luan/audioplayers',
+        ).invokeMethod<void>('pause', {'playerId': player.playerId});
+        final frozen = (await first.getCurrentPosition())!;
+        await Future<void>.delayed(const Duration(milliseconds: 700));
+        expect(
+          ((await first.getCurrentPosition())! - frozen).abs(),
+          lessThan(const Duration(milliseconds: 100)),
+        );
+        expect(handler.playbackState.value.playing, isTrue);
+      }
       // ignore: avoid_print
       print('BACKGROUND_READY');
-      await Future<void>.delayed(const Duration(seconds: 15));
+      await Future<void>.delayed(const Duration(seconds: 15) - elapsed.elapsed);
       expect(binding.lifecycleState, AppLifecycleState.paused);
-      final background = (await deck.getCurrentPosition())!;
-      expect(background - before, greaterThan(const Duration(seconds: 12)));
+      final background = (await first.getCurrentPosition())!;
+      elapsed.stop();
+      expect(
+        background - before,
+        greaterThan(Duration(seconds: stall ? 10 : 12)),
+      );
       expect(handler.playbackState.value.playing, isTrue);
+      expect(handler.playbackRequestGeneration, generation);
+      expect(handler.mediaItem.value?.id, 'background-audio');
+
+      // Cross a real track boundary with the activity still asleep.
+      // Even a brief false pause releases the service's CPU wake lock.
+      final states = <PlaybackState>[];
+      final subscription = handler.playbackState.listen(states.add);
+      try {
+        await handler.seek(const Duration(seconds: 85));
+        await Future<void>.delayed(const Duration(seconds: 7));
+        await AudioService.synchronizePlaybackState();
+      } finally {
+        await subscription.cancel();
+      }
+      expect(binding.lifecycleState, AppLifecycleState.paused);
+      expect(handler.mediaItem.value?.id, 'background-next');
+      final deck = decks.singleWhere(
+        (deck) => deck.state == PlaybackDeckState.playing,
+      );
+      final advanced = (await deck.getCurrentPosition())!;
+      expect(advanced, greaterThan(const Duration(milliseconds: 500)));
+      expect(advanced, lessThan(const Duration(seconds: 7)));
 
       await handler.pause();
       await AudioService.synchronizePlaybackState();
@@ -121,9 +217,15 @@ void main() {
       final resumed = (await deck.getCurrentPosition())!;
       expect(resumed - paused, greaterThan(const Duration(seconds: 6)));
       expect(handler.playbackState.value.playing, isTrue);
+      expect(states.map((state) => state.playing), everyElement(isTrue));
       binding.reportData = {
+        'media3': settings.media3Engine,
+        'native_stall': stall,
+        'gapless': settings.gaplessPlayback,
         'before_ms': before.inMilliseconds,
+        'elapsed_ms': elapsed.elapsedMilliseconds,
         'background_ms': background.inMilliseconds,
+        'next_track_ms': advanced.inMilliseconds,
         'paused_ms': paused.inMilliseconds,
         'resumed_ms': resumed.inMilliseconds,
       };

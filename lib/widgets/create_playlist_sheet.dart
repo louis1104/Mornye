@@ -5,6 +5,8 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:path/path.dart' as p;
 import 'package:mornye/l10n/l10n.dart';
 import 'package:mornye/providers/library_collections_provider.dart';
+import 'package:mornye/providers/smart_playlist_provider.dart';
+import 'package:mornye/screens/smart_playlist_editor_screen.dart';
 import 'package:mornye/services/library_database.dart';
 import 'package:mornye/services/playlist_sources.dart';
 import 'package:mornye/theme/mornye_icons.dart';
@@ -22,18 +24,47 @@ import 'package:mornye/widgets/desktop/desktop_plain_row.dart';
 import 'package:mornye/widgets/desktop/desktop_sheet_controls.dart';
 import 'package:mornye/widgets/error_card.dart';
 import 'package:mornye/widgets/playlist_picker_sheet.dart';
+import 'package:mornye/widgets/playlist_pocket/new_playlist_sheet.dart';
+import 'package:mornye/widgets/sheet_pages.dart';
 
 final _log = AppLogger('CreatePlaylist');
 
-enum _PlaylistSource { empty, folder, file }
+enum _PlaylistSource { empty, smart, folder, file }
 
-/// Creates a playlist that starts empty, holds one Library folder, or
-/// imports an M3U or CSV file matched to local files.
+/// Creates a playlist that starts empty, follows rules, holds one Library
+/// folder, or imports an M3U or CSV file matched to local files.
 Future<void> showCreatePlaylistSheet(
   BuildContext context,
   WidgetRef ref,
 ) async {
   final l10n = context.l10n;
+  if (materialRefreshedLayout(context)) {
+    final answer = await SheetFlow.run(
+      context,
+      (flow) => flow
+          .step<NewPlaylistAnswer>(
+            (_) => AppScrollableSheet(
+              keyboardInside: true,
+              builder: (_, controller) => AppBottomSheet(
+                title: l10n.playlistPocketNew,
+                child: NewPlaylistSheet(
+                  scroll: controller,
+                  onMoreFolders: _chooseFolder,
+                ),
+              ),
+            ),
+          )
+          .ask(),
+      dialogSize: AppDialogSize.wide,
+    );
+    if (answer == null || !context.mounted) return;
+    if (answer.rules) {
+      await openSmartPlaylistEditor(context);
+    } else if (answer.message case final message?) {
+      showAppSnackBar(context, content: Text(message));
+    }
+    return;
+  }
   final sources = [
     (
       _PlaylistSource.empty,
@@ -41,6 +72,14 @@ Future<void> showCreatePlaylistSheet(
       l10n.playlistCreateEmpty,
       l10n.playlistCreateEmptySubtitle,
     ),
+    // Offered once the Library can run rules.
+    if (ref.read(smartPlaylistBackendProvider) != null)
+      (
+        _PlaylistSource.smart,
+        Icons.auto_awesome_outlined,
+        l10n.smartPlaylistCreate,
+        l10n.smartPlaylistCreateSubtitle,
+      ),
     (
       _PlaylistSource.folder,
       Icons.folder_outlined,
@@ -87,10 +126,12 @@ Future<void> showCreatePlaylistSheet(
   switch (source) {
     case _PlaylistSource.empty:
       await _createEmpty(context, ref);
+    case _PlaylistSource.smart:
+      await openSmartPlaylistEditor(context);
     case _PlaylistSource.folder:
       await _createFromFolder(context, ref);
     case _PlaylistSource.file:
-      await _importFile(context, ref);
+      await importPlaylistFile(context, ref);
   }
 }
 
@@ -127,16 +168,35 @@ Future<T?> _guardCreate<T>(
   }
 }
 
+Future<LibraryFolder?> _pickFolder(
+  BuildContext context,
+  Future<List<LibraryFolder>> folders,
+) => showAppScrollableBottomSheet<LibraryFolder>(
+  context: context,
+  title: context.l10n.playlistFolderPickerTitle,
+  builder: (sheetContext, controller) =>
+      _FolderList(folders: folders, controller: controller),
+);
+
+/// As [_pickFolder], over the page [context] is in.
+Future<LibraryFolder?> _chooseFolder(
+  BuildContext context,
+  Future<List<LibraryFolder>> folders,
+) => SheetFlow.choose<LibraryFolder>(
+  context,
+  (page) => AppScrollableSheet(
+    builder: (_, controller) => AppBottomSheet(
+      title: page.l10n.playlistFolderPickerTitle,
+      child: _FolderList(folders: folders, controller: controller),
+    ),
+  ),
+);
+
 Future<void> _createFromFolder(BuildContext context, WidgetRef ref) async {
   final library = LibraryDatabase.instance;
   // The sheet may close before the scan answers; it reports any error.
   final folders = loadLibraryFolders(library)..ignore();
-  final folder = await showAppScrollableBottomSheet<LibraryFolder>(
-    context: context,
-    title: context.l10n.playlistFolderPickerTitle,
-    builder: (sheetContext, controller) =>
-        _FolderList(folders: folders, controller: controller),
-  );
+  final folder = await _pickFolder(context, folders);
   if (folder == null || !context.mounted) return;
   final name = await _promptName(context, folder.name);
   if (name == null || name.isEmpty || !context.mounted) return;
@@ -145,18 +205,18 @@ Future<void> _createFromFolder(BuildContext context, WidgetRef ref) async {
   final result = await _guardCreate(context, () async {
     final tracks = await libraryFolderTreeTracks(folder, library);
     final id = await notifier.createPlaylist(name);
-    return notifier.addTracksToPlaylist(id, tracks);
+    return notifier.linkPlaylistFolder(id, folder, tracks);
   });
   if (result == null || !context.mounted) return;
   showAppSnackBar(
     context,
-    content: Text(
-      context.l10n.playlistCreatedWithTracks(name, result.addedCount),
-    ),
+    content: Text(context.l10n.playlistCreatedWithTracks(name, result)),
   );
 }
 
-Future<void> _importFile(BuildContext context, WidgetRef ref) async {
+/// Asks for an M3U or CSV file and makes a playlist of its songs that are in
+/// the Library.
+Future<void> importPlaylistFile(BuildContext context, WidgetRef ref) async {
   final l10n = context.l10n;
   final List<PlaylistImportEntry> entries;
   final String fileName;
@@ -285,7 +345,11 @@ class _FolderListState extends State<_FolderList> {
     } catch (e) {
       _log.e('Folder picker failed: $e');
       if (!mounted) return;
-      setState(() => _browseNotice = l10n.snackbarFolderPickerFailed('$e'));
+      setState(
+        () => _browseNotice = l10n.snackbarFolderPickerFailed(
+          l10n.errorMessage(e),
+        ),
+      );
       return;
     }
     if (dir == null || dir.isEmpty || !mounted) return;
@@ -301,7 +365,7 @@ class _FolderListState extends State<_FolderList> {
     }
     if (!mounted) return;
     if (folder != null && folder.ids.isNotEmpty) {
-      Navigator.pop(context, folder);
+      SheetFlow.answer(context, folder);
       return;
     }
     setState(() {
@@ -421,7 +485,7 @@ class _FolderListState extends State<_FolderList> {
                   maxLines: 1,
                   overflow: TextOverflow.ellipsis,
                 ),
-                onTap: () => Navigator.pop(context, folder),
+                onTap: () => SheetFlow.answer(context, folder),
               ),
             );
           },

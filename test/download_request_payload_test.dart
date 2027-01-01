@@ -22,6 +22,7 @@ void main() {
         filenameFormat: '{artist} - {title}',
         quality: 'HI_RES',
         embedMetadata: false,
+        excludedDownloadTags: ['genre', 'comment'],
         artistTagMode: artistTagModeSplitVorbis,
         embedLyrics: false,
         embedReplayGain: true,
@@ -86,6 +87,7 @@ void main() {
         'filename_format': '{artist} - {title}',
         'quality': 'HI_RES',
         'embed_metadata': false,
+        'excluded_download_tags': ['genre', 'comment'],
         'artist_tag_mode': artistTagModeSplitVorbis,
         'embed_lyrics': false,
         'embed_replaygain': true,
@@ -146,13 +148,17 @@ void main() {
         albumFolderTemplate: '[2024] {album}',
         filenameFormat: '{title}',
         autoConvertSmartDitherHighPass: true,
+        downloadAction: '1800000000000.1234567890abcdef1234567890abcdef',
         useExtensions: false,
         useFallback: true,
+        durationRetryExclude: ['first-provider'],
       );
 
       final updated = payload.withStrategy(useExtensions: true);
 
       expect(updated.useExtensions, isTrue);
+      expect(updated.toJson()['download_action'], payload.downloadAction);
+      expect(updated.toJson()['duration_retry_exclude'], ['first-provider']);
       expect(updated.useFallback, isTrue);
       expect(updated.trackName, payload.trackName);
       expect(updated.albumFolderTemplate, payload.albumFolderTemplate);

@@ -18,6 +18,7 @@ import 'package:mornye/widgets/app_icon.dart';
 import 'package:mornye/widgets/mornye_chrome.dart';
 import 'package:mornye/widgets/mornye_glass_press.dart';
 import 'package:mornye/widgets/player_underlay.dart';
+import 'package:mornye/widgets/top_bar_frost.dart';
 
 /// The page sheet's fill: the elevated grouped background, a step above the
 /// black page in dark mode so the sheet reads as a layer.
@@ -32,17 +33,64 @@ class MornyePageSheetScope extends InheritedWidget {
   const MornyePageSheetScope({
     super.key,
     required this.close,
+    required this.newScrollController,
     required super.child,
   });
 
   /// Dismisses the whole sheet.
   final VoidCallback close;
 
+  /// A controller for another list whose top moves the sheet, such as the
+  /// first page of a [MornyePageSheetPane]. The caller disposes of it.
+  final ScrollController Function() newScrollController;
+
   static MornyePageSheetScope? maybeOf(BuildContext context) =>
       context.dependOnInheritedWidgetOfExactType<MornyePageSheetScope>();
 
   @override
   bool updateShouldNotify(MornyePageSheetScope oldWidget) => false;
+}
+
+/// One of the two panes a wide sheet shows side by side: the [list] on the
+/// leading side, and the open page with its own navigator. The sheet's Close
+/// button, a [MornyePageSheetClose], lies over both, so their headers leave
+/// it out.
+class MornyePageSheetPane extends InheritedWidget {
+  const MornyePageSheetPane({
+    super.key,
+    required this.list,
+    required super.child,
+  });
+
+  final bool list;
+
+  static MornyePageSheetPane? maybeOf(BuildContext context) =>
+      context.dependOnInheritedWidgetOfExactType<MornyePageSheetPane>();
+
+  @override
+  bool updateShouldNotify(MornyePageSheetPane oldWidget) =>
+      oldWidget.list != list;
+}
+
+/// The Close button of a sheet with panes, in its top trailing corner. It
+/// stays put while the pages under it come and go.
+class MornyePageSheetClose extends StatelessWidget {
+  const MornyePageSheetClose({super.key});
+
+  @override
+  Widget build(BuildContext context) => Padding(
+    padding: const EdgeInsetsDirectional.only(
+      top: MornyePageSheetHeader._top,
+      end: MornyePageSheetHeader._edge,
+    ),
+    child: _SheetGlassButton(
+      icon: Icons.close,
+      tooltip: MaterialLocalizations.of(context).closeButtonTooltip,
+      onPressed:
+          MornyePageSheetScope.maybeOf(context)?.close ??
+          () => Navigator.maybePop(context),
+    ),
+  );
 }
 
 /// Presents [builder]'s page as a page sheet, the iOS 27 convention for an
@@ -53,23 +101,28 @@ class MornyePageSheetScope extends InheritedWidget {
 Future<T?> showMornyePageSheet<T>({
   required BuildContext context,
   required WidgetBuilder builder,
+  ValueChanged<Animation<double>>? onSlide,
 }) {
   final navigator = Navigator.of(context, rootNavigator: true);
-  return navigator.push(
-    _PageSheetRoute<T>(
-      builder: builder,
-      barrierColor: CupertinoDynamicColor.resolve(
-        kCupertinoModalBarrierColor,
-        context,
-      ),
-      barrierLabel: MaterialLocalizations.of(context).modalBarrierDismissLabel,
-      reducedMotion: MediaQuery.disableAnimationsOf(context),
-      capturedThemes: InheritedTheme.capture(
-        from: context,
-        to: navigator.context,
-      ),
+  final route = _PageSheetRoute<T>(
+    builder: builder,
+    barrierColor: CupertinoDynamicColor.resolve(
+      kCupertinoModalBarrierColor,
+      context,
+    ),
+    barrierLabel: MaterialLocalizations.of(context).modalBarrierDismissLabel,
+    reducedMotion: MediaQuery.disableAnimationsOf(context),
+    capturedThemes: InheritedTheme.capture(
+      from: context,
+      to: navigator.context,
     ),
   );
+  final popped = navigator.push(route);
+  if (onSlide == null) return popped;
+  // Keep the backdrop attached through the exit. The pop result alone
+  // arrives when the sheet is still covering most of the shell.
+  onSlide(route._slide);
+  return route.reducedMotion ? popped : route.completed;
 }
 
 class _PageSheetRoute<T> extends PopupRoute<T>
@@ -129,6 +182,17 @@ class _PageSheetRoute<T> extends PopupRoute<T>
   }
 
   double get _height => subtreeContext?.size?.height ?? 0;
+
+  late final _slide = animation!.drive(
+    Animatable<double>.fromCallback(
+      (value) => 1 - (_followsFinger ? value : _eased.value),
+    ),
+  );
+
+  @override
+  Rect Function(Size) barrierTintBounds(BuildContext context) {
+    return MornyeSheetBackdropClipper(context, _slide).getClip;
+  }
 
   /// Moves the sheet down by [delta] pixels and returns what is left over
   /// once it is fully open again, for the list to scroll.
@@ -283,14 +347,8 @@ class _PageSheetRoute<T> extends PopupRoute<T>
     Animation<double> animation,
     Animation<double> secondaryAnimation,
     Widget child,
-  ) => AnimatedBuilder(
-    animation: animation,
-    builder: (context, child) => FractionalTranslation(
-      translation: Offset(0, 1 - (_followsFinger ? animation : _eased).value),
-      child: child,
-    ),
-    child: child,
-  );
+  ) =>
+      FractionalTranslation(translation: Offset(0, _slide.value), child: child);
 
   @override
   void dispose() {
@@ -323,6 +381,33 @@ class _PageSheetBackGesture with WidgetsBindingObserver {
 
   @override
   void handleCancelBackGesture() => route._cancelBackGesture();
+}
+
+/// The opaque sheet hides the shell below its rounded corners. Keep the
+/// visible strip live, including video, without drawing the hidden glass bar.
+class MornyeSheetBackdropClipper extends CustomClipper<Rect> {
+  MornyeSheetBackdropClipper(BuildContext context, this._slide)
+    : _height =
+          MediaQuery.paddingOf(context).top +
+          _PageSheetState._topGap +
+          _PageSheetState._radius,
+      super(reclip: _slide);
+
+  final double _height;
+  final Animation<double> _slide;
+
+  @override
+  Rect getClip(Size size) {
+    final offset = _slide.value;
+    // An overshooting spring can briefly uncover the bottom edge too.
+    if (offset < 0) return Offset.zero & size;
+    final height = _height + offset * size.height;
+    return Rect.fromLTWH(0, 0, size.width, math.min(size.height, height));
+  }
+
+  @override
+  bool shouldReclip(MornyeSheetBackdropClipper oldClipper) =>
+      oldClipper._height != _height || oldClipper._slide != _slide;
 }
 
 class _PageSheet extends StatefulWidget {
@@ -391,6 +476,8 @@ class _PageSheetState extends State<_PageSheet> {
                 data: sheetTheme,
                 child: MornyePageSheetScope(
                   close: _close,
+                  newScrollController: () =>
+                      _SheetScrollController(widget.route),
                   child: HeroControllerScope.none(
                     child: NavigatorPopHandler<Object?>(
                       onPopWithResult: (_) =>
@@ -504,11 +591,15 @@ class MornyePageSheetHeader extends StatelessWidget {
   static const double _button = 44;
   static const double _top = 16;
   static const double _bottom = 12;
+  static const double _edge = 16;
 
   @override
   Widget build(BuildContext context) {
     final scope = MornyePageSheetScope.maybeOf(context);
-    final root = ModalRoute.of(context)?.isFirst ?? true;
+    final pane = MornyePageSheetPane.maybeOf(context);
+    final first = ModalRoute.of(context)?.isFirst ?? true;
+    // A page beside its list is named like a pushed one, with no way back.
+    final root = first && (pane?.list ?? true);
     final textTheme = Theme.of(context).textTheme;
     final onSurface = Theme.of(context).colorScheme.onSurface;
     final titleStyle = root
@@ -545,22 +636,67 @@ class MornyePageSheetHeader extends StatelessWidget {
           const SizedBox(width: 4),
           Expanded(child: text),
           ...trailing,
-          const SizedBox(width: 12),
-          _SheetGlassButton(
-            icon: Icons.close,
-            tooltip: MaterialLocalizations.of(context).closeButtonTooltip,
-            onPressed: scope?.close ?? () => Navigator.maybePop(context),
-          ),
+          if (pane == null) ...[
+            const SizedBox(width: 12),
+            _SheetGlassButton(
+              icon: Icons.close,
+              tooltip: MaterialLocalizations.of(context).closeButtonTooltip,
+              onPressed: scope?.close ?? () => Navigator.maybePop(context),
+            ),
+          ],
         ],
       );
     } else {
+      // The sheet's Close button lies over the end of this row.
+      if (pane != null && inset < _button + 12) {
+        trailing.add(SizedBox(width: _button + 12 - inset));
+      }
+      // A title too long for one line, as a computer's name can make it,
+      // takes two in the same row while they still read apart.
+      final twoLineHeight =
+          rowHeight /
+          2 /
+          MediaQuery.textScalerOf(context).scale(titleStyle?.fontSize ?? 17);
       row = NavigationToolbar(
-        leading: _SheetGlassButton(
-          icon: Icons.arrow_back,
-          tooltip: MaterialLocalizations.of(context).backButtonTooltip,
-          onPressed: () => Navigator.maybePop(context),
-        ),
-        middle: text,
+        leading: first
+            ? null
+            : _SheetGlassButton(
+                icon: Icons.arrow_back,
+                tooltip: MaterialLocalizations.of(context).backButtonTooltip,
+                onPressed: () => Navigator.maybePop(context),
+              ),
+        middle: twoLineHeight < 1.15
+            ? text
+            : LayoutBuilder(
+                builder: (context, constraints) {
+                  final painter = TextPainter(
+                    text: TextSpan(
+                      text: title,
+                      style: DefaultTextStyle.of(
+                        context,
+                      ).style.merge(titleStyle),
+                    ),
+                    textDirection: Directionality.of(context),
+                    textScaler: MediaQuery.textScalerOf(context),
+                    locale: Localizations.maybeLocaleOf(context),
+                    maxLines: 1,
+                  )..layout(maxWidth: constraints.maxWidth);
+                  final cut = painter.didExceedMaxLines;
+                  painter.dispose();
+                  if (!cut) return text;
+                  return Semantics(
+                    header: true,
+                    child: Text(
+                      title,
+                      maxLines: 2,
+                      overflow: TextOverflow.ellipsis,
+                      textAlign: TextAlign.center,
+                      textWidthBasis: TextWidthBasis.longestLine,
+                      style: titleStyle?.copyWith(height: twoLineHeight),
+                    ),
+                  );
+                },
+              ),
         trailing: trailing.isEmpty
             ? null
             : Row(mainAxisSize: MainAxisSize.min, children: trailing),
@@ -574,7 +710,12 @@ class MornyePageSheetHeader extends StatelessWidget {
         extent: _top + rowHeight + _bottom,
         color: color,
         child: Padding(
-          padding: EdgeInsets.fromLTRB(16 + inset, _top, 16 + inset, _bottom),
+          padding: EdgeInsets.fromLTRB(
+            _edge + inset,
+            _top,
+            _edge + inset,
+            _bottom,
+          ),
           child: SizedBox(height: rowHeight, child: row),
         ),
       ),
@@ -604,18 +745,35 @@ class _SheetHeaderDelegate extends SliverPersistentHeaderDelegate {
     BuildContext context,
     double shrinkOffset,
     bool overlapsContent,
-  ) => DecoratedBox(
-    // The scroll edge effect: content fades out as it passes under the
-    // controls, and nothing at rest is covered.
-    decoration: BoxDecoration(
-      gradient: LinearGradient(
-        begin: Alignment.topCenter,
-        end: Alignment.bottomCenter,
-        stops: [0, 1 - MornyePageSheetHeader._bottom / extent, 1],
-        colors: [color, color, color.withValues(alpha: 0)],
-      ),
+  ) => BarBlurBuilder(
+    // The scroll edge effect: content softens as it passes under the
+    // controls, or fades out without blur, and nothing at rest is covered.
+    builder: (context, blur) => Stack(
+      clipBehavior: Clip.none,
+      fit: StackFit.expand,
+      children: [
+        if (blur)
+          Positioned(
+            top: 0,
+            left: 0,
+            right: 0,
+            bottom: MornyePageSheetHeader._bottom,
+            child: TopBarFrost(color: color),
+          )
+        else
+          DecoratedBox(
+            decoration: BoxDecoration(
+              gradient: LinearGradient(
+                begin: Alignment.topCenter,
+                end: Alignment.bottomCenter,
+                stops: [0, 1 - MornyePageSheetHeader._bottom / extent, 1],
+                colors: [color, color, color.withValues(alpha: 0)],
+              ),
+            ),
+          ),
+        child,
+      ],
     ),
-    child: child,
   );
 
   @override

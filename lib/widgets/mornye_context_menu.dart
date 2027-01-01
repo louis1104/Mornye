@@ -2,6 +2,7 @@ import 'dart:math' as math;
 import 'dart:ui' show lerpDouble;
 
 import 'package:cupertino_ui/cupertino_ui.dart';
+import 'package:flutter/foundation.dart' show defaultTargetPlatform;
 import 'package:material_ui/material_ui.dart';
 import 'package:flutter/rendering.dart';
 import 'package:mornye/theme/app_motion.dart';
@@ -12,6 +13,7 @@ import 'package:mornye/widgets/desktop/compact_menu.dart';
 import 'package:mornye/widgets/mornye_chrome.dart';
 import 'package:mornye/widgets/mornye_squircle_border.dart';
 import 'package:mornye/widgets/player_underlay.dart';
+import 'package:mornye/widgets/scroll_edge_fade.dart';
 
 /// Bounds of the tapped control or row: its top left on screen, its size in
 /// layout pixels.
@@ -333,9 +335,8 @@ class _MenuGeometry {
 
 /// Pours the glass out of its control like water: a drop at the control runs
 /// down into a tall oval, then spreads to the menu's width and settles with a
-/// subtle Liquid Glass spring overshoot. The panel really changes size, so its
-/// lens, rim and corners stay true on every frame, while the rows wait in place
-/// and fade up inside.
+/// subtle Liquid Glass spring overshoot. The panel changes size with its rim
+/// and corners while the rows wait in place and fade up inside.
 class _LiquidMenuGlass extends StatefulWidget {
   const _LiquidMenuGlass({
     required this.flight,
@@ -415,6 +416,9 @@ class _LiquidMenuGlassState extends State<_LiquidMenuGlass> {
     final unrolls = widget.flight.unrolls;
     final closeCurve = MornyeMotion.fast.curve;
     final fadeCurve = MornyeMotion.effectsFast.curve;
+    final lightGlassWhileMoving =
+        defaultTargetPlatform == TargetPlatform.android &&
+        Theme.of(context).brightness == Brightness.light;
     return AnimatedBuilder(
       animation: animation,
       child: RepaintBoundary(child: widget.child),
@@ -453,6 +457,22 @@ class _LiquidMenuGlassState extends State<_LiquidMenuGlass> {
             Curves.easeInCubic.transform(width.clamp(0.0, 1.0)),
           )!,
         );
+        final surface = widget.glass(
+          radius,
+          _MenuContent(
+            geometry: _geometry,
+            width: width,
+            height: height,
+            dropSize: dropSize,
+            // The rows keep their full width. Reveal them when that width
+            // fits inside the glass, so a label never starts halfway across.
+            child: Opacity(
+              opacity:
+                  fade * const Interval(0.94, 1).transform(width.clamp(0, 1)),
+              child: content,
+            ),
+          ),
+        );
         return IgnorePointer(
           ignoring:
               animation.value < _pressableFrom ||
@@ -476,16 +496,12 @@ class _LiquidMenuGlassState extends State<_LiquidMenuGlass> {
               width: width,
               height: height,
               dropSize: dropSize,
-              child: widget.glass(
-                radius,
-                _MenuContent(
-                  geometry: _geometry,
-                  width: width,
-                  height: height,
-                  dropSize: dropSize,
-                  child: Opacity(opacity: fade, child: content),
-                ),
-              ),
+              child: lightGlassWhileMoving
+                  ? MornyeMovingGlass(
+                      moving: animation.status.isAnimating,
+                      child: surface,
+                    )
+                  : surface,
             ),
           ),
         );
@@ -1163,10 +1179,17 @@ class MornyeMenuPreview extends StatelessWidget {
 
 /// The material and rows stay mounted while the route moves the menu.
 class _MenuSurface extends StatelessWidget {
-  const _MenuSurface({required this.clear, required this.child});
+  const _MenuSurface({
+    required this.clear,
+    required this.child,
+    this.dense = false,
+  });
 
   /// See [MornyeContextMenu.clearGlass].
   final bool clear;
+
+  /// Without the lens, which lets the page through whatever its tint.
+  final bool dense;
   final Widget child;
 
   @override
@@ -1188,12 +1211,16 @@ class _MenuSurface extends StatelessWidget {
             smoothCorners: true,
             highlightBorder: true,
             highlightIntensity: 0.4,
-            tintColor: theme.extension<MornyeTheme>()?.chromeSurface != null
+            refracts: !dense,
+            tintColor:
+                dense || theme.extension<MornyeTheme>()?.chromeSurface != null
                 ? null
                 : dark
                 ? const Color(0xff414141)
                 : Colors.white,
-            tintOpacity: dark
+            tintOpacity: dense
+                ? MornyeGlassPanel.desktopPanelTint
+                : dark
                 ? 0.80 -
                       0.20 * (theme.extension<MornyeTheme>()?.glassClarity ?? 0)
                 : 0.80,
@@ -1206,6 +1233,20 @@ class _MenuSurface extends StatelessWidget {
   }
 }
 
+/// A menu's glass around something other than rows, dense enough for small
+/// gray text over a colorful page.
+class MornyeMenuPanel extends StatelessWidget {
+  const MornyeMenuPanel({super.key, required this.child});
+
+  final Widget child;
+
+  @override
+  Widget build(BuildContext context) => Theme(
+    data: MornyeTheme.fromContext(context),
+    child: _MenuSurface(clear: false, dense: true, child: child),
+  );
+}
+
 class MornyeMenuAction {
   const MornyeMenuAction({
     required this.icon,
@@ -1213,6 +1254,7 @@ class MornyeMenuAction {
     required this.onPressed,
     this.subtitle,
     this.selected = false,
+    this.checked,
     this.destructive = false,
     this.disclosure = false,
   });
@@ -1223,10 +1265,87 @@ class MornyeMenuAction {
   final String? subtitle;
   final VoidCallback? onPressed;
   final bool selected;
+
+  /// One of several choices, with a tick or its empty place for an icon.
+  final bool? checked;
   final bool destructive;
 
   /// Marks a row that leads to more choices with a trailing chevron.
   final bool disclosure;
+}
+
+/// A question in a menu's place beside the control that asks it. A tap
+/// outside answers no, so it has the one button.
+class MornyeMenuQuestion extends StatelessWidget {
+  const MornyeMenuQuestion({
+    super.key,
+    required this.title,
+    required this.content,
+    required this.confirmLabel,
+    required this.onConfirm,
+  });
+
+  final String title;
+  final Widget? content;
+  final String confirmLabel;
+  final VoidCallback onConfirm;
+
+  @override
+  Widget build(BuildContext context) {
+    final theme = MornyeTheme.fromContext(context);
+    final scheme = theme.colorScheme;
+    return Theme(
+      data: theme,
+      child: _MenuSurface(
+        clear: false,
+        child: SingleChildScrollView(
+          padding: const EdgeInsets.fromLTRB(16, 18, 16, 16),
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            children: [
+              Text(
+                title,
+                textAlign: TextAlign.center,
+                style: theme.textTheme.bodyLarge?.copyWith(
+                  fontSize: 17,
+                  fontWeight: FontWeight.w600,
+                  color: scheme.onSurface,
+                ),
+              ),
+              if (content != null) ...[
+                const SizedBox(height: 4),
+                DefaultTextStyle.merge(
+                  textAlign: TextAlign.center,
+                  style: theme.textTheme.bodyMedium?.copyWith(
+                    fontSize: 14,
+                    color: scheme.onSurfaceVariant,
+                  ),
+                  child: content!,
+                ),
+              ],
+              const SizedBox(height: 14),
+              CupertinoButton(
+                padding: const EdgeInsets.symmetric(horizontal: 16),
+                minimumSize: const Size(44, 50),
+                borderRadius: BorderRadius.circular(25),
+                color: CupertinoColors.systemRed.color,
+                onPressed: onConfirm,
+                child: Text(
+                  confirmLabel,
+                  style: theme.textTheme.bodyLarge?.copyWith(
+                    fontSize: 17,
+                    fontWeight: FontWeight.w600,
+                    color: Colors.white,
+                  ),
+                ),
+              ),
+            ],
+          ),
+        ),
+      ),
+    );
+  }
 }
 
 /// One frosted popover, with compact shortcuts and separated action groups.
@@ -1235,14 +1354,23 @@ class MornyeContextMenu extends StatelessWidget {
     super.key,
     this.quickActions = const [],
     required this.groups,
+    this.captions = const [],
     this.inheritSurface = false,
     this.clearGlass = false,
     this.dense = false,
+    this.resizes = false,
   });
 
   final List<MornyeMenuAction> quickActions;
   final List<List<MornyeMenuAction>> groups;
+
+  /// A name over each of [groups], null for none. Not on a computer.
+  final List<String?> captions;
   final bool inheritSurface;
+
+  /// Eases to a new height when its rows change, as when a row turns to
+  /// another page.
+  final bool resizes;
 
   /// Clear glass that takes its colour from the page behind it, for a menu
   /// over artwork. Other menus keep a neutral tint, which reads the same on
@@ -1281,7 +1409,13 @@ class MornyeContextMenu extends StatelessWidget {
               ],
             ),
           );
-    final actions = Padding(
+    final named = groups.length == captions.length
+        ? [
+            for (final (index, group) in groups.indexed)
+              if (group.isNotEmpty) captions[index],
+          ]
+        : null;
+    Widget actions = Padding(
       padding: const EdgeInsets.symmetric(vertical: 10),
       child: Column(
         mainAxisSize: MainAxisSize.min,
@@ -1306,23 +1440,55 @@ class MornyeContextMenu extends StatelessWidget {
                   ),
                 ),
               ),
+            if (named?[i] case final caption?)
+              Align(
+                alignment: AlignmentDirectional.centerStart,
+                child: Padding(
+                  padding: const EdgeInsets.fromLTRB(18, 6, 18, 2),
+                  child: Semantics(
+                    header: true,
+                    child: Text(
+                      caption,
+                      style: theme.textTheme.bodySmall?.copyWith(
+                        fontSize: 13,
+                        color: theme.colorScheme.onSurfaceVariant,
+                      ),
+                    ),
+                  ),
+                ),
+              ),
             for (final action in visibleGroups[i]) _action(theme, action),
           ],
         ],
       ),
     );
+    if (resizes && !MediaQuery.disableAnimationsOf(context)) {
+      actions = AnimatedSize(
+        duration: MornyeMotion.standard.duration,
+        curve: MornyeMotion.standard.curve,
+        alignment: Alignment.topCenter,
+        child: actions,
+      );
+    }
     return Theme(
       data: theme,
       child: _MenuSurface(
         clear: clearGlass,
         child: LayoutBuilder(
           builder: (context, constraints) {
+            // A row that ends at the menu's edge hides that more follow.
+            Widget scroll(Widget child) => ScrollEdgeFade(
+              size: 36,
+              fadeContent: true,
+              leading: true,
+              child: SingleChildScrollView(child: child),
+            );
             // Let the entire menu scroll when pinning the shortcuts would
             // leave too little room for a row in landscape or large text.
             if (constraints.maxHeight < 360 ||
                 MediaQuery.textScalerOf(context).scale(17) > 28) {
-              return SingleChildScrollView(
-                child: Column(
+              return scroll(
+                Column(
                   mainAxisSize: MainAxisSize.min,
                   children: [?shortcuts, actions],
                 ),
@@ -1332,7 +1498,7 @@ class MornyeContextMenu extends StatelessWidget {
               mainAxisSize: MainAxisSize.min,
               children: [
                 ?shortcuts,
-                Flexible(child: SingleChildScrollView(child: actions)),
+                Flexible(child: scroll(actions)),
               ],
             );
           },
@@ -1386,7 +1552,11 @@ class MornyeContextMenu extends StatelessWidget {
         : action.selected
         ? theme.colorScheme.primary
         : theme.colorScheme.onSurface;
-    final icon = action.icon == null
+    final icon = action.checked != null
+        ? action.checked!
+              ? Icon(CupertinoIcons.checkmark, size: 22, color: color)
+              : const SizedBox(width: 22)
+        : action.icon == null
         ? null
         : Icon(
             mornyeIconFor(action.icon!),
@@ -1407,7 +1577,7 @@ class MornyeContextMenu extends StatelessWidget {
       ),
     );
     return Semantics(
-      selected: action.selected,
+      selected: action.checked ?? action.selected,
       child: CupertinoButton(
         // The system's row height; the quick actions keep the larger target.
         minimumSize: compact ? const Size(48, 48) : const Size(44, 44),

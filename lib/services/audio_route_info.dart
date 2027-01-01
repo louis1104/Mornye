@@ -1,4 +1,8 @@
+import 'dart:io';
+
 import 'package:flutter/services.dart';
+import 'package:mornye/services/linux_audio_route.dart';
+import 'package:mornye/utils/desktop_platform.dart';
 import 'package:mornye/utils/logger.dart';
 
 final _log = AppLogger('AudioRoute');
@@ -24,14 +28,16 @@ AudioBitPerfectStatus audioBitPerfectStatus({
   double normalizationGain = 1,
   double tempo = 1,
   double softwareVolume = 1,
+  double usbSoftwareDb = 0,
   bool lossySource = false,
   bool resampled = false,
 }) {
   if (directActive) {
     if (lossySource) return AudioBitPerfectStatus.lossySource;
-    return resampled
-        ? AudioBitPerfectStatus.resampled
-        : AudioBitPerfectStatus.verified;
+    if (resampled) return AudioBitPerfectStatus.resampled;
+    return usbSoftwareDb == 0
+        ? AudioBitPerfectStatus.verified
+        : AudioBitPerfectStatus.processed;
   }
   if (!exclusiveActive) return AudioBitPerfectStatus.systemMixed;
   if ([
@@ -140,6 +146,8 @@ class AudioRouteDevice {
     this.mixerSampleRate,
     this.mixerBitDepth,
     this.mixerBitPerfect,
+    this.bitPerfectRates = const [],
+    this.bitPerfectDepths = const [],
   });
 
   factory AudioRouteDevice.fromMap(Map<dynamic, dynamic> map) {
@@ -153,6 +161,8 @@ class AudioRouteDevice {
       mixerSampleRate: mixer is Map ? _int(mixer['sampleRate']) : null,
       mixerBitDepth: mixer is Map ? _int(mixer['bitDepth']) : null,
       mixerBitPerfect: mixer is Map ? mixer['bitPerfect'] as bool? : null,
+      bitPerfectRates: _ints(map['bitPerfectRates']),
+      bitPerfectDepths: _ints(map['bitPerfectDepths']),
     );
   }
 
@@ -170,6 +180,10 @@ class AudioRouteDevice {
   final int? mixerSampleRate;
   final int? mixerBitDepth;
   final bool? mixerBitPerfect;
+
+  /// What Android 14 and later passes on to a USB DAC unchanged.
+  final List<int> bitPerfectRates;
+  final List<int> bitPerfectDepths;
 }
 
 class AudioRouteStream {
@@ -220,10 +234,23 @@ List<int> _ints(Object? value) => value is List
 
 const _channel = MethodChannel('com.zarz.mornye/audio_route');
 
+/// Android rounds to the current music route's steps and skips unchanged ones.
+Future<void> setAndroidMusicVolume(double fraction) =>
+    _channel.invokeMethod<void>('setMusicVolume', {'fraction': fraction});
+
 /// Reads the current route; [path] adds what the platform decoder sees for a
 /// local file. Returns null where the platform has no implementation.
 Future<AudioRouteInfo?> readAudioRouteInfo({String? path}) async {
   try {
+    if (isDesktopPlatform && Platform.isLinux) {
+      final name = await linuxPlaybackDeviceName();
+      return AudioRouteInfo(
+        platform: 'linux',
+        device: name == null
+            ? null
+            : AudioRouteDevice.fromMap({'type': 'other', 'name': name}),
+      );
+    }
     final map = await _channel.invokeMapMethod<String, dynamic>('read', {
       'path': ?path,
     });
@@ -232,6 +259,21 @@ Future<AudioRouteInfo?> readAudioRouteInfo({String? path}) async {
     return null;
   } catch (error) {
     _log.w('Failed to read audio route: $error');
+    return null;
+  }
+}
+
+/// How many channels the song at [path] has, read from the file by Android.
+/// Null where it cannot tell in time: a song never waits long for this.
+Future<int?> readAudioChannels(String path) async {
+  try {
+    return await _channel
+        .invokeMethod<int>('channels', {'path': path})
+        .timeout(const Duration(seconds: 2));
+  } on MissingPluginException {
+    return null;
+  } catch (error) {
+    _log.w('Failed to read the channels of a song: $error');
     return null;
   }
 }

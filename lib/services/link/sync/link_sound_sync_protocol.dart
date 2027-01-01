@@ -53,8 +53,8 @@ import 'package:mornye/models/theme_settings.dart';
 /// Two more groups sync the same way, each with its own phone switch, its
 /// own operation and its own state, so one group's switch never touches
 /// another's values:
-///   `POST /mornye/v1/preferences/profile`: the profile's `name` and
-///   `photo` (link_profile_sync.dart, which also moves the picture).
+///   `POST /mornye/v1/preferences/profile`: the profile's `name`, `photo`
+///   and `shape` (link_profile_sync.dart, which also moves the picture).
 ///   `POST /mornye/v1/preferences/app`: the app settings in
 ///   [LinkAppSettingKeys] (link_app_settings_sync.dart).
 /// Their `preferences.changed` message carries `"scope"`: `"profile"` or
@@ -92,6 +92,7 @@ abstract final class LinkSoundKinds {
 abstract final class LinkProfileKeys {
   static const name = 'name';
   static const photo = 'photo';
+  static const shape = 'shape';
 }
 
 /// The longest profile name, as the profile editor allows.
@@ -102,6 +103,7 @@ const linkProfileMaxNameLength = 50;
 const linkProfilePhotoMaxBytes = 2 << 20;
 
 final _sha256Pattern = RegExp(r'^[0-9a-f]{64}$');
+final _shapePattern = RegExp(r'^[A-Za-z0-9]{1,24}$');
 
 /// The app settings that travel, by their [AppSettings] field names.
 ///
@@ -123,6 +125,7 @@ abstract final class LinkAppSettingKeys {
   static const skipBackSeconds = 'skipBackSeconds';
   static const skipForwardSeconds = 'skipForwardSeconds';
   static const resumeRewind = 'resumeRewind';
+  static const queuePlaysFirst = 'queuePlaysFirst';
   static const queueNoDuplicates = 'queueNoDuplicates';
   static const autoplay = 'autoplay';
   static const autoplayPersonalization = 'autoplayPersonalization';
@@ -141,6 +144,7 @@ abstract final class LinkAppSettingKeys {
     playerShowTranslation,
     playerShowPronunciation,
     resumeRewind,
+    queuePlaysFirst,
     queueNoDuplicates,
     autoplay,
     autoplayPersonalization,
@@ -170,6 +174,7 @@ Map<String, Object> linkAppSettingValues(AppSettings settings) => {
   LinkAppSettingKeys.skipBackSeconds: settings.skipBackSeconds,
   LinkAppSettingKeys.skipForwardSeconds: settings.skipForwardSeconds,
   LinkAppSettingKeys.resumeRewind: settings.resumeRewind,
+  LinkAppSettingKeys.queuePlaysFirst: settings.queuePlaysFirst,
   LinkAppSettingKeys.queueNoDuplicates: settings.queueNoDuplicates,
   LinkAppSettingKeys.autoplay: settings.autoplay,
   LinkAppSettingKeys.autoplayPersonalization: settings.autoplayPersonalization,
@@ -212,6 +217,7 @@ abstract final class LinkSoundSettingKeys {
   static const autoMixEcho = 'autoMixEcho';
   static const autoMixLowPass = 'autoMixLowPass';
   static const autoMixMatching = 'autoMixMatching';
+  static const autoMixAlbumsStraight = 'autoMixAlbumsStraight';
 
   static const all = {
     normalizationPreamp,
@@ -223,6 +229,7 @@ abstract final class LinkSoundSettingKeys {
     autoMixEcho,
     autoMixLowPass,
     autoMixMatching,
+    autoMixAlbumsStraight,
   };
 }
 
@@ -248,6 +255,7 @@ Map<String, Object> linkSoundSettingValues(AppSettings settings) => {
   LinkSoundSettingKeys.autoMixEcho: settings.autoMixEcho,
   LinkSoundSettingKeys.autoMixLowPass: settings.autoMixLowPass,
   LinkSoundSettingKeys.autoMixMatching: settings.autoMixMatching.name,
+  LinkSoundSettingKeys.autoMixAlbumsStraight: settings.autoMixAlbumsStraight,
 };
 
 /// [value] for setting [key] as this app stores it, or null when it is not
@@ -268,7 +276,8 @@ Object? linkSoundSettingValue(String key, Object? value) => switch (key) {
     value,
   ),
   LinkSoundSettingKeys.autoMixEcho ||
-  LinkSoundSettingKeys.autoMixLowPass when value is bool => value,
+  LinkSoundSettingKeys.autoMixLowPass ||
+  LinkSoundSettingKeys.autoMixAlbumsStraight when value is bool => value,
   LinkSoundSettingKeys.autoMixMatching when value is String =>
     AutoMixMatching.values.any((level) => level.name == value) ? value : null,
   _ => null,
@@ -440,6 +449,12 @@ class LinkSoundItem {
               }
               data = {'sha256': hash, 'size': size};
             }
+          case LinkProfileKeys.shape:
+            // Sent once one was chosen, and never taken back.
+            final shape = raw is Map ? raw['value'] : null;
+            if (deleted || shape is! String) return null;
+            if (!_shapePattern.hasMatch(shape)) return null;
+            data = {'value': shape};
           default:
             return null;
         }

@@ -3,6 +3,7 @@ import 'package:material_3_expressive/material_3_expressive.dart';
 import 'package:mornye/theme/app_motion.dart';
 import 'package:mornye/theme/material_expressive.dart';
 import 'package:mornye/theme/mornye_theme.dart';
+import 'package:mornye/widgets/expressive_pressable.dart';
 
 /// One inline surface, matching the metadata groups and dialog controls.
 class AppContentCard extends StatelessWidget {
@@ -60,24 +61,44 @@ class AppContentCard extends StatelessWidget {
             ? (shape as RoundedRectangleBorder).side
             : null;
         if (!expressiveSurface && (elevation ?? 0) == 0) {
+          Widget surface(ValueChanged<bool>? onPress) => _LazyFilledCardSurface(
+            color:
+                color ?? Theme.of(context).colorScheme.surfaceContainerHighest,
+            borderRadius: radius,
+            borderSide: borderSide,
+            child: _rowContent(context, radius, onPress),
+          );
+          // On a phone a row's box gives under a press, as a settings row
+          // does; the text around it is handed on as it was.
+          final ambient = DefaultTextStyle.of(context);
           return Padding(
             padding:
                 margin ??
                 CardTheme.of(context).margin ??
                 const EdgeInsets.all(4),
-            child: _LazyFilledCardSurface(
-              color:
-                  color ??
-                  Theme.of(context).colorScheme.surfaceContainerHighest,
-              borderRadius: radius,
-              borderSide: borderSide,
-              clipBehavior: onTap == null && onLongPress == null
-                  ? clipBehavior
-                  : Clip.antiAlias,
-              onTap: onTap,
-              onLongPress: onLongPress,
-              child: child,
-            ),
+            child: onTap == null && onLongPress == null
+                ? surface(null)
+                : PhonePressable(
+                    pressedGive: ExpressivePressable.defaultPressedGive,
+                    // The finger presses the row at once, even in a scroll
+                    // view, unless it is on one of the row's own buttons.
+                    builder: (context, onPress) => onPress == null
+                        ? surface(null)
+                        : PressTracker(
+                            yieldToInnerControls: true,
+                            onHighlightChanged: onPress,
+                            child: DefaultTextStyle(
+                              style: ambient.style,
+                              textAlign: ambient.textAlign,
+                              softWrap: ambient.softWrap,
+                              overflow: ambient.overflow,
+                              maxLines: ambient.maxLines,
+                              textWidthBasis: ambient.textWidthBasis,
+                              textHeightBehavior: ambient.textHeightBehavior,
+                              child: surface(onPress),
+                            ),
+                          ),
+                  ),
           );
         }
         return Padding(
@@ -130,6 +151,38 @@ class AppContentCard extends StatelessWidget {
     );
     return margin == null ? surface : Padding(padding: margin!, child: surface);
   }
+
+  // The row's ink and controls stay put while the surface fades beneath them.
+  Widget _rowContent(
+    BuildContext context,
+    BorderRadius radius, [
+    ValueChanged<bool>? onPress,
+  ]) {
+    final interactive = onTap != null || onLongPress != null;
+    final state = Theme.of(context).colorScheme.onSurface;
+    return Material(
+      type: MaterialType.transparency,
+      borderRadius: radius,
+      clipBehavior: interactive ? Clip.antiAlias : clipBehavior,
+      child: interactive
+          ? Semantics(
+              container: true,
+              button: true,
+              child: InkWell(
+                onTap: onTap,
+                onLongPress: onLongPress,
+                onHighlightChanged: onPress,
+                borderRadius: radius,
+                splashFactory: InkSparkle.splashFactory,
+                splashColor: M3EStateLayer.splashColor(state),
+                highlightColor: Colors.transparent,
+                overlayColor: M3EStateLayer.overlayColorHoverFocus(state),
+                child: child,
+              ),
+            )
+          : child,
+    );
+  }
 }
 
 /// Lightweight filled surface for list rows: allocates no controller or ticker
@@ -139,18 +192,12 @@ class _LazyFilledCardSurface extends StatefulWidget {
     required this.color,
     required this.borderRadius,
     required this.borderSide,
-    required this.clipBehavior,
-    required this.onTap,
-    required this.onLongPress,
     required this.child,
   });
 
   final Color color;
   final BorderRadius borderRadius;
   final BorderSide? borderSide;
-  final Clip clipBehavior;
-  final VoidCallback? onTap;
-  final VoidCallback? onLongPress;
   final Widget child;
 
   @override
@@ -162,7 +209,13 @@ class _LazyFilledCardSurfaceState extends State<_LazyFilledCardSurface>
   AnimationController? _controller;
   Curve _curve = Curves.linear;
   Color? _fromColor;
-  late Color _currentColor = widget.color;
+  late Color _currentColor;
+
+  @override
+  void initState() {
+    super.initState();
+    _currentColor = widget.color;
+  }
 
   @override
   void didUpdateWidget(_LazyFilledCardSurface oldWidget) {
@@ -224,30 +277,6 @@ class _LazyFilledCardSurfaceState extends State<_LazyFilledCardSurface>
 
   @override
   Widget build(BuildContext context) {
-    final interactive = widget.onTap != null || widget.onLongPress != null;
-    // The same state layers and semantics as the M3ECard rows had.
-    final state = Theme.of(context).colorScheme.onSurface;
-    final content = Material(
-      type: MaterialType.transparency,
-      borderRadius: widget.borderRadius,
-      clipBehavior: widget.clipBehavior,
-      child: interactive
-          ? Semantics(
-              container: true,
-              button: true,
-              child: InkWell(
-                onTap: widget.onTap,
-                onLongPress: widget.onLongPress,
-                borderRadius: widget.borderRadius,
-                splashFactory: InkSparkle.splashFactory,
-                splashColor: M3EStateLayer.splashColor(state),
-                highlightColor: Colors.transparent,
-                overlayColor: M3EStateLayer.overlayColorHoverFocus(state),
-                child: widget.child,
-              ),
-            )
-          : widget.child,
-    );
     return DecoratedBox(
       decoration: BoxDecoration(
         color: _controller == null ? widget.color : _currentColor,
@@ -256,7 +285,7 @@ class _LazyFilledCardSurfaceState extends State<_LazyFilledCardSurface>
             ? null
             : Border.fromBorderSide(widget.borderSide!),
       ),
-      child: content,
+      child: widget.child,
     );
   }
 }

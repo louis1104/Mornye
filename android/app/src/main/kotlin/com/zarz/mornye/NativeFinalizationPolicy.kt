@@ -1,5 +1,6 @@
 package com.zarz.mornye
 
+import java.io.File
 import java.util.Locale
 import kotlin.math.roundToInt
 
@@ -11,6 +12,25 @@ import kotlin.math.roundToInt
  * finalizer's I/O-heavy orchestration.
  */
 internal object NativeFinalizationPolicy {
+    fun durationMismatch(expectedSeconds: Long, actualSeconds: Int): Boolean =
+        expectedSeconds > 0 && actualSeconds > 0 &&
+            kotlin.math.abs(expectedSeconds - actualSeconds) > 10
+
+    /**
+     * Whether a song that was not finished may be deleted from a folder. Left under its final
+     * name it would pass for the finished one on the next try.
+     */
+    fun ownsPublishedFile(
+        path: String,
+        published: String,
+        redirected: Boolean,
+        mayReplaceAnother: Boolean,
+    ): Boolean = when {
+        mayReplaceAnother || published.startsWith("content://") || path.startsWith("content://") -> false
+        path == published -> true
+        else -> !redirected && File(path).parent == File(published).parent
+    }
+
     fun durationMilliseconds(requestMilliseconds: Long, trackSeconds: Long): Long {
         if (requestMilliseconds > 0) return requestMilliseconds
         return trackSeconds.coerceIn(0, Long.MAX_VALUE / 1000) * 1000
@@ -246,7 +266,8 @@ internal object NativeFinalizationPolicy {
 
     fun isLosslessAudioCodec(codec: String?): Boolean {
         val normalized = normalizeAudioCodec(codec) ?: return false
-        if (normalized.startsWith("pcm_")) return true
+        // The tag reader says "pcm" for WAV and AIFF, FFmpeg names the exact kind.
+        if (normalized == "pcm" || normalized.startsWith("pcm_")) return true
         return normalized in setOf(
             "alac",
             "flac",
@@ -273,6 +294,36 @@ internal object NativeFinalizationPolicy {
         val normalized = normalizeAudioCodec(probedCodec)
         val inconclusive = normalized == null || normalized == "m4a"
         return forceConversion && inconclusive
+    }
+
+    // Keep this in sync with DownloadContainerPolicy in the Flutter queue.
+    // A different provider can deliver native lossless audio in the same
+    // container that the original provider used for FLAC.
+    class ContainerPolicy(
+        requestedService: String?,
+        requestedExtension: String,
+        actualService: String?,
+        requestRequiresConversion: Boolean,
+        resultRequiresConversion: Boolean,
+    ) {
+        private val flacOnly: Boolean
+        val shouldProbe: Boolean
+        val forceConversion: Boolean
+
+        init {
+            val requested = normalizeOptional(requestedService)
+            val actual = normalizeOptional(actualService)
+            val providerChanged = requested != null && actual != null &&
+                !actual.equals(requested, ignoreCase = true)
+            shouldProbe = providerChanged || resultRequiresConversion || requestedExtension == ".flac"
+            forceConversion = resultRequiresConversion || (!providerChanged && requestRequiresConversion)
+            flacOnly = providerChanged && !resultRequiresConversion
+        }
+
+        fun shouldConvert(codec: String?): Boolean {
+            if (flacOnly) return normalizeAudioCodec(codec) == "flac"
+            return shouldAttemptLosslessContainerConversion(forceConversion, codec)
+        }
     }
 
     fun displayAudioQuality(
@@ -417,12 +468,17 @@ internal object NativeFinalizationPolicy {
             ?: currentFileName
     }
 
+    /** What an extension may ask for; anything else falls back to the input. */
+    private val decryptionExtensions = setOf(
+        ".flac", ".m4a", ".mp4", ".mp3", ".opus", ".ogg", ".aac", ".ac3", ".eac3", ".wav",
+    )
+
     fun resolvePreferredDecryptionExtension(
         inputPath: String,
         requested: String,
     ): String {
         val normalizedRequest = normalizeExtension(requested)
-        if (normalizedRequest.isNotBlank()) return normalizedRequest
+        if (normalizedRequest in decryptionExtensions) return normalizedRequest
         val lower = inputPath.lowercase(Locale.ROOT)
         return when {
             lower.endsWith(".m4a") -> ".flac"
@@ -455,6 +511,23 @@ internal object NativeFinalizationPolicy {
             ?: ""
     }
 
+    class DownloadTagSelection(requestedExclusions: List<String>) {
+        val excluded = requestedExclusions.intersect(
+            setOf("genre", "comment", "composer", "label", "copyright", "isrc", "upc"),
+        )
+
+        fun ffmpegFields(fields: List<Pair<String, String>>): List<Pair<String, String>> {
+            // FFmpeg copies the input tags. Explicitly clear provider values,
+            // including alternate names used by different containers.
+            val clear = excluded.toMutableSet()
+            if ("label" in excluded) clear.addAll(listOf("organization", "publisher"))
+            if ("upc" in excluded) clear.add("barcode")
+            return fields.filter { (key, value) ->
+                key.lowercase() !in clear && value.isNotBlank() && value != "0"
+            } + clear.map { it to "" }
+        }
+    }
+
     fun metadataCoverUrl(resultValue: String?, requestValue: String?, trackValue: String?): String {
         // The backend result preserves the selected metadata cover, including
         // full-size artwork returned by source enrichment.
@@ -469,12 +542,79 @@ internal object NativeFinalizationPolicy {
     // object initializes, so Unicode spaces are listed explicitly instead.
     private const val PRIMARY_ARTIST_SPACE = "[\\s\\p{Z}]"
     private val primaryArtistSeparator = Regex(
-        "$PRIMARY_ARTIST_SPACE*[,;&]$PRIMARY_ARTIST_SPACE*" +
+        "$PRIMARY_ARTIST_SPACE*[,;\\x00]$PRIMARY_ARTIST_SPACE*" +
+            "|$PRIMARY_ARTIST_SPACE+&$PRIMARY_ARTIST_SPACE+" +
             "|$PRIMARY_ARTIST_SPACE+x$PRIMARY_ARTIST_SPACE+" +
             "|$PRIMARY_ARTIST_SPACE+(?:feat(?:uring|ured|ure)?|ft|with)\\.?" +
             "(?:$PRIMARY_ARTIST_SPACE+|$)",
         RegexOption.IGNORE_CASE,
     )
+
+    // Group names that hold a separator, kept whole when a credit names one
+    // completely. Keep in sync with artist_utils.dart and the Rust writer.
+    private val artistGroupNames = listOf(
+        "Above & Beyond",
+        "Belle & Sebastian",
+        "Blood, Sweat & Tears",
+        "Brooks & Dunn",
+        "Chase & Status",
+        "Crosby, Stills & Nash",
+        "Crosby, Stills, Nash & Young",
+        "Daryl Hall & John Oates",
+        "Earth, Wind & Fire",
+        "Echo & the Bunnymen",
+        "Emerson, Lake & Palmer",
+        "Hall & Oates",
+        "Iron & Wine",
+        "Kool & the Gang",
+        "Mumford & Sons",
+        "Peter, Paul and Mary",
+        "Peter, Paul & Mary",
+        "Sam & Dave",
+        "Simon & Garfunkel",
+        "Sly & the Family Stone",
+        "Tyler, the Creator",
+    )
+    private val artistGroupKeys = artistGroupNames.map(String::lowercase).toSet()
+    private val maxArtistGroupParts =
+        artistGroupNames.maxOf { it.split(primaryArtistSeparator).size }
+
+    /** The credits of [value] in order, each group name being one credit. */
+    internal fun artistCredits(value: String): List<String> {
+        val trimmed = value.trim()
+        val starts = mutableListOf(0)
+        val ends = mutableListOf<Int>()
+        val joins = mutableListOf<String>()
+        for (separator in primaryArtistSeparator.findAll(trimmed)) {
+            ends += separator.range.first
+            starts += separator.range.last + 1
+            joins += separator.value.trim()
+        }
+        ends += trimmed.length
+        joins += ""
+        fun part(index: Int) = trimmed.substring(starts[index], ends[index]).trim().lowercase()
+
+        val credits = mutableListOf<String>()
+        var i = 0
+        while (i < starts.size) {
+            var last = i
+            if (joins[i] == "," || joins[i] == "&") {
+                var key = part(i)
+                var j = i + 1
+                while (j < starts.size && j - i < maxArtistGroupParts &&
+                    (joins[j - 1] == "," || joins[j - 1] == "&")
+                ) {
+                    key += (if (joins[j - 1] == ",") ", " else " & ") + part(j)
+                    if (key in artistGroupKeys) last = j
+                    j++
+                }
+            }
+            val credit = trimmed.substring(starts[i], ends[last]).trim()
+            if (credit.isNotEmpty()) credits += credit
+            i = last + 1
+        }
+        return credits
+    }
 
     /**
      * Artist tag value for [mode]. Only "primary" changes the value: the first
@@ -483,11 +623,7 @@ internal object NativeFinalizationPolicy {
      */
     fun artistTagValue(value: String, mode: String?): String {
         if (!mode.orEmpty().trim().equals("primary", ignoreCase = true)) return value
-        val trimmed = value.trim()
-        return trimmed.split(primaryArtistSeparator)
-            .map(String::trim)
-            .firstOrNull(String::isNotEmpty)
-            ?: trimmed
+        return artistCredits(value).firstOrNull() ?: value.trim()
     }
 
     private val metadataListSeparator = Regex("\\s*[,;]\\s*")
@@ -551,6 +687,17 @@ internal object NativeFinalizationPolicy {
             return null
         }
         return trimmed
+    }
+
+    private val fileNameExtensions = listOf(
+        ".flac", ".m4a", ".mp4", ".aac", ".mp3", ".opus", ".ogg", ".wav", ".aiff", ".aif", ".aifc",
+        ".ac3", ".eac3", ".ec3", ".ac4", ".lrc",
+    )
+
+    /** [name] without the extension of a song or lyrics file, or as it is: "Vol. 2" has none. */
+    internal fun withoutFileExtension(name: String): String {
+        val known = fileNameExtensions.firstOrNull { name.endsWith(it, ignoreCase = true) } ?: return name
+        return name.dropLast(known.length)
     }
 
     internal fun normalizeExtension(extension: String?): String {

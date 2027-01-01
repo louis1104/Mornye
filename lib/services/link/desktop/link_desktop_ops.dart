@@ -12,7 +12,7 @@ import 'package:mornye/services/link/desktop/link_player.dart';
 import 'package:mornye/services/link/link_host_router.dart';
 import 'package:mornye/services/link/link_playback_details.dart';
 import 'package:mornye/services/link/link_protocol.dart';
-import 'package:mornye/services/platform_bridge.dart';
+import 'package:mornye/services/link/sync/link_sync_protocol.dart';
 import 'package:mornye/services/playable_media.dart';
 import 'package:mornye/services/share_intent_service.dart';
 
@@ -34,7 +34,7 @@ bool linkOpenableUrl(String url) {
 Future<void> linkOpenSharedUrl(String url) async {
   final uri = Uri.tryParse(url);
   if (uri != null && DesktopDeepLinks.isAppLink(uri)) {
-    await PlatformBridge.queueExtensionCallbackUrl(url);
+    await DesktopDeepLinks().handle(uri);
     return;
   }
   ShareIntentService().injectUrl(url);
@@ -80,8 +80,8 @@ PlayableMedia linkPlayableForUpload(
       : Duration(milliseconds: ref.durationMs!),
 );
 
-/// The uploaded song files in [dir] by [TrackRef.fileId]. Partial uploads
-/// and other files are left out; a missing [dir] has none.
+/// The uploaded song files in [dir] by [TrackRef.fileId], a song before its
+/// copy. Partial uploads and other files are left out; [dir] may be missing.
 Future<Map<String, String>> linkReceivedFiles(String dir) async {
   final files = <String, String>{};
   if (dir.isEmpty) return files;
@@ -92,8 +92,11 @@ Future<Map<String, String>> linkReceivedFiles(String dir) async {
       final dot = name.indexOf('.');
       if (dot < 0) continue;
       final fileId = name.substring(0, dot);
+      final extension = name.substring(dot + 1);
       if (isLinkFileId(fileId) &&
-          linkUploadExtensions.contains(name.substring(dot + 1))) {
+          linkUploadExtensions.contains(extension) &&
+          (extension != linkUploadCopyExtension ||
+              !files.containsKey(fileId))) {
         files[fileId] = entry.path;
       }
     }
@@ -222,7 +225,6 @@ class LinkDesktopOps {
   String? _observedCurrent;
   int _desktopQueueChangedMs = 0;
 
-  /// Registers these ops on [router].
   void register(LinkHostRouter router) {
     router
       ..register(LinkOps.state, (_) async => state().toJson())
@@ -341,6 +343,19 @@ class LinkDesktopOps {
           _queueIndex(args, 'to'),
         );
       case LinkActions.remove:
+        final many = args['indexes'];
+        if (many is List) {
+          // All count from the same state, so they are found before any goes.
+          final current = _player.snapshot().index;
+          final indexes = {
+            for (final index in many) _queueIndex({'index': index}, 'index'),
+          }..remove(current);
+          if (indexes.isEmpty) {
+            throw _invalid('The current song stays in the queue');
+          }
+          await _player.removeQueueItems([...indexes]);
+          break;
+        }
         final index = _queueIndex(args, 'index');
         if (index == _player.snapshot().index) {
           throw _invalid('The current song stays in the queue');
@@ -368,7 +383,8 @@ class LinkDesktopOps {
   /// `handoff/play`: plays the songs of [args] the Library has or a phone
   /// uploaded, from the requested entry (or the next one it has) and
   /// position, and reports the entries it could not find. With `check` it
-  /// only reports them. A `handoffId` names the queue for `handoff/append`.
+  /// only reports them, and as `copies` those it has as a smaller copy. A
+  /// `handoffId` names the queue for `handoff/append`.
   Future<Map<String, dynamic>> playHandoff(Map<String, dynamic> args) async {
     final queue = args['queue'];
     if (queue is! List) throw _invalid('Missing queue');
@@ -399,7 +415,21 @@ class LinkDesktopOps {
       media.add(item);
     }
     if (args['check'] == true) {
-      return {'resolved': media.length, 'missing': missing};
+      // Entries it would play from a smaller copy, which the phone sends
+      // again as the song once copies are off.
+      final received = (await linkReceivedFiles(_receivedDir())).values;
+      final copies = [
+        for (var i = 0; i < resolved.length; i++)
+          if (resolved[i]?.source case final source?
+              when source.endsWith('.$linkUploadCopyExtension') &&
+                  received.contains(source))
+            i,
+      ];
+      return {
+        'resolved': media.length,
+        'missing': missing,
+        if (copies.isNotEmpty) 'copies': copies,
+      };
     }
     String? handoffId;
     if (media.isNotEmpty) {
@@ -437,7 +467,7 @@ class LinkDesktopOps {
       throw _invalid('Another queue plays on the computer now');
     }
     final media = [...(await _resolveQueue(queue)).nonNulls];
-    if (media.isNotEmpty) await _player.append(media);
+    if (media.isNotEmpty) await _player.append(media, atEnd: true);
     return {'resolved': media.length};
   }
 
@@ -508,7 +538,8 @@ class LinkDesktopOps {
       if (song != null) {
         return linkPlayableFor(song, cover: index.coverFor(song.id));
       }
-      final path = received[ref.fileId] ?? arriving[ref.fileId];
+      // What the phone sends now wins over a copy received before.
+      final path = arriving[ref.fileId] ?? received[ref.fileId];
       if (path != null) {
         return linkPlayableForUpload(ref, path, cover: covers[ref.fileId]);
       }
@@ -541,7 +572,12 @@ class LinkDesktopOps {
     final parsed = <Track>[];
     for (final json in tracks) {
       try {
-        parsed.add(Track.fromJson(Map<String, dynamic>.from(json as Map)));
+        // Its files are the device's own: a path here would name one of ours.
+        final track = Map<String, dynamic>.from(json as Map);
+        for (final key in const ['coverUrl', 'headerVideoUrl', 'previewUrl']) {
+          track[key] = linkSyncRemoteArtwork(track[key]);
+        }
+        parsed.add(Track.fromJson(track));
       } on Object {
         throw _invalid('Malformed track');
       }

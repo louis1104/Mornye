@@ -21,14 +21,14 @@ use cap_std::fs::OpenOptions;
 use mornye_core::cancellation::RequestLease;
 use mornye_core::downloads::DownloadRequest;
 use mornye_core::metadata::reenrich::text;
-use mornye_core::tags::{embed_flac_metadata, extract_cover};
+use mornye_core::tags::{embed_flac_download, extract_cover};
 use mornye_providers::resolver::Check;
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::io::{Read, Write};
-use std::path::Path;
-use std::sync::{Arc, mpsc};
+use std::path::{Path, PathBuf};
+use std::sync::{Arc, Mutex, PoisonError, mpsc};
 use std::time::{Duration, Instant};
 
 use matching::{matches_track, probe_result};
@@ -41,6 +41,26 @@ use prepared::preparation_key;
 use result::{asked, compact, failure, stopped, storage_failure, success};
 
 pub(super) type PreparedDownloads = BTreeMap<String, Prepared>;
+
+const STAGING: &str = ".mornye-download-";
+
+/// The directories without attempts of an earlier process. Every attempt of
+/// this one starts after its directory is in here.
+static SWEPT: Mutex<BTreeSet<PathBuf>> = Mutex::new(BTreeSet::new());
+
+fn uses_download_tickets(manifest: &ExtensionManifest) -> bool {
+    manifest
+        .signed_session
+        .as_ref()
+        .is_some_and(|session| !session.endpoints.tickets.is_empty())
+}
+
+fn stop_resolution(manifest: &ExtensionManifest, kind: &str) -> bool {
+    matches!(
+        kind,
+        "server_busy" | "rate_limited" | "clock_skew" | "transfer_pending"
+    ) || (uses_download_tickets(manifest) && matches!(kind, "network" | "timeout"))
+}
 
 pub(super) struct Prepared {
     key: String,
@@ -98,7 +118,8 @@ impl Backend {
         let lease = Arc::new(
             state
                 .acquire(&request.item_id)
-                .map_err(|error| error.to_string())?,
+                .map_err(|error| error.to_string())?
+                .with_download_action(std::mem::take(&mut request.download_action)),
         );
         lease.check_active().map_err(|error| error.to_string())?;
         let item_id = request.item_id.clone();
@@ -184,7 +205,12 @@ impl Backend {
             request.service.trim()
         }
         .to_owned();
-        let preflight = self.preflight_download(&session_provider, lease.clone());
+        let excluded = request.duration_retry_exclude.clone().unwrap_or_default();
+        let preflight = if excluded.contains(&session_provider) {
+            Ok(false)
+        } else {
+            self.preflight_download(&session_provider, lease.clone())
+        };
         check()?;
         match preflight {
             Ok(true) => {
@@ -215,29 +241,17 @@ impl Backend {
                 .preparing(&request.item_id, "resolving_metadata");
         }
         let mut selected = request.service.trim().to_owned();
-        let priorities: Value = serde_json::from_str(
-            &self
-                .provider_priorities()
-                .map_err(|error| error.to_string())?,
-        )
-        .map_err(|error| error.to_string())?;
-        let mut priority: Vec<String> = serde_json::from_value(priorities["download"].clone())
-            .map_err(|error| error.to_string())?;
-        if !request.use_fallback {
-            if selected.is_empty() {
-                selected = request.source.trim().to_owned();
-            }
-            if !selected.is_empty() {
-                priority = vec![selected.clone()];
-            }
-        } else if !request.service.is_empty() {
-            priority.retain(|id| !id.eq_ignore_ascii_case(&request.service));
-            priority.insert(0, request.service.clone());
+        if !request.use_fallback && selected.is_empty() {
+            selected = request.source.trim().to_owned();
         }
+        let priority = self
+            .download_provider_order(&selected, request.use_fallback)
+            .map_err(|error| error.to_string())?;
 
         if prepared == Some(false)
+            && excluded.is_empty()
             && let Some(response) =
-                self.download_verified_retry(&request, &selected, lease.clone())?
+                self.download_verified_retry(&request, &selected, &priority, lease.clone())?
         {
             return Ok(response);
         }
@@ -245,6 +259,7 @@ impl Backend {
         // A source catalog can explicitly prohibit replacing its recording.
         let mut source_availability = None;
         if !request.source.is_empty()
+            && !excluded.contains(&request.source)
             && selected != request.source
             && let Ok(manifest) = self.download_manifest(&request.source)
             && manifest.has_type("download_provider")
@@ -262,8 +277,20 @@ impl Backend {
             self.enrich_download_source(&mut request, lease.clone())?;
         }
 
-        let mut last = None;
-        let mut tried = BTreeSet::new();
+        let mut last: Option<Value> = None;
+        // A later catalog miss says nothing about a provider that matched
+        // the recording but could not deliver it. Keep its retry information.
+        let mut remember_failure = |response: Value| {
+            let catalog_miss =
+                |value: &Value| matches!(text(value, "error_type"), "unknown" | "not_found");
+            if !catalog_miss(&response) || last.as_ref().is_none_or(catalog_miss) {
+                last = Some(response);
+            }
+        };
+        // A challenge from an optional provider should only interrupt the
+        // queue if none of the remaining providers can supply the recording.
+        let mut pending_verification = None;
+        let mut tried = excluded.clone();
         let mut attempts = VecDeque::new();
         if !request.source.is_empty() && selected == request.source {
             attempts.push_back((request.source.clone(), true));
@@ -287,6 +314,7 @@ impl Backend {
             };
             check()?;
             if id.is_empty()
+                || excluded.contains(&id)
                 || (!direct
                     && id != selected
                     && !self
@@ -301,10 +329,16 @@ impl Backend {
             if !manifest.has_type("download_provider") {
                 continue;
             }
+            // A direct source may also appear in the fallback order. Its
+            // signed operation already consumed the retry budget.
+            if tried.contains(&manifest.name) && uses_download_tickets(&manifest) {
+                continue;
+            }
             tried.insert(manifest.name.clone());
             let account_mode = self
                 .account_download_enabled(&id)
                 .map_err(|error| error.to_string())?;
+            let optional = request.use_fallback && id != selected && !account_mode;
             let availability = if direct {
                 source_availability
                     .clone()
@@ -320,19 +354,29 @@ impl Backend {
                     Ok(value) => value,
                     Err(error) => {
                         let response = failure(&id, &error, "", 0);
-                        if account_mode {
+                        if account_mode
+                            || matches!(
+                                text(&response, "error_type"),
+                                "clock_skew" | "rate_limited" | "server_busy"
+                            )
+                        {
                             return Ok(asked(response, tried.len()));
                         }
                         if response["error_type"] == "verification_required" {
-                            self.cache_prepared(&key, &request, true);
-                            return Ok(failure(
+                            let challenge = failure(
                                 &id,
                                 &format!("Download failed: {error}"),
                                 "verification_required",
                                 0,
-                            ));
+                            );
+                            if optional {
+                                pending_verification.get_or_insert(challenge);
+                                continue;
+                            }
+                            self.cache_prepared(&key, &request, true);
+                            return Ok(challenge);
                         }
-                        last = Some(response);
+                        remember_failure(response);
                         continue;
                     }
                 }
@@ -343,7 +387,7 @@ impl Backend {
                     return Ok(asked(stopped(&id, &availability, ""), tried.len()));
                 }
                 let reason = text(&availability, "reason").trim();
-                last = Some(failure(
+                let response = failure(
                     &id,
                     if reason.is_empty() {
                         "No matching track available from this provider"
@@ -354,7 +398,12 @@ impl Backend {
                     availability["retry_after_seconds"]
                         .as_i64()
                         .unwrap_or_default(),
-                ));
+                );
+                if optional && response["error_type"] == "verification_required" {
+                    pending_verification.get_or_insert(response);
+                } else {
+                    remember_failure(response);
+                }
                 continue;
             }
             let track_id = if id == request.source {
@@ -372,12 +421,31 @@ impl Backend {
                 self.download_resolved(&attempt, &manifest, &availability, lease.clone())?;
             check()?;
             let response = match outcome {
-                DownloadOutcome::Final(response) => return Ok(response),
+                DownloadOutcome::Final(mut response) => {
+                    // A platform may only learn the duration after decoding.
+                    // Resume with the same fallback policy and no repeated attempts.
+                    if response["success"] == true
+                        && response["already_exists"] != true
+                        && request.use_fallback
+                        && !stop
+                        && !(direct && manifest.stops_provider_fallback())
+                        && (attempts.iter().any(|(id, _)| !tried.contains(id))
+                            || fallback
+                                .as_ref()
+                                .is_some_and(|ids| ids.iter().any(|id| !tried.contains(id))))
+                    {
+                        response["duration_retry_exclude"] = json!(tried);
+                    }
+                    return Ok(response);
+                }
                 DownloadOutcome::Retry(response) => response,
             };
             let message = text(&response, "error");
             let kind = text(&response, "error_type");
             let retry = response["retry_after_seconds"].as_i64().unwrap_or_default();
+            if stop_resolution(&manifest, kind) {
+                return Ok(asked(response, tried.len()));
+            }
             if account_mode
                 || self
                     .account_download_enabled(&id)
@@ -389,13 +457,13 @@ impl Backend {
                 ));
             }
             if kind == "verification_required" {
+                let challenge = failure(&id, &format!("Download failed: {message}"), kind, retry);
+                if optional && !stop {
+                    pending_verification.get_or_insert(challenge);
+                    continue;
+                }
                 self.cache_prepared(&key, &request, true);
-                return Ok(failure(
-                    &id,
-                    &format!("Download failed: {message}"),
-                    kind,
-                    retry,
-                ));
+                return Ok(challenge);
             }
             if storage_failure(kind, message) {
                 return Ok(failure(
@@ -414,15 +482,22 @@ impl Backend {
                     tried.len(),
                 ));
             }
-            last = Some(response);
+            remember_failure(response);
         }
         check()?;
+        if let Some(challenge) = pending_verification {
+            self.cache_prepared(&key, &request, true);
+            return Ok(asked(challenge, tried.len()));
+        }
         Ok(match last {
             Some(mut last) => {
                 if tried.len() > 1 {
-                    last["error"] =
-                        format!("All providers failed. Last error: {}", text(&last, "error"))
-                            .into();
+                    last["error"] = format!(
+                        "All providers failed. {} reported {}",
+                        text(&last, "service"),
+                        text(&last, "error")
+                    )
+                    .into();
                 }
                 if last["error_type"] == "unknown" {
                     last["error_type"] = "not_found".into();
@@ -445,6 +520,7 @@ impl Backend {
         &self,
         request: &DownloadRequest,
         selected: &str,
+        priority: &[String],
         lease: Arc<RequestLease>,
     ) -> Result<Option<Value>, String> {
         if selected.is_empty()
@@ -459,6 +535,11 @@ impl Backend {
         let Ok(manifest) = self.download_manifest(selected) else {
             return Ok(None);
         };
+        if request.use_fallback && uses_download_tickets(&manifest) {
+            // Run the ordinary plan once so catalog misses still reach other
+            // providers without a second direct request to the selected one.
+            return Ok(None);
+        }
         if !manifest.has_type("download_provider") {
             return Ok(None);
         }
@@ -472,9 +553,11 @@ impl Backend {
                 Ok(value) => value,
                 Err(error) => {
                     let response = failure(selected, &format!("Download failed: {error}"), "", 0);
-                    return Ok(
-                        (response["error_type"] == "verification_required").then_some(response)
-                    );
+                    return Ok(matches!(
+                        text(&response, "error_type"),
+                        "verification_required" | "clock_skew" | "rate_limited" | "server_busy"
+                    )
+                    .then_some(response));
                 }
             }
         };
@@ -492,12 +575,27 @@ impl Backend {
         let outcome = self.download_resolved(&attempt, &manifest, &availability, lease.clone())?;
         lease.check_active().map_err(|error| error.to_string())?;
         let response = match outcome {
-            DownloadOutcome::Final(response) => return Ok(Some(response)),
+            DownloadOutcome::Final(mut response) => {
+                if response["success"] == true
+                    && response["already_exists"] != true
+                    && request.use_fallback
+                    && availability["skip_fallback"] != true
+                    && !(direct && manifest.stops_provider_fallback())
+                    && priority.iter().any(|id| id != selected)
+                    && matches!(self.account_download_enabled(selected), Ok(false))
+                {
+                    response["duration_retry_exclude"] = json!([selected]);
+                }
+                return Ok(Some(response));
+            }
             DownloadOutcome::Retry(response) => response,
         };
         let message = text(&response, "error");
         let kind = text(&response, "error_type");
         let retry = response["retry_after_seconds"].as_i64().unwrap_or_default();
+        if stop_resolution(&manifest, kind) {
+            return Ok(Some(response));
+        }
         if kind == "verification_required" || storage_failure(kind, message) {
             return Ok(Some(failure(
                 selected,
@@ -509,6 +607,11 @@ impl Backend {
                 },
                 retry,
             )));
+        }
+        if uses_download_tickets(&manifest) {
+            // Returning None here would immediately try the same provider
+            // again during normal planning, even after a terminal refusal.
+            return Ok(Some(response));
         }
         // Ordinary failures may recover after source enrichment supplies a
         // better native track ID. Preserve the normal strict/fallback path.
@@ -689,37 +792,54 @@ impl Backend {
         // Reclaim only that namespace after a process restart, including when
         // a complete file already exists but its finalizer still needs to run.
         let staging_prefix = format!(
-            ".mornye-download-{}-",
+            "{STAGING}{}-",
             crate::binary::encode(
                 &Sha256::digest(output.display().to_lowercase().as_bytes()),
                 "hex"
             )
             .expect("hex encoding")
         );
-        if directory.exists() {
-            for entry in directory.read_dir().map_err(|error| error.to_string())? {
-                check()?;
-                let entry = entry.map_err(|error| error.to_string())?;
-                if entry
-                    .file_name()
-                    .to_string_lossy()
-                    .starts_with(&staging_prefix)
-                    && entry
-                        .file_type()
-                        .map_err(|error| error.to_string())?
-                        .is_dir()
-                {
-                    std::fs::remove_dir_all(entry.path()).map_err(|error| error.to_string())?;
+        {
+            // A SAF download works under a new name each time, so a killed
+            // one would never be found again by its destination.
+            let mut swept = SWEPT.lock().unwrap_or_else(PoisonError::into_inner);
+            let first = !swept.contains(&directory);
+            if directory.exists() {
+                for entry in directory.read_dir().map_err(|error| error.to_string())? {
+                    check()?;
+                    let entry = entry.map_err(|error| error.to_string())?;
+                    let name = entry.file_name();
+                    let name = name.to_string_lossy();
+                    let own = name.starts_with(&staging_prefix);
+                    if (own || first && name.starts_with(STAGING))
+                        && entry
+                            .file_type()
+                            .map_err(|error| error.to_string())?
+                            .is_dir()
+                    {
+                        let removed = std::fs::remove_dir_all(entry.path());
+                        if own {
+                            removed.map_err(|error| error.to_string())?;
+                        }
+                    }
                 }
             }
+            swept.insert(directory.clone());
         }
-        if !request.allow_quality_variant
+        let existing = !request.allow_quality_variant
             && (request.album_folder_template.is_empty()
                 || !album_folder(request, &request.album_name).is_empty())
             && output
                 .metadata()
-                .is_ok_and(|metadata| metadata.is_file() && metadata.len() > 0)
-        {
+                .is_ok_and(|metadata| metadata.is_file() && metadata.len() > 0);
+        // The queue uses .flac as a provisional name when only the provider
+        // knows the format. A lossless sibling cannot satisfy a lossy choice.
+        let provisional_flac = existing
+            && Path::new(&path)
+                .extension()
+                .is_some_and(|ext| ext.eq_ignore_ascii_case("flac"))
+            && manifest.is_lossy_quality(&request.quality);
+        if existing && !provisional_flac {
             let mut result = json!({"file_path":path});
             probe_result(&files, &mut result, false, &check)?;
             let mut response = success(request, &result, &path, true, manifest, &check)?;
@@ -742,8 +862,18 @@ impl Backend {
             .tempdir_in(&directory)
             .map_err(|error| format!("failed to create directory: {error}"))?;
         let _grant = environment.grant_temporary_download_directory(temporary.path())?;
+        // JavaScript providers can use forward slashes in a Win32 path.
+        // Those separators have a different meaning inside a verbatim path.
+        #[cfg(windows)]
+        let provider_directory = dunce::simplified(temporary.path());
+        #[cfg(not(windows))]
+        let provider_directory = temporary.path();
+        #[cfg(windows)]
+        let _alias = (provider_directory != temporary.path())
+            .then(|| environment.grant_temporary_download_directory(provider_directory))
+            .transpose()?;
         let name = filename(request, &request.output_ext, &check)?;
-        let staging_path = temporary.path().join(name).to_string_lossy().into_owned();
+        let staging_path = provider_directory.join(name).to_string_lossy().into_owned();
         let mut prepared = availability["prepared_context"]
             .as_object()
             .cloned()
@@ -764,7 +894,13 @@ impl Backend {
                 item_id: request.item_id.clone(),
                 prepared_context: Some(prepared),
             },
-            60_000,
+            manifest
+                .capabilities
+                .get("downloadResolutionTimeoutSeconds")
+                .and_then(Value::as_u64)
+                .unwrap_or(60)
+                .clamp(1, 120)
+                * 1000,
             Some(lease.clone()),
         );
         check()?;
@@ -830,8 +966,10 @@ impl Backend {
             .to_owned();
         let input = files.resolve_legacy(&returned)?;
         input.native_display()?;
+        let returned_path = crate::files::clean(Path::new(&returned));
         if !already_exists
-            && !crate::files::clean(Path::new(&returned)).starts_with(temporary.path())
+            && !returned_path.starts_with(temporary.path())
+            && !returned_path.starts_with(provider_directory)
         {
             return Ok(DownloadOutcome::Retry(failure(
                 &manifest.name,
@@ -867,6 +1005,18 @@ impl Backend {
         if already_exists {
             return success(request, &result, &returned, true, manifest, &check)
                 .map(DownloadOutcome::Final);
+        }
+        let expected = request.duration_ms / 1000;
+        if expected > 0
+            && let Some(actual) = result["actual_duration"].as_i64()
+            && expected.abs_diff(actual) > 10
+        {
+            return Ok(DownloadOutcome::Retry(failure(
+                &manifest.name,
+                &format!("Audio duration mismatch: expected {expected}s, received {actual}s"),
+                "not_found",
+                0,
+            )));
         }
         let mut response = success(request, &result, &path, false, manifest, &check)?;
         if text(&response, "actual_extension") == ".flac" && container != "flac" {
@@ -910,7 +1060,8 @@ impl Backend {
             drop(guard);
             files.lock(&destination, &check)?
         };
-        if final_path != path && destination.metadata().is_ok() {
+        let publish_new = final_path != path || provisional_flac;
+        if publish_new && destination.metadata().is_ok() {
             return Ok(DownloadOutcome::Final(failure(
                 &manifest.name,
                 &format!("resolve album folder: open {final_path}: file exists"),
@@ -954,7 +1105,7 @@ impl Backend {
         .map_err(|error| format!("failed to create file: {error}"))?;
         if embed {
             let cover = cover.as_deref().filter(|bytes| !bytes.is_empty());
-            embed_flac_metadata(
+            embed_flac_download(
                 &mut source,
                 &mut staged.file,
                 &download_metadata_fields(request, &response),
@@ -987,7 +1138,7 @@ impl Backend {
                     .map_err(|error| error.to_string())?;
             }
         }
-        if final_path != path {
+        if publish_new {
             if let Err(error) = staged.publish_new(&check) {
                 check()?;
                 let message = if error.kind() == std::io::ErrorKind::AlreadyExists {
@@ -1037,8 +1188,9 @@ impl Backend {
             return Ok(());
         }
         let needs_artist = request.album_artist.trim().is_empty();
-        let needs_tags =
-            request.genre.is_empty() || request.label.is_empty() || request.copyright.is_empty();
+        let needs_tags = (request.genre.is_empty() && !request.excludes_tag("genre"))
+            || (request.label.is_empty() && !request.excludes_tag("label"))
+            || (request.copyright.is_empty() && !request.excludes_tag("copyright"));
         let artist = || {
             self.fetch_music_brainz_album_artist_by_isrc(&request.isrc, &request.album_name, check)
         };
@@ -1090,7 +1242,7 @@ impl Backend {
                     }
                 }
             }
-            if request.genre.is_empty() {
+            if request.genre.is_empty() && !request.excludes_tag("genre") {
                 let genre = self.fetch_music_brainz_genre_by_isrc(request.isrc.trim(), check);
                 check()?;
                 if let Ok(genre) = genre {

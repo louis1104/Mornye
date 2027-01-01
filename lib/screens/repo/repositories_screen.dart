@@ -4,13 +4,16 @@ import 'package:material_ui/material_ui.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:mornye/l10n/l10n.dart';
 import 'package:mornye/providers/repo_provider.dart';
+import 'package:mornye/theme/mornye_icons.dart';
 import 'package:mornye/theme/mornye_theme.dart';
 import 'package:mornye/utils/desktop_platform.dart';
 import 'package:mornye/utils/nav_bar_inset.dart';
+import 'package:mornye/utils/user_facing_error.dart' show isKeyringErrorMessage;
 import 'package:mornye/widgets/app_alert_dialog.dart';
 import 'package:mornye/widgets/app_icon_button.dart';
 import 'package:mornye/widgets/app_loading_indicator.dart';
 import 'package:mornye/widgets/app_sliver_header.dart';
+import 'package:mornye/widgets/app_snack_bar.dart';
 import 'package:mornye/widgets/app_text_field.dart';
 import 'package:mornye/widgets/desktop/desktop_page_controls.dart'
     show DesktopGlyphButton;
@@ -18,15 +21,25 @@ import 'package:mornye/widgets/desktop/desktop_plain_row.dart';
 import 'package:mornye/widgets/desktop/network_desktop_list.dart'
     show networkDesktopInset;
 import 'package:mornye/widgets/settings_group.dart';
+import 'package:mornye/widgets/settings_reveal_group.dart';
 
 /// Why a repository was not added: plain words for text that is not an
-/// address the store can open, the reported reason otherwise.
+/// address the store can open, the way out when Linux gives no keyring, the
+/// reported reason otherwise.
 String repoAddFailureMessage(BuildContext context, String? error) {
   final lower = error?.toLowerCase() ?? '';
   if (lower.contains('url is invalid') ||
       lower.contains('must use https') ||
       lower.contains('invalid github url')) {
     return context.l10n.storeRepoUrlInvalid;
+  }
+  if (isKeyringErrorMessage(lower)) {
+    final l10n = context.l10n;
+    return l10n.storeRepoKeyringUnavailable(
+      l10n.extensionsUnsecuredStorage,
+      l10n.settingsTitle,
+      l10n.settingsExtensions,
+    );
   }
   return context.friendlyError(error);
 }
@@ -117,7 +130,7 @@ class RepositoriesScreen extends ConsumerWidget {
                         label: l10n.storeRemoveRepoTooltip,
                         color: red,
                         onPressed: () =>
-                            _confirmRemove(context, ref, url, name),
+                            confirmRemoveRepository(context, ref, url, name),
                       ),
                     ),
                   );
@@ -137,10 +150,11 @@ class RepositoriesScreen extends ConsumerWidget {
             AppSliverHeader.page(title: l10n.storeRepositoriesTitle),
             if (urls.isNotEmpty)
               SliverToBoxAdapter(
-                child: SettingsGroup(
+                child: SettingsMovingGroup(
                   children: [
                     for (final (index, url) in urls.indexed)
                       Builder(
+                        key: ValueKey(url),
                         builder: (context) {
                           final source = sourceFor(url);
                           final name = source?.name ?? url;
@@ -170,10 +184,18 @@ class RepositoriesScreen extends ConsumerWidget {
                                 context.isMornye
                                     ? CupertinoIcons.minus_circle
                                     : Icons.remove_circle_outline,
-                                color: colorScheme.error,
+                                // Quiet on a Material phone until pressed;
+                                // the confirmation carries the red.
+                                color: materialPhoneLayout(context)
+                                    ? colorScheme.onSurfaceVariant
+                                    : colorScheme.error,
                               ),
-                              onPressed: () =>
-                                  _confirmRemove(context, ref, url, name),
+                              onPressed: () => confirmRemoveRepository(
+                                context,
+                                ref,
+                                url,
+                                name,
+                              ),
                             ),
                           );
                         },
@@ -203,27 +225,37 @@ class RepositoriesScreen extends ConsumerWidget {
       ),
     );
   }
+}
 
-  Future<void> _confirmRemove(
-    BuildContext context,
-    WidgetRef ref,
-    String url,
-    String name,
-  ) async {
-    final confirmed = await showAppConfirmDialog(
-      context,
-      title: context.l10n.storeRemoveRepoTooltip,
-      message: context.l10n.storeRemoveRepoMessage(name),
-      confirmLabel: context.l10n.dialogRemove,
-      destructive: true,
-      filled: false,
-      cancelIsDefault: true,
-      errorConfirm: true,
-    );
-    if (confirmed) {
-      await ref.read(repoProvider.notifier).removeRegistryUrl(url);
-    }
-  }
+/// Removes the repository at [url] once the listener agrees.
+Future<void> confirmRemoveRepository(
+  BuildContext context,
+  WidgetRef ref,
+  String url,
+  String name,
+) async {
+  final confirmed = await showAppConfirmDialog(
+    context,
+    title: context.l10n.storeRemoveRepoTooltip,
+    message: context.l10n.storeRemoveRepoMessage(name),
+    confirmLabel: context.l10n.dialogRemove,
+    destructive: true,
+    filled: false,
+    cancelIsDefault: true,
+    errorConfirm: true,
+  );
+  if (!confirmed) return;
+  if (await ref.read(repoProvider.notifier).removeRegistryUrl(url)) return;
+  if (!context.mounted) return;
+  showAppSnackBar(
+    context,
+    content: Text(
+      context.l10n.extensionRemoveFailed(
+        name,
+        context.friendlyError(ref.read(repoProvider).error),
+      ),
+    ),
+  );
 }
 
 /// Asks for a repository link and adds it. The dialog stays open while the
@@ -318,7 +350,7 @@ class _AddRepositoryDialogState extends ConsumerState<_AddRepositoryDialog> {
               autofocus: true,
               label: l10n.storeRepoUrlLabel,
               hint: l10n.storeRepoUrlHint,
-              leading: const Icon(Icons.link),
+              leading: Icon(context.adaptiveIcon(Icons.link)),
               errorText: _error,
               keyboardType: TextInputType.url,
               autocorrect: false,

@@ -6,7 +6,6 @@ use super::{
 };
 use crate::coalescer::{Coalescer, Flight, Waiter};
 use crate::deezer::MetadataLookup;
-use crate::lyrics::{LyricsError, builtin::TrackResolver};
 use crate::resolver::{Check, PlatformResolverService, Resolver, ResolverError};
 use std::collections::BTreeMap;
 use std::panic::{AssertUnwindSafe, catch_unwind};
@@ -279,24 +278,6 @@ impl Drop for AvailabilityService {
     }
 }
 
-impl TrackResolver for AvailabilityService {
-    fn deezer_id_from_spotify(&self, id: &str, check: &Check<'_>) -> Result<String, LyricsError> {
-        let track = self
-            .check_track(id, "", check)
-            .map_err(|error| match error {
-                ResolverError::Cancelled(message) => LyricsError::Cancelled(message),
-                ResolverError::Closed => LyricsError::Cancelled(error.to_string()),
-                ResolverError::Transport(message) => LyricsError::Unavailable(message),
-                _ => LyricsError::Other(error.to_string()),
-            })?;
-        if track.deezer && !track.deezer_id.is_empty() {
-            Ok(track.deezer_id)
-        } else {
-            Err(LyricsError::Other("track not found on Deezer".into()))
-        }
-    }
-}
-
 impl Inner {
     fn check(&self, check: &Check<'_>) -> Result<(), ResolverError> {
         if self.closed.load(Ordering::Acquire) {
@@ -386,7 +367,13 @@ impl Inner {
             {
                 state.cache.remove(&oldest);
             }
-            let ttl = Duration::from_secs(if result.is_ok() { 30 * 60 } else { 5 * 60 });
+            // Without a network only calls right after each other share the
+            // failure, so that a retry asks again.
+            let ttl = Duration::from_secs(match result {
+                Ok(_) => 30 * 60,
+                Err(ResolverError::Transport(_)) => 5,
+                Err(_) => 5 * 60,
+            });
             state.cache.insert(
                 key.clone(),
                 Entry {

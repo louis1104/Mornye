@@ -1,5 +1,3 @@
-import 'dart:io';
-
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:mornye/controllers/clickable_metadata.dart';
@@ -8,9 +6,8 @@ import 'package:mornye/models/track.dart';
 import 'package:mornye/providers/album_related_provider.dart';
 import 'package:mornye/providers/library_browse_provider.dart';
 import 'package:mornye/providers/library_collections_provider.dart';
-import 'package:mornye/providers/local_library_provider.dart';
-import 'package:mornye/providers/settings_provider.dart';
 import 'package:mornye/providers/track_provider.dart' show ArtistAlbum;
+import 'package:mornye/routes/card_entrance.dart';
 import 'package:mornye/routes/mornye_zoom_route.dart';
 import 'package:mornye/screens/downloaded_album_screen.dart';
 import 'package:mornye/screens/extension_collection_screens.dart'
@@ -21,6 +18,8 @@ import 'package:mornye/screens/library_tracks_folder_screen.dart';
 import 'package:mornye/screens/local_album_screen.dart';
 import 'package:mornye/screens/mornye_library_screen.dart'
     show LibraryBrowseArtwork;
+import 'package:mornye/screens/tv/tv_collection.dart';
+import 'package:mornye/screens/tv/tv_collection_page.dart';
 import 'package:mornye/services/library_database.dart';
 import 'package:mornye/theme/app_tokens.dart';
 import 'package:mornye/theme/mornye_icons.dart';
@@ -33,12 +32,20 @@ import 'package:mornye/utils/provider_resource_ids.dart';
 import 'package:mornye/widgets/album_genre_chips.dart';
 import 'package:mornye/widgets/animation_utils.dart';
 import 'package:mornye/widgets/app_icon.dart';
+import 'package:mornye/widgets/app_snack_bar.dart'
+    show showCannotOpenFileSnackBar;
 import 'package:mornye/widgets/cached_cover_image.dart';
+import 'package:mornye/widgets/collection_hero/collection_press.dart';
 import 'package:mornye/widgets/cover_caption.dart';
 import 'package:mornye/widgets/desktop/desktop_scroll_arrows.dart';
 import 'package:mornye/widgets/desktop/hover_play_button.dart';
 import 'package:mornye/widgets/expressive_button.dart';
+import 'package:mornye/widgets/expressive_pressable.dart';
+import 'package:mornye/widgets/late_part.dart';
+import 'package:mornye/widgets/playlist_cover.dart';
 import 'package:mornye/widgets/track_card.dart' show connectedRunTitleInset;
+import 'package:mornye/widgets/tv/tv_room.dart' show tvRoom;
+import 'package:mornye/widgets/tv_navigation.dart';
 
 /// "More by" shelf under a catalog album's songs: the artist's other albums
 /// from the album's metadata provider, read only once the shelf is built
@@ -91,7 +98,7 @@ class CatalogAlbumRelatedShelves extends ConsumerWidget {
   Widget build(BuildContext context, WidgetRef ref) {
     final provider = providerId?.trim() ?? '';
     final artist = _artist();
-    if (provider.isEmpty || artist == null) return const _NoShelves();
+    if (provider.isEmpty || artist == null) return const _ShelvesSliver();
     // The artist page this header opens reads the same resource, so the
     // bridge's metadata cache serves both.
     final request = CatalogArtistAlbumsRequest(
@@ -102,10 +109,14 @@ class CatalogAlbumRelatedShelves extends ConsumerWidget {
       albumId: albumId,
       albumName: albumName,
     );
+    final source = catalogArtistAlbumsProvider(request);
+    if (CardEntrance.openingOf(context) && !ref.read(source.exists)) {
+      return const _ShelvesSliver();
+    }
     final albums = ref
-        .watch(catalogArtistAlbumsProvider(request))
+        .watch(source)
         .maybeWhen(data: (value) => value, orElse: () => const <ArtistAlbum>[]);
-    if (albums.isEmpty) return const _NoShelves();
+    if (albums.isEmpty) return const _ShelvesSliver();
     final l10n = context.l10n;
     return _ShelvesSliver(
       shelves: [
@@ -118,6 +129,7 @@ class CatalogAlbumRelatedShelves extends ConsumerWidget {
             artistName: artist.name,
             artistId: artist.id,
             extensionId: extensionId,
+            askFirst: false,
           ),
           items: [
             for (final album in albums)
@@ -197,10 +209,16 @@ class LibraryAlbumRelatedShelves extends ConsumerWidget {
   Widget build(BuildContext context, WidgetRef ref) {
     final l10n = context.l10n;
     final artist = artistName.trim();
-    final moreBy = artist.isEmpty
+    // Keep existing matches visible during a zoom, without starting another
+    // database query for a section that has nothing to show yet.
+    final opening = CardEntrance.openingOf(context);
+    final byArtist = artist.isEmpty
+        ? null
+        : libraryBrowseProvider(libraryArtistAlbumsRequest(artist));
+    final moreBy = byArtist == null || (opening && !ref.read(byArtist.exists))
         ? const <LibraryBrowseEntry>[]
         : ref
-              .watch(libraryBrowseProvider(libraryArtistAlbumsRequest(artist)))
+              .watch(byArtist)
               .maybeWhen(
                 data: (state) => otherLibraryAlbums(
                   state.entries,
@@ -209,23 +227,28 @@ class LibraryAlbumRelatedShelves extends ConsumerWidget {
                 ),
                 orElse: () => const <LibraryBrowseEntry>[],
               );
-    final playlists = playlistsWithTracks(
-      ref.watch(libraryCollectionsProvider.select((state) => state.playlists)),
-      {for (final track in tracks) trackCollectionKey(track)},
-    );
+    final playlists = opening && !ref.read(libraryCollectionsProvider.exists)
+        ? const <UserPlaylistCollection>[]
+        : playlistsWithTracks(
+            ref.watch(
+              libraryCollectionsProvider.select((state) => state.playlists),
+            ),
+            {for (final track in tracks) trackCollectionKey(track)},
+          );
     final genre = mostCommonGenre(genres) ?? '';
-    final similar = genre.isEmpty
+    final byGenre = genre.isEmpty
+        ? null
+        : libraryGenreAlbumsProvider(
+            LibraryGenreAlbumsRequest(
+              genre: genre,
+              albumName: albumName,
+              artist: artist,
+            ),
+          );
+    final similar = byGenre == null || (opening && !ref.read(byGenre.exists))
         ? const <LibraryBrowseEntry>[]
         : ref
-              .watch(
-                libraryGenreAlbumsProvider(
-                  LibraryGenreAlbumsRequest(
-                    genre: genre,
-                    albumName: albumName,
-                    artist: artist,
-                  ),
-                ),
-              )
+              .watch(byGenre)
               .maybeWhen(
                 data: (value) => value,
                 orElse: () => const <LibraryBrowseEntry>[],
@@ -238,7 +261,9 @@ class LibraryAlbumRelatedShelves extends ConsumerWidget {
     );
     final shelves = _ShelvesSliver(
       shelves: [
-        if (moreBy.isNotEmpty)
+        if (moreBy.isEmpty)
+          null
+        else
           _AlbumShelf(
             key: const ValueKey('album-more-by'),
             title: l10n.albumMoreByArtist(artist),
@@ -252,7 +277,9 @@ class LibraryAlbumRelatedShelves extends ConsumerWidget {
                 _libraryAlbumItem(context, album, subtitle: album.year),
             ],
           ),
-        if (playlists.isNotEmpty)
+        if (playlists.isEmpty)
+          null
+        else
           _AlbumShelf(
             key: const ValueKey('album-featured-on'),
             title: l10n.albumFeaturedOn,
@@ -263,8 +290,11 @@ class LibraryAlbumRelatedShelves extends ConsumerWidget {
                   title: playlist.name,
                   subtitle: l10n.tracksCount(playlist.trackCount),
                   semanticLabel: playlist.name,
-                  cover: (context, size) =>
-                      _PlaylistCover(playlist: playlist, size: size),
+                  onPlay: (_, ref) => playSavedPlaylist(ref, playlist.id),
+                  cover: (context, size) => CollectionPress.playlist(
+                    playlist.id,
+                    child: PlaylistCover(playlist: playlist, size: size),
+                  ),
                   onTap: () => pushCardPage<void>(
                     context,
                     (_) => LibraryTracksFolderScreen(
@@ -275,7 +305,9 @@ class LibraryAlbumRelatedShelves extends ConsumerWidget {
                 ),
             ],
           ),
-        if (similar.isNotEmpty)
+        if (similar.isEmpty)
+          null
+        else
           _AlbumShelf(
             key: const ValueKey('album-you-might-also-like'),
             title: l10n.albumYouMightAlsoLike,
@@ -326,50 +358,66 @@ class LibraryAlbumRelatedShelves extends ConsumerWidget {
       entry: album,
       cacheWidth: _decodeWidth(context, size),
     ),
+    onPlay: (context, ref) => playLibraryAlbum(context, ref, album),
     onTap: () => openLibraryAlbum(context, album),
   );
 }
 
-/// Opens a Library album as the Library's album grid does.
-Future<void> openLibraryAlbum(
+/// Plays a Library album from its first song.
+Future<void> playLibraryAlbum(
   BuildContext context,
+  WidgetRef ref,
   LibraryBrowseEntry album,
 ) async {
-  await pushCardPage<void>(
-    context,
-    (_) => album.source == 'mixed'
-        ? LibraryMixScreen.album(album: album)
-        : album.source == 'local'
-        ? LocalAlbumScreen(
-            albumName: album.name,
-            artistName: album.artist,
-            coverPath: album.cover,
-            loadTracks: () async => [
-              for (final row
-                  in await LibraryDatabase.instance
-                      .getQueueLocalAlbumTracksByKey(album.key))
-                LocalLibraryItem.fromJson(row),
-            ],
-          )
-        : DownloadedAlbumScreen(
-            albumName: album.name,
-            artistName: album.artist,
-            coverUrl: album.cover,
-          ),
-  );
+  try {
+    await switch (album.source) {
+      'mixed' => playMixedAlbum(ref, album.key),
+      'local' => playLocalAlbum(ref, await _localTracks(album)),
+      _ => playDownloadedAlbum(
+        ref,
+        albumName: album.name,
+        artistName: album.artist,
+      ),
+    };
+  } catch (error) {
+    if (context.mounted) showCannotOpenFileSnackBar(context, error);
+  }
 }
+
+Future<List<LocalLibraryItem>> _localTracks(LibraryBrowseEntry album) async => [
+  for (final row
+      in await LibraryDatabase.instance.getQueueLocalAlbumTracksByKey(
+        album.key,
+      ))
+    LocalLibraryItem.fromJson(row),
+];
+
+/// Opens a Library album as the Library's album grid does.
+Future<void> openLibraryAlbum(BuildContext context, LibraryBrowseEntry album) =>
+    tvRoom(context)
+    ? openTvCollection(context, TvAlbumCollection(album)).popped
+    : pushCardPage<void>(context, (_) => libraryAlbumPage(album));
+
+/// Also used by Go to Album, which opens in the player's preferred navigator.
+Widget libraryAlbumPage(LibraryBrowseEntry album) => switch (album.source) {
+  'mixed' => LibraryMixScreen.album(album: album),
+  'local' => LocalAlbumScreen(
+    albumName: album.name,
+    artistName: album.artist,
+    coverPath: album.cover,
+    loadTracks: () => _localTracks(album),
+  ),
+  _ => DownloadedAlbumScreen(
+    albumName: album.name,
+    artistName: album.artist,
+    coverUrl: album.cover,
+    sampleFile: album.samplePath,
+  ),
+};
 
 int _decodeWidth(BuildContext context, double size) {
   final pixels = (size * MediaQuery.devicePixelRatioOf(context)).round();
   return ((pixels + 63) ~/ 64) * 64;
-}
-
-class _NoShelves extends StatelessWidget {
-  const _NoShelves();
-
-  @override
-  Widget build(BuildContext context) =>
-      const SliverToBoxAdapter(child: SizedBox.shrink());
 }
 
 class _ShelfItem {
@@ -380,7 +428,11 @@ class _ShelfItem {
     required this.semanticLabel,
     required this.cover,
     required this.onTap,
+    this.onPlay,
   });
+
+  /// Plays it from the button on a computer's cover, null without one.
+  final Future<void> Function(BuildContext context, WidgetRef ref)? onPlay;
 
   final String id;
   final String title;
@@ -390,29 +442,35 @@ class _ShelfItem {
   final VoidCallback onTap;
 }
 
+/// Each shelf opens in its own place once its albums are known.
 class _ShelvesSliver extends StatelessWidget {
-  const _ShelvesSliver({required this.shelves});
+  const _ShelvesSliver({this.shelves = const [null]});
 
-  final List<Widget> shelves;
+  final List<Widget?> shelves;
 
   @override
-  Widget build(BuildContext context) {
-    if (shelves.isEmpty) return const _NoShelves();
-    return SliverToBoxAdapter(
-      child: Padding(
-        padding: const EdgeInsets.only(top: 8),
-        child: Column(
-          crossAxisAlignment: CrossAxisAlignment.stretch,
-          children: shelves,
+  Widget build(BuildContext context) => SliverToBoxAdapter(
+    child: Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        LatePart(
+          child: shelves.every((shelf) => shelf == null)
+              ? null
+              : const SizedBox(height: 8),
         ),
-      ),
-    );
-  }
+        for (final shelf in shelves) LatePart(child: shelf),
+      ],
+    ),
+  );
 }
 
 /// Cover geometry of the shelves: the artist page's album rows in Material,
 /// Home's shelf covers in Mornye.
 ({double cover, double gap, double radius}) _geometry(BuildContext context) {
+  // A Material phone shelf card: 148 dp covers, radius 16, 12 dp apart.
+  if (!context.isMornye && !isDesktopPlatform) {
+    return (cover: 148.0, gap: 12.0, radius: 16.0);
+  }
   if (!context.isMornye) {
     return (
       cover: artistAlbumTileSize(context),
@@ -456,8 +514,9 @@ class _AlbumShelf extends StatelessWidget {
     final mornye = context.isMornye;
     // Headings line up with the footer and the suggestions heading; Mornye
     // covers with the heading, Material covers with the song cards' edge.
-    final titleStart = inset + connectedRunTitleInset;
-    final edge = mornye ? titleStart : inset + context.tokens.gapLg;
+    final edge =
+        inset +
+        (mornye ? connectedRunTitleInset : PageColumn.marginOf(context));
     final geometry = _geometry(context);
     final styles = _CaptionStyles.of(context);
     final hasSubtitle = items.any((item) => item.subtitle != null);
@@ -473,10 +532,11 @@ class _AlbumShelf extends StatelessWidget {
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
         Padding(
+          // The heading stands over the first cover.
           padding: EdgeInsetsDirectional.fromSTEB(
-            titleStart,
+            edge,
             24,
-            mornye ? titleStart : inset + 8,
+            mornye ? edge : edge - 8,
             mornye ? 8 : 4,
           ),
           child: _ShelfHeading(
@@ -525,7 +585,11 @@ class _CaptionStyles {
               color: colors.onSurface,
               // Small regular type under a cover in Mornye, as on Home.
               fontSize: mornye ? 13 : null,
-              fontWeight: mornye ? FontWeight.w400 : FontWeight.w500,
+              fontWeight: mornye
+                  ? FontWeight.w400
+                  : isDesktopPlatform
+                  ? FontWeight.w500
+                  : FontWeight.w600,
             ),
       ),
       coverCaptionStyle(
@@ -576,10 +640,12 @@ class _ShelfHeading extends StatelessWidget {
             ),
     );
     final onShowAll = this.onShowAll;
+    // A Material phone links with a chevron after the title, as Mornye does.
+    final materialPhone = !context.isMornye && !isDesktopPlatform;
     if (onShowAll == null) {
       return Semantics(header: true, child: heading);
     }
-    if (!context.isMornye) {
+    if (!context.isMornye && !materialPhone) {
       return Row(
         children: [
           Expanded(child: Semantics(header: true, child: heading)),
@@ -607,19 +673,29 @@ class _ShelfHeading extends StatelessWidget {
         excludeSemantics: true,
         child: MouseRegion(
           cursor: SystemMouseCursors.click,
-          child: GestureDetector(
+          child: TvTapTarget(
             behavior: HitTestBehavior.opaque,
             onTap: onShowAll,
             child: ConstrainedBox(
-              constraints: const BoxConstraints(minHeight: 44),
+              constraints: BoxConstraints(minHeight: materialPhone ? 48 : 44),
               child: Row(
                 mainAxisSize: MainAxisSize.min,
-                spacing: desktop ? 1 : 4,
+                spacing: desktop
+                    ? 1
+                    : materialPhone
+                    ? 2
+                    : 4,
                 children: [
                   Flexible(child: heading),
                   Icon(
-                    mornyeArrowForward,
-                    size: desktop ? 16 : 17,
+                    materialPhone
+                        ? Icons.chevron_right_rounded
+                        : mornyeArrowForward,
+                    size: desktop
+                        ? 16
+                        : materialPhone
+                        ? 24
+                        : 17,
                     color: colors.onSurfaceVariant,
                   ),
                 ],
@@ -663,7 +739,16 @@ class _ShelfCard extends StatelessWidget {
                   borderRadius: radius,
                   child: item.cover(context, size),
                 ),
-                DesktopCoverHover(borderRadius: radius),
+                if (item.onPlay case final play? when isDesktopPlatform)
+                  Consumer(
+                    builder: (context, ref, _) => DesktopCoverHover(
+                      borderRadius: radius,
+                      playTooltip: context.l10n.tooltipPlay,
+                      onPlay: () => play(context, ref),
+                    ),
+                  )
+                else
+                  DesktopCoverHover(borderRadius: radius),
               ],
             ),
           ),
@@ -697,13 +782,21 @@ class _ShelfCard extends StatelessWidget {
         child: context.isMornye
             ? MouseRegion(
                 cursor: SystemMouseCursors.click,
-                child: GestureDetector(
+                child: TvTapTarget(
                   behavior: HitTestBehavior.opaque,
                   onTap: item.onTap,
                   child: body,
                 ),
               )
-            : InkWell(onTap: item.onTap, borderRadius: radius, child: body),
+            // A phone's card gives under a press, as Home's shelf tiles do.
+            : PhonePressable(
+                builder: (context, pressed) => InkWell(
+                  onTap: item.onTap,
+                  onHighlightChanged: pressed,
+                  borderRadius: radius,
+                  child: body,
+                ),
+              ),
       ),
     );
   }
@@ -739,60 +832,6 @@ class _CatalogCover extends StatelessWidget {
         ),
         errorWidget: (context, _, _) => fallback,
       ),
-    );
-  }
-}
-
-/// A playlist's cover as the playlist picker draws it: its own picture,
-/// else its first song's cover where this device can load it.
-class _PlaylistCover extends ConsumerWidget {
-  const _PlaylistCover({required this.playlist, required this.size});
-
-  final UserPlaylistCollection playlist;
-  final double size;
-
-  @override
-  Widget build(BuildContext context, WidgetRef ref) {
-    final colors = Theme.of(context).colorScheme;
-    final cacheWidth = _decodeWidth(context, size);
-    Widget fallback(BuildContext context) => ColoredBox(
-      color: colors.surfaceContainerHighest,
-      child: Center(
-        child: AppIcon.adaptive(
-          Icons.queue_music,
-          size: 40,
-          color: colors.onSurfaceVariant,
-        ),
-      ),
-    );
-    final custom = playlist.coverImagePath;
-    if (custom != null && custom.isNotEmpty) {
-      return Image.file(
-        File(custom),
-        fit: BoxFit.cover,
-        cacheWidth: cacheWidth,
-        filterQuality: FilterQuality.low,
-        errorBuilder: (context, _, _) => fallback(context),
-      );
-    }
-    final first = playlist.previewCover;
-    final cover = collectionCoverIsPortable(first) || playlist.trackCount == 0
-        ? first
-        : ref
-              .watch(
-                playlistCoverProvider((
-                  id: playlist.id,
-                  cover: first,
-                  updatedAt: null,
-                )),
-              )
-              .maybeWhen(data: (cover) => cover, orElse: () => first);
-    if (cover == null || cover.isEmpty) return fallback(context);
-    return LocalOrNetworkCoverImage(
-      url: cover,
-      localCacheWidth: cacheWidth,
-      networkCacheWidth: cacheWidth,
-      placeholder: fallback,
     );
   }
 }

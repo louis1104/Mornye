@@ -3,22 +3,21 @@
 
 import PackageDescription
 
-// FFmpeg 8.1.3 audio prebuilt binaries.
+// FFmpeg 9.1 audio prebuilt binaries.
 // Each zip contains one combined XCFramework with ios-arm64 (arm64e dropped, #164),
 // ios-arm64_x86_64-simulator and macos-arm64_x86_64 slices, each with its dSYM.
-// URLs and checksums are regenerated on every native FFmpeg release
-// (see scripts/build_spm_artifacts.sh).
-let ffmpegTag = "8.1.3-audio"
+// URLs and checksums are regenerated on every native FFmpeg release.
+let ffmpegTag = "9.1.1-audio"
 let ffmpegBase = "https://github.com/sk3llo/ffmpeg_kit_flutter/releases/download/\(ffmpegTag)"
 let ffmpegLibs: [(name: String, checksum: String)] = [
-    ("ffmpegkit", "b87de3a18b44d0f09c3958b422b6e7a685bc000d93c24b2281cbca059987cb4c"),
-    ("libavcodec", "ec32e875dfaebaaf62dd7bdc8fe35c7ac1fdbb4d73be4e2a88e0b8aeefc8f568"),
-    ("libavdevice", "d23104d50fbb4dba52a91297b487234b9e245c7070affd5e1d78bef32e971334"),
-    ("libavfilter", "1566b4fec0c6cf5f70b65d8dcefd98d0fc53dcbcc950517de84412a708b176d4"),
-    ("libavformat", "82fb5d5c305fb1fbdbe9d0c5b4f2f7e0c8f9b7dd2a50872f4a4e3cd1351e66ad"),
-    ("libavutil", "793968cd21fbdf794597b48de443aafc394658fe75e41d03c0a0790b7215241b"),
-    ("libswresample", "a50f75df11b4c823b0a2cd13414cb28ad51c1d2fc88f7a1a911f8e10ac72e1b0"),
-    ("libswscale", "906abbe0cff98373a136de0502c614e2a63925ed879951d1b70b9cec28c3ddf8"),
+    ("ffmpegkit", "d8f4af2e71ec84ca0c5faf98cb68d54b97e9d27072e8d1abbe79bb94339f027f"),
+    ("libavcodec", "1764afa94c73f8f913356750f783b038edf49e06dc8562793d84af31a3c8923e"),
+    ("libavdevice", "8b451927e86af27f528bce8008120ad145ba56b308a0cacc6476cf259dc856d7"),
+    ("libavfilter", "ddeaab0ee73c166a137c8ef46f9de5b6ec0512e4800dbf558232dd5f45514074"),
+    ("libavformat", "e04e9fc7bd56152787096a7dee62be3f3c3640861a786d5b27351b78a707a6c7"),
+    ("libavutil", "427958072bce605f73d6521047d14b173f4049a38142d1da49d390cfdbbedcd5"),
+    ("libswresample", "e7d8fa4a59613db80dca7cbe3dfbd57ddc22d4a5b66c46c85f3a037e28bd1ab6"),
+    ("libswscale", "0b29a8b662eae22291da40bff6ab1ea2f5465722649b3ce073d6a3227a5b9ac1"),
 ]
 
 let package = Package(

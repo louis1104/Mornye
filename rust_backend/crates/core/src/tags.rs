@@ -3,6 +3,8 @@
 
 mod comments;
 mod containers;
+mod dolby;
+mod dsd;
 mod file;
 mod id3;
 mod library;
@@ -21,8 +23,8 @@ pub use separators::format_metadata_tag_value;
 use serde::Serialize;
 use std::io::{self, BufReader, Read, Seek, SeekFrom};
 pub use write::{
-    embed_flac_metadata, rewrite_ac4_config, rewrite_ac4_metadata, rewrite_audio_tags,
-    rewrite_flac_tags_if_changed, rewrite_m4a_freeform,
+    embed_flac_download, embed_flac_metadata, rewrite_ac4_config, rewrite_ac4_metadata,
+    rewrite_audio_tags, rewrite_flac_tags_if_changed, rewrite_m4a_freeform, split_artists,
 };
 
 // Readers must accept the tag blocks our native writers can produce.
@@ -73,9 +75,59 @@ fn read_container_format<'a>(
 
 /// The container a file's bytes begin with, for names that cannot be trusted:
 /// "flac" (also behind an ID3v2 tag, as the FLAC tag writer accepts), "m4a",
-/// "mp3", or "" for anything else.
+/// "mp3", "opus" (Ogg Opus), or "" for anything else.
 pub fn sniff_container(reader: &mut (impl Read + Seek)) -> Result<&'static str, String> {
-    let mut header = [0; 10];
+    // Keep the narrower set understood by download finalization and writers.
+    Ok(match audio_signature(reader)? {
+        format @ ("flac" | "m4a" | "mp3") => format,
+        "ogg" => {
+            // Ogg also carries other codecs. Only inspect the identification
+            // packet, never the following comment packet with its artwork.
+            let packets = ogg_packets(reader, 1, 1).unwrap_or_default();
+            reader.rewind().map_err(|error| error.to_string())?;
+            match packets.as_slice() {
+                [id] if id.len() >= 19 && id.starts_with(b"OpusHead") && id[9] != 0 => "opus",
+                _ => "",
+            }
+        }
+        _ => "",
+    })
+}
+
+/// Choose a reader, never a writer, by content. A signature alone does not
+/// establish that the stream is readable. The container parser must succeed.
+fn metadata_container<'a>(
+    reader: &mut (impl Read + Seek),
+    extension: &'a str,
+) -> Result<&'a str, String> {
+    Ok(match audio_signature(reader)? {
+        "ogg" if extension == "opus" => "opus",
+        "m4a" if extension == "mp4" => "mp4",
+        "" => match extension {
+            "alac" => "m4a",
+            "oga" => "ogg",
+            "wave" => "wav",
+            other => other,
+        },
+        format => format,
+    })
+}
+
+/// A failed tag read is recoverable only if the stream itself was identified.
+/// Apply the same rule to a file descriptor and to a remote range reader.
+fn readable_without_tags(format: &str, quality: &crate::media::AudioQuality) -> bool {
+    quality.sample_rate > 0
+        && match format {
+            "mp3" | "adts" => quality.bitrate > 0,
+            "m4a" | "mp4" | "aac" => !quality.codec.is_empty(),
+            "wav" | "aiff" | "aif" | "aifc" => quality.total_samples > 0,
+            "wv" => true,
+            _ => false,
+        }
+}
+
+fn audio_signature(reader: &mut (impl Read + Seek)) -> Result<&'static str, String> {
+    let mut header = [0; 12];
     let length = read_prefix(reader, 0, &mut header)?;
     let mut start = [0; 4];
     let found = match id3::v2_tag_length(&header[..length]) {
@@ -93,6 +145,20 @@ pub fn sniff_container(reader: &mut (impl Read + Seek)) -> Result<&'static str, 
     } else if found >= 2 && start[0] == 0xff && start[1] & 0xe6 == 0xe2 {
         // MPEG audio Layer III. ADTS shares the sync word with layer 0.
         "mp3"
+    } else if found >= 2 && crate::media::is_adts_frame(&start) {
+        "adts"
+    } else if header.starts_with(b"OggS") {
+        "ogg"
+    } else if header.starts_with(b"wvpk") {
+        "wv"
+    } else if start.starts_with(&[0x0b, 0x77]) {
+        "ac3"
+    } else if matches!(&start[..2], [0xac, 0x40 | 0x41]) {
+        "ac4"
+    } else if header.starts_with(b"RIFF") && &header[8..] == b"WAVE" {
+        "wav"
+    } else if header.starts_with(b"FORM") && matches!(&header[8..], b"AIFF" | b"AIFC") {
+        "aiff"
     } else {
         ""
     };
@@ -289,6 +355,9 @@ fn read_tags_with_quality(
     let format = read_container_format(&mut reader, format)?;
     let result = match format {
         "flac" => containers::flac_with_options(&mut reader, cover, quality),
+        "ac3" | "ec3" | "eac3" | "ac4" if let Some(quality) = quality => {
+            dolby::read(&mut reader, cover, quality)
+        }
         "m4a" | "mp4" | "aac" => match cover {
             Some(cover) => mp4::read_with_cover(&mut reader, cover),
             None => mp4::read(&mut reader),
@@ -376,12 +445,23 @@ mod tests {
     #[test]
     fn sniff_container_reads_the_bytes_instead_of_the_name() {
         let tag = b"ID3\x04\0\0\0\0\0\x02\0\0";
+        let ogg = |packet: &[u8]| {
+            let mut page = b"OggS\0\x02".to_vec();
+            page.resize(26, 0);
+            page.extend_from_slice(&[1, packet.len() as u8]);
+            page.extend_from_slice(packet);
+            page
+        };
         for (bytes, expected) in [
             (b"fLaC\x80\0\0\x22".to_vec(), "flac"),
             ([tag.as_slice(), b"fLaC"].concat(), "flac"),
             (b"\0\0\0\x18ftypM4A ".to_vec(), "m4a"),
             (b"\xff\xfb\x90\x00".to_vec(), "mp3"),
             ([tag.as_slice(), b"\xff\xf3\x90\x00"].concat(), "mp3"),
+            (ogg(b"OpusHead\x01\x02\x38\x01\x80\xbb\0\0\0\0\0"), "opus"),
+            (ogg(b"OpusHead"), ""),
+            (ogg(b"\x01vorbis identification"), ""),
+            (b"OggS".to_vec(), ""),
             // ADTS AAC and text bodies are neither FLAC nor MP3.
             (b"\xff\xf1\x50\x80".to_vec(), ""),
             (b"<!DOCTYPE html>".to_vec(), ""),
@@ -476,9 +556,12 @@ mod tests {
         let audio = track(b"soun", b"mp4a", 2, 119_055);
         let video = track(b"vide", b"avc1", 2, 0);
         let poster = track(b"vide", b"avc1", 1, 0);
+        let empty = track(b"vide", b"avc1", 0, 0);
+        let vp9 = track(b"vide", b"vp09", 1, 0);
         let picture = track(b"vide", b"jpeg", 1, 0);
         for (path, hint, allow_poster) in [
             ("recording.mp4", "", false),
+            ("recording.mp3", "", false),
             ("recording.m4a", "", true),
             ("content://provider/document/42", "song.M4A", true),
         ] {
@@ -494,6 +577,23 @@ mod tests {
                     119,
                 ),
                 ([poster.clone(), audio.clone()].concat(), !allow_poster, 119),
+                ([audio.clone(), empty.clone()].concat(), !allow_poster, 119),
+                ([vp9.clone(), audio.clone()].concat(), !allow_poster, 119),
+                (
+                    [audio.clone(), track(b"vide", b"av01", 1, 0)].concat(),
+                    !allow_poster,
+                    119,
+                ),
+                (
+                    [audio.clone(), track(b"vide", b"vp09", 2, 0)].concat(),
+                    true,
+                    119,
+                ),
+                (
+                    [audio.clone(), empty.clone(), atom(b"mvex", &[])].concat(),
+                    true,
+                    119,
+                ),
                 (
                     [audio.clone(), track(b"vide", b"avc3", 1, 0)].concat(),
                     !allow_poster,
@@ -512,6 +612,8 @@ mod tests {
                 (video.clone(), true, 0),
                 (picture.clone(), true, 0),
                 (poster.clone(), true, 0),
+                (vp9.clone(), true, 0),
+                (empty.clone(), true, 0),
             ] {
                 let bytes = [
                     atom(b"ftyp", b"isom\0\0\0\0"),
@@ -522,7 +624,12 @@ mod tests {
                 let mut reader = Cursor::new(&bytes);
                 let scan =
                     read_library_metadata(&mut reader, path, hint, "", 0, &|| Ok(())).unwrap();
-                let full = read_file_metadata(&mut reader, path, hint, &|| Ok(())).unwrap();
+                let full = if path == "recording.mp3" {
+                    read_file_metadata_with_cover(&mut reader, path, hint, None, &|| Ok(()))
+                        .unwrap()
+                } else {
+                    read_file_metadata(&mut reader, path, hint, &|| Ok(())).unwrap()
+                };
                 assert_eq!(full["isVideo"].as_bool().unwrap_or(false), is_video);
                 if is_video {
                     assert_eq!(scan, serde_json::json!({"isVideo": true}));

@@ -688,6 +688,20 @@ pub(crate) static METHODS: &[Entry] = &[
         c.rt.watcher.stop();
         Ok(Reply::null())
     }),
+    pool("localPlayerStart", |c, a| {
+        null(
+            c.rt.local_player
+                .start(&a.string("digest", ""), &a.string("session", "")),
+        )
+    }),
+    pool("localPlayerStop", |c, _| {
+        c.rt.local_player.stop();
+        Ok(Reply::null())
+    }),
+    inline("localPlayerReply", |c, a| {
+        c.rt.local_player.reply(a.value());
+        Ok(Reply::null())
+    }),
     // Desktop only: the Mornye Link server (link.rs, LINK_CONTRACT.md 6).
     pool("linkStart", |c, a| c.rt.link.start(&c.rt.config, a)),
     pool("linkStop", |c, _| {
@@ -705,14 +719,35 @@ pub(crate) static METHODS: &[Entry] = &[
     }),
     pool("linkDevices", |c, _| c.rt.link.devices(&c.rt.config)),
     pool("linkRevoke", |c, a| c.rt.link.revoke(&c.rt.config, a)),
+    pool("linkSetPermissions", |c, a| {
+        c.rt.link.set_permissions(&c.rt.config, a)
+    }),
     pool("linkCreateKey", |c, a| c.rt.link.create_key(a)),
     pool("linkReply", |c, a| c.rt.link.reply(a)),
     pool("linkSend", |c, a| c.rt.link.send(a)),
+    pool("linkSetTrustNetwork", |c, a| c.rt.link.set_trust_network(a)),
+    pool("linkAnswerPairRequest", |c, a| {
+        c.rt.link.answer_pair_request(a)
+    }),
     pool("linkEmbeddedPictures", |c, a| {
         c.rt.link.embedded_pictures(a)
     }),
     // Desktop only: Google Cast output (cast.rs).
     pool("castCall", |c, a| c.rt.cast.call(a)),
+    // Desktop only: the parts of the song that plays (song_parts.rs).
+    pool("songPartsStart", |c, a| {
+        c.rt.song_parts.start(c.rt.config.ffmpeg_path.clone(), a)
+    }),
+    inline("songPartsReach", |c, a| c.rt.song_parts.reach(a)),
+    inline("songPartsRead", |c, a| c.rt.song_parts.read(a)),
+    inline("songPartsPlayWhole", |c, a| {
+        c.rt.song_parts.play_whole(a);
+        Ok(Reply::null())
+    }),
+    pool("songPartsStop", |c, a| {
+        c.rt.song_parts.stop(a);
+        Ok(Reply::null())
+    }),
 ];
 
 fn table() -> &'static HashMap<&'static str, &'static Entry> {
@@ -829,7 +864,7 @@ fn extension_request(c: &Ctx<'_>, a: &Args) -> CallResult {
             Some(lease),
         ));
     }
-    text(manager.get_extension_home_feed_json(extension_id, Some(lease)))
+    text(manager.get_extension_home_feed_json(extension_id, a.string("options", ""), Some(lease)))
 }
 
 fn edit_file_metadata(c: &Ctx<'_>, a: &Args) -> CallResult {

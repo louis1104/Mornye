@@ -205,6 +205,15 @@ impl Volume {
         if min >= max || min > -40 * 256 {
             return Err("USB volume cannot provide startup attenuation".into());
         }
+        let step = i32::from(ranges[0][0].step);
+        let step_db = (step > 0
+            && (i32::from(max) - i32::from(min)) % step == 0
+            && ranges.iter().all(|r| {
+                r.len() == 1
+                    && i32::from(r[0].step) == step
+                    && (i32::from(min) - i32::from(r[0].min)) % step == 0
+            }))
+        .then_some(f64::from(step) / 256.0);
         let mut volume = Self {
             feature,
             ranges,
@@ -213,6 +222,7 @@ impl Volume {
                 min_db: min as f64 / 256.0,
                 max_db: max as f64 / 256.0,
                 current_db: current as f64 / 256.0,
+                step_db,
                 restore_limit_db: restore_limit as f64 / 256.0,
             },
         };
@@ -231,6 +241,19 @@ impl Volume {
         }
         let target = (db.min(self.snapshot.max_db) * 256.0).floor() as i32;
         self.set_targets(control, &vec![target; self.feature.channels.len()])
+    }
+
+    /// Pausing cancels transfers but leaves the streaming alternate active.
+    /// Turn it off at the playback level while we still own the control interface.
+    pub fn restore_after_stop<C: Control>(
+        mut self,
+        control: &mut C,
+        db: f64,
+        deactivate: impl FnOnce(&mut C) -> Result<(), String>,
+    ) -> Result<(), String> {
+        deactivate(control)?;
+        self.set(control, db)?;
+        Ok(())
     }
 
     fn set_targets(
@@ -330,6 +353,34 @@ mod tests {
         assert_eq!(Volume::open(&io, f).unwrap().snapshot().current_db, -70.0);
     }
     #[test]
+    fn restore_waits_for_stream_deactivation_and_skips_failed_stops() {
+        for stopped in [false, true] {
+            let mut io = Fake {
+                db: Cell::new(-6 * 256),
+                mismatch: false,
+            };
+            let feature = Feature {
+                unit: 2,
+                interface: 0,
+                uac2: true,
+                channels: vec![0],
+            };
+            let volume = Volume::open(&io, feature).unwrap();
+            let original = volume.snapshot().restore_limit_db;
+            let result = volume.restore_after_stop(&mut io, original, |io| {
+                assert_eq!(io.db.get(), -40 * 256);
+                if stopped {
+                    Ok(())
+                } else {
+                    Err("still active".into())
+                }
+            });
+            assert_eq!(result.is_ok(), stopped);
+            assert_eq!(io.db.get(), if stopped { -6 * 256 } else { -40 * 256 });
+        }
+    }
+
+    #[test]
     fn failed_readback_cannot_report_safe_volume() {
         let io = Fake {
             db: Cell::new(0),
@@ -415,6 +466,7 @@ mod tests {
         let mut volume = Volume::open(&control, feature(&raw, 0, 1, 2).unwrap()).unwrap();
         assert_eq!(volume.snapshot().current_db, -40.0);
         assert_eq!(volume.set(&control, -23.1).unwrap().current_db, -23.5);
+        assert_eq!(volume.snapshot().step_db, Some(0.5));
         assert!(volume.set(&control, f64::NAN).is_err());
         assert!(volume.set(&control, 2.0).is_err());
     }

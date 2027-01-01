@@ -6,8 +6,9 @@ import 'package:flutter/foundation.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 import 'package:mornye/models/theme_settings.dart';
-import 'package:mornye/providers/theme_provider.dart';
+import 'package:mornye/providers/lyrics_output_offset_provider.dart';
 import 'package:mornye/services/history_database.dart';
+import 'package:mornye/services/lyrics_output.dart';
 import 'package:mornye/utils/logger.dart';
 
 final _log = AppLogger('SongLyricsOffsets');
@@ -164,6 +165,7 @@ class SongLyricsOffsetsNotifier
       } else {
         await prefs.setString(kSongLyricsOffsetsKey, _encode(snapshot));
       }
+      lyricsTimingSaves.value++;
     } catch (error) {
       _log.w('Could not save song lyric offsets: $error');
     }
@@ -245,9 +247,9 @@ final songLyricsOffsetMsProvider = Provider.autoDispose.family<int, String>(
 );
 
 /// The offset synced lyrics of the song under [key] are drawn with: the
-/// app-wide offset plus the song's own.
+/// playing output's (or the app-wide) offset plus the song's own.
 final lyricsOffsetMsForSongProvider = Provider.autoDispose.family<int, String>(
   (ref, key) =>
-      ref.watch(themeProvider.select((theme) => theme.lyricsOffsetMs)) +
+      ref.watch(lyricsOutputOffsetMsProvider) +
       ref.watch(songLyricsOffsetMsProvider(key)),
 );

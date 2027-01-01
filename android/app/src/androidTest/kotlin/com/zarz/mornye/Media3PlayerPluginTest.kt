@@ -1,18 +1,25 @@
 package com.zarz.mornye
 
+import android.media.audiofx.AudioEffect
 import android.os.Handler
 import android.os.Looper
 import android.os.ParcelFileDescriptor
+import android.os.SystemClock
 import android.util.Log
 import androidx.annotation.OptIn
 import androidx.media3.common.C
 import androidx.media3.common.Format
+import androidx.media3.common.MediaItem
 import androidx.media3.common.MimeTypes
+import androidx.media3.common.Player
+import androidx.media3.common.audio.AudioProcessor
 import androidx.media3.common.util.UnstableApi
 import androidx.media3.decoder.ffmpeg.FfmpegLibrary
+import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.exoplayer.audio.AudioSink
 import androidx.media3.exoplayer.audio.DefaultAudioSink
 import androidx.test.ext.junit.runners.AndroidJUnit4
+import androidx.test.filters.SdkSuppress
 import androidx.test.platform.app.InstrumentationRegistry
 import io.flutter.embedding.engine.plugins.FlutterPlugin.FlutterPluginBinding
 import io.flutter.plugin.common.BinaryMessenger
@@ -35,6 +42,26 @@ import org.junit.Assert.*
 import org.junit.Before
 import org.junit.Test
 import org.junit.runner.RunWith
+
+/** Both engines use a real session effect. Inspect that session only. */
+internal fun awaitSessionEffect(session: Int, expected: Boolean) {
+    val deadline = SystemClock.elapsedRealtime() + 2000
+    val effectType = AudioEffect.EFFECT_TYPE_DYNAMICS_PROCESSING.toString()
+    val automation = InstrumentationRegistry.getInstrumentation().uiAutomation
+    do {
+        val output = automation.executeShellCommand("dumpsys media.audio_flinger")
+        val dump = ParcelFileDescriptor.AutoCloseInputStream(output).bufferedReader().use { it.readText() }
+        var inSession = false
+        val present = dump.lineSequence().any { line ->
+            if ("effects for session" in line) inSession = line.trimEnd().endsWith(" $session")
+            if (line.startsWith("Output thread")) inSession = false
+            inSession && line.contains(effectType, ignoreCase = true)
+        }
+        if (present == expected) return
+        Thread.sleep(40)
+    } while (SystemClock.elapsedRealtime() < deadline)
+    fail("Expected session $session to have dynamics processing: $expected")
+}
 
 /** Drives the media3 channel the way the Dart deck does, with real audio. */
 @RunWith(AndroidJUnit4::class)
@@ -213,12 +240,14 @@ class Media3PlayerPluginTest {
         assertEquals(duration, (call("getDuration").success() as Number).toLong())
         call("play").success()
         awaitState("playing")
+        assertEquals(true, call("isPlaying").success())
         Thread.sleep(500)
         assertTrue("Position must advance", position() > 200)
         call("seek", mapOf("positionMs" to 2000)).success()
         assertEquals(2000.0, position().toDouble(), 100.0)
         call("pause").success()
         awaitState("paused")
+        assertEquals(false, call("isPlaying").success())
         val paused = position()
         Thread.sleep(300)
         assertEquals(paused, position())
@@ -244,13 +273,7 @@ class Media3PlayerPluginTest {
         val arguments = InstrumentationRegistry.getArguments()
         val sample = arguments.getString("dolbySample")
         val file = if (sample != null) File(context.cacheDir, sample) else {
-            val encoded = File(files, "surround.m4a")
-            val result = NativeDownloadFinalizer.runFFmpegArguments(arrayOf(
-                "-v", "error", "-f", "lavfi", "-i", "sine=frequency=440:sample_rate=48000",
-                "-t", "2", "-ac", "6", "-c:a", "eac3", "-f", "mp4", "-y", encoded.path,
-            ))
-            assertTrue(result.second, result.first)
-            encoded
+            encodeDolby("surround.m4a", "-f", "mp4", seconds = 2)
         }
         create()
         setSource(file)
@@ -263,6 +286,74 @@ class Media3PlayerPluginTest {
         arguments.getString("expectedOutputChannels")?.let { count ->
             assertTrue(messenger.outputTrace, messenger.outputTrace.contains(", $count ch,"))
         }
+    }
+
+    @Test fun rawDolbySeeksWhilePlayingAndPaused() {
+        val sample = InstrumentationRegistry.getArguments().getString("dolbySeekSample")
+        val file = if (sample != null) File(context.cacheDir, sample) else {
+            encodeDolby("surround.eac3", "-f", "eac3")
+        }
+        create()
+        call("setVolume", mapOf("volume" to 0.0)).success()
+        setSource(file)
+        checkDolbySeeks()
+    }
+
+    @Test fun unindexedDolbyFragmentsSeekThroughDescriptor() {
+        val file = encodeDolby(
+            "surround.m4a", "-f", "mp4", "-movflags", "+delay_moov+default_base_moof+skip_trailer",
+            "-frag_duration", "2000000",
+        )
+        create()
+        call("setVolume", mapOf("volume" to 0.0)).success()
+        ParcelFileDescriptor.open(file, ParcelFileDescriptor.MODE_READ_ONLY).use { lease ->
+            call("setSource", mapOf("uri" to "/proc/self/fd/${lease.fd}", "isLocal" to true)).success()
+        }
+        checkDolbySeeks()
+    }
+
+    @Test fun dolbySeeksPastTheFirstSegmentIndexes() {
+        val file = encodeDolby(
+            "segments.m4a", "-f", "mp4", "-movflags", "+delay_moov+default_base_moof+dash+skip_trailer",
+            "-frag_duration", "2000000",
+        )
+        create()
+        call("setVolume", mapOf("volume" to 0.0)).success()
+        setSource(file)
+        checkDolbySeeks()
+    }
+
+    private fun encodeDolby(name: String, vararg muxer: String, seconds: Int = 90): File {
+        val encoded = File(files, name)
+        val result = NativeDownloadFinalizer.runFFmpegArguments(arrayOf(
+            "-v", "error", "-f", "lavfi", "-i", "sine=frequency=440:sample_rate=48000",
+            "-t", seconds.toString(), "-ac", "6", "-c:a", "eac3", *muxer, "-y", encoded.path,
+        ))
+        assertTrue(result.second, result.first)
+        return encoded
+    }
+
+    private fun checkDolbySeeks() {
+        fun expectPlaybackAfter(target: Long) {
+            // Wait past the player's one second position extrapolation.
+            val deadline = SystemClock.elapsedRealtime() + 5000
+            while (position() < target + 1200 && SystemClock.elapsedRealtime() < deadline) Thread.sleep(50)
+            val heard = position()
+            assertTrue("Seek to $target ms landed at $heard ms", heard in target + 1000..target + 6500)
+        }
+
+        call("play").success()
+        awaitState("playing")
+        expectPlaybackAfter(0)
+        // Beyond the local player's 50 second buffer.
+        call("seek", mapOf("positionMs" to 75000)).success()
+        expectPlaybackAfter(75000)
+        call("pause").success()
+        call("seek", mapOf("positionMs" to 8000)).success()
+        Thread.sleep(350)
+        assertEquals(8000.0, position().toDouble(), 180.0)
+        call("play").success()
+        expectPlaybackAfter(8000)
     }
 
     @Test fun bundledAlacDecoderPlaysAndSeeks() {
@@ -396,6 +487,85 @@ class Media3PlayerPluginTest {
         clear.success()
     }
 
+    @SdkSuppress(minSdkVersion = 28)
+    @Test fun media3KeepsThePreampWhileRewindingAndReopeningTheOutput() {
+        val session = create()
+        fun field(owner: Any, name: String) =
+            owner.javaClass.getDeclaredField(name).apply { isAccessible = true }.get(owner)
+        val worker = field(plugin, "worker") as Handler
+        fun volume(): Float {
+            val read = FutureTask {
+                val players = field(plugin, "players") as Map<*, *>
+                (field(requireNotNull(players["a"]), "exo") as Player).volume
+            }
+            worker.post(read)
+            return read.get(2, TimeUnit.SECONDS)
+        }
+        val preset = mapOf(
+            "enabled" to true, "inputGain" to -24.0, "gains" to List(5) { 0.0 },
+            "frequencies" to listOf(63.0, 250.0, 1000.0, 4000.0, 16000.0),
+        )
+        fun configure(settings: Map<String, Any?>) {
+            call("setEqualizer", mapOf("configuration" to settings)).success()
+        }
+        call("setVolume", mapOf("volume" to 0.5)).success()
+        configure(preset)
+        val quiet = 0.5f * 0.06309573f
+        assertEquals(quiet, volume(), 0.000001f)
+        setSource(wav("rewind.wav", 8.0))
+        call("play").success()
+        awaitState("playing")
+        awaitSessionEffect(session, false)
+        call("seek", mapOf("positionMs" to 3000)).success()
+        configure(preset + ("gains" to listOf(1.0, -2.0, 0.0, 0.0, 0.0)))
+        awaitSessionEffect(session, true)
+        for (target in listOf(2700, 2400, 2100)) {
+            call("seek", mapOf("positionMs" to target)).success()
+            assertEquals(quiet, volume(), 0.000001f)
+        }
+        call("pause").success()
+        call("seek", mapOf("positionMs" to 1800)).success()
+        call("play").success()
+        awaitState("playing")
+        assertEquals(quiet, volume(), 0.000001f)
+        call("setVolume", mapOf("volume" to 0.25)).success()
+        assertEquals(quiet / 2, volume(), 0.000001f)
+        configure(mapOf("enabled" to false))
+        assertEquals(0.25f, volume(), 0f)
+    }
+
+    @SdkSuppress(minSdkVersion = 28)
+    @Test fun restoredEqualizerFollowsTheOutputAndFlatReleasesTheEffect() {
+        val session = create()
+        call("setVolume", mapOf("volume" to 0.0)).success()
+        val preset = mapOf(
+            "enabled" to true, "gains" to listOf(1.0, -2.0, 0.0, 0.0, 0.0),
+            "frequencies" to listOf(63.0, 250.0, 1000.0, 4000.0, 16000.0),
+        )
+        fun configure(settings: Map<String, Any?>) {
+            assertNull(call("setEqualizer", mapOf("configuration" to settings)).success())
+        }
+        fun awaitEffect(expected: Boolean) = awaitSessionEffect(session, expected)
+
+        configure(preset)
+        awaitEffect(false)
+        setSource(wav("saved-eq.wav", 10.0))
+        call("play").success()
+        awaitState("playing")
+        awaitEffect(true)
+        configure(preset + ("gains" to List(5) { 0.0 }))
+        awaitEffect(false)
+        configure(preset)
+        awaitEffect(true)
+        call("setSpatialAudio", mapOf("enabled" to false)).success()
+        setSource(wav("reopened-eq.wav", 5.0, rate = 48000, bits = 24))
+        call("play").success()
+        awaitState("playing")
+        awaitEffect(true)
+        configure(mapOf("enabled" to false))
+        awaitEffect(false)
+    }
+
     @Test fun rateEqualizerAndHighResolutionOutput() {
         val session = create()
         call("setVolume", mapOf("volume" to 0.2)).success()
@@ -452,12 +622,143 @@ class Media3PlayerPluginTest {
         awaitEvent("state", failOnError = true) { it["state"] == "completed" }
     }
 
-    @Test fun customParametricEqualizerPlaysFlac() {
-        val flac = File(files, "custom-eq.flac")
+    private fun flac(): File = File(files, "gapless-a.flac").apply {
         instrumentation.context.assets.open("gapless-a.flac").use { input ->
-            flac.outputStream().use { input.copyTo(it) }
+            outputStream().use { input.copyTo(it) }
         }
-        playWithCustomEqualizer(flac)
+    }
+
+    @OptIn(UnstableApi::class)
+    @Test fun synchronousFlacSurvivesFourLiveFiltersAndASkip() {
+        val song = MediaItem.fromUri(android.net.Uri.fromFile(flac()))
+        val dsp = ParametricEqualizerDsp()
+        val playing = CountDownLatch(1)
+        val ended = CountDownLatch(1)
+        lateinit var player: ExoPlayer
+        instrumentation.runOnMainSync {
+            val renderers = media3AudioRenderers(
+                context, dsp, Media3PositionClock(), Media3Tuning(synchronousCodec = true),
+            ) { false }
+            player = ExoPlayer.Builder(context, renderers).build()
+            player.addListener(object : Player.Listener {
+                override fun onIsPlayingChanged(isPlaying: Boolean) {
+                    if (isPlaying) playing.countDown()
+                }
+
+                override fun onPlaybackStateChanged(state: Int) {
+                    if (state == Player.STATE_ENDED) ended.countDown()
+                }
+            })
+            player.volume = 0f
+            player.setMediaItems(listOf(song, song))
+            player.prepare()
+            player.play()
+        }
+        try {
+            assertTrue("FLAC did not start", playing.await(5, TimeUnit.SECONDS))
+            val settings = customEqualizer()
+            val filters = settings["filters"] as List<*>
+            for (count in 1..4) {
+                dsp.configure(settings + ("filters" to filters.take(count)))
+                Thread.sleep(80)
+            }
+            assertTrue(dsp.active)
+            instrumentation.runOnMainSync { player.seekToNextMediaItem() }
+            assertTrue("Second FLAC did not finish", ended.await(7, TimeUnit.SECONDS))
+            instrumentation.runOnMainSync {
+                assertNull(player.playerError)
+                assertEquals(1, player.currentMediaItemIndex)
+            }
+        } finally {
+            instrumentation.runOnMainSync { player.release() }
+        }
+    }
+
+    @OptIn(UnstableApi::class)
+    @Test fun mixerConversionForgetsAudioBeforeASeekAndDrainsTheLastBlock() {
+        val tuning = Media3Tuning()
+        val processor = MixerRateProcessor(tuning)
+        val source = AudioProcessor.AudioFormat(96000, 2, C.ENCODING_PCM_16BIT)
+        try {
+            assertEquals(AudioProcessor.AudioFormat.NOT_SET, processor.configure(source))
+            tuning.compatibility = true
+            assertEquals(48000, processor.configure(source).sampleRate)
+            processor.flush(AudioProcessor.StreamMetadata.DEFAULT)
+            val bytes = 9600 * source.bytesPerFrame
+            val before = ByteBuffer.allocateDirect(bytes).order(ByteOrder.nativeOrder())
+            while (before.hasRemaining()) before.putShort(10000)
+            before.flip()
+            processor.queueInput(before)
+            processor.flush(AudioProcessor.StreamMetadata.DEFAULT)
+            processor.queueInput(ByteBuffer.allocateDirect(bytes).order(ByteOrder.nativeOrder()))
+            processor.queueEndOfStream()
+            // Only silence and 16-bit dither may follow the seek.
+            val block = processor.output
+            assertEquals(bytes / 2, block.remaining())
+            while (block.hasRemaining()) assertTrue(block.short.toInt() in -2..2)
+            assertFalse(processor.isEnded)
+            val tail = processor.output
+            assertTrue(tail.hasRemaining())
+            while (tail.hasRemaining()) assertTrue(tail.short.toInt() in -2..2)
+            assertTrue(processor.isEnded)
+        } finally { processor.reset() }
+    }
+
+    @Test fun mixerRetryUsesBundledFlacAndRestoresTheNextOutput() {
+        assertTrue(FfmpegLibrary.supportsFormat(MimeTypes.AUDIO_FLAC))
+        create()
+        call("setVolume", mapOf("volume" to 0.0)).success()
+        call("setOutput", mapOf("bits" to 32, "bufferMs" to 250)).success()
+        val formats = listOf(
+            Triple(16, 44100, 44100),
+            Triple(24, 96000, 48000),
+            Triple(24, 176400, 44100),
+            Triple(24, 192000, 48000),
+        )
+        for ((bits, rate, output) in formats) {
+            val source = wav("input-$rate.wav", 3.0, rate, bits)
+            val encoded = File(files, "retry-$rate.flac")
+            val result = NativeDownloadFinalizer.runFFmpegArguments(arrayOf(
+                "-v", "error", "-i", source.path, "-c:a", "flac", "-y", encoded.path,
+            ))
+            assertTrue(result.second, result.first)
+            messenger.outputTrace = ""
+            call("setSource", mapOf(
+                "uri" to encoded.path, "isLocal" to true, "compatibility" to true,
+            )).success()
+            call("play").success()
+            awaitEvent("trace", failOnError = true) {
+                val message = it["message"].toString()
+                message.startsWith("decoder ffmpeg") && message.endsWith("-flac")
+            }
+            awaitEvent("state", failOnError = true) { it["state"] == "playing" }
+            call("seek", mapOf("positionMs" to 1500)).success()
+            assertEquals(1500.0, position().toDouble(), 200.0)
+            awaitEvent("completed", seconds = 6, failOnError = true)
+            assertTrue(messenger.outputTrace, messenger.outputTrace.startsWith("output 16-bit $output Hz"))
+        }
+        messenger.outputTrace = ""
+        setSource(wav("ordinary.wav", 1.0, rate = 48000, bits = 24))
+        call("play").success()
+        awaitEvent("completed", seconds = 5, failOnError = true)
+        assertTrue(messenger.outputTrace, messenger.outputTrace.startsWith("output float 48000 Hz"))
+    }
+
+    @Test fun seekingNearTheEndOfFlacDrainsAndCanPlayAgain() {
+        create()
+        call("setVolume", mapOf("volume" to 0.0)).success()
+        val duration = requireNotNull(setSource(flac()))
+        repeat(3) {
+            call("play").success()
+            awaitEvent("state", failOnError = true) { it["state"] == "playing" }
+            call("seek", mapOf("positionMs" to duration - 200)).success()
+            awaitEvent("completed", seconds = 5, failOnError = true)
+            awaitEvent("state", failOnError = true) { it["state"] == "completed" }
+        }
+    }
+
+    @Test fun customParametricEqualizerPlaysFlac() {
+        playWithCustomEqualizer(flac())
     }
 
     private fun customEqualizer(): Map<String, Any?> {

@@ -1,3 +1,5 @@
+import 'dart:async';
+
 import 'package:cupertino_ui/cupertino_ui.dart'
     show CupertinoButton, CupertinoColors;
 import 'package:flutter/services.dart';
@@ -10,15 +12,23 @@ import 'package:mornye/screens/artist_screen.dart'
 import 'package:mornye/theme/mornye_theme.dart';
 import 'package:mornye/utils/desktop_platform.dart';
 import 'package:mornye/widgets/app_alert_dialog.dart';
+import 'package:mornye/widgets/app_progress_indicator.dart';
 import 'package:mornye/widgets/batch_progress_dialog.dart';
 import 'package:mornye/widgets/desktop/desktop_alert_panel.dart';
 import 'package:mornye/widgets/desktop/desktop_push_button.dart';
 import 'package:mornye/widgets/expressive_button.dart';
 import 'package:mornye/widgets/mornye_chrome.dart';
+import 'package:mornye/widgets/picture_sheet/picture_sheet.dart';
+
+import 'support/reduced_motion.dart';
 
 late BuildContext _page;
 
-Future<void> _pump(WidgetTester tester, {bool mornye = true}) async {
+Future<void> _pump(
+  WidgetTester tester, {
+  bool mornye = true,
+  Widget body = const SizedBox.expand(),
+}) async {
   tester.view.physicalSize = const Size(1200, 800);
   tester.view.devicePixelRatio = 1;
   addTearDown(tester.view.reset);
@@ -32,7 +42,7 @@ Future<void> _pump(WidgetTester tester, {bool mornye = true}) async {
         home: Builder(
           builder: (context) {
             _page = context;
-            return const Scaffold(body: SizedBox.expand());
+            return Scaffold(body: body);
           },
         ),
       ),
@@ -275,18 +285,90 @@ void main() {
     expect(outcomes.first, outcomes.last);
   }, variant: TargetPlatformVariant.only(TargetPlatform.macOS));
 
+  for (final mornye in [false, true]) {
+    testWidgets('batch progress can be minimized and reopened ($mornye)', (
+      tester,
+    ) async {
+      reduceMotion(tester);
+      await _pump(tester, mornye: mornye, body: const MinimizedBatchList());
+      final shown = find.byType(mornye ? BatchProgressDialog : PictureSheet);
+      final advance = Completer<void>();
+      final release = Completer<void>();
+      final done = BatchProgressDialog.run(
+        context: _page,
+        title: 'Converting',
+        total: 2,
+        canMinimize: true,
+        action: (work) async {
+          work.update(current: 1, detail: 'First');
+          await advance.future;
+          work.update(current: 2, detail: 'Second');
+          await release.future;
+          return work.cancelled;
+        },
+      );
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 450));
+      await tester.tap(find.text('Run in Background'));
+      advance.complete();
+      await tester.pumpAndSettle();
+      expect(shown, findsNothing);
+      // The Library row: its count and current item share one line.
+      expect(find.text('2 / 2 · Second'), findsOneWidget);
+      await tester.tap(find.text('Converting'));
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 450));
+      expect(shown, findsOneWidget);
+      expect(find.text(mornye ? '2 / 2' : '1 of 2'), findsOneWidget);
+      await tester.tap(find.text(mornye ? 'Cancel' : 'Stop'));
+      release.complete();
+      expect(await done, isTrue);
+      await tester.pumpAndSettle();
+      expect(find.text('Converting'), findsNothing);
+    });
+  }
+
+  testWidgets(
+    'batch progress finishes under another dialog without popping it',
+    (tester) async {
+      await _pump(tester);
+      final release = Completer<void>();
+      final done = BatchProgressDialog.run(
+        context: _page,
+        title: 'Converting',
+        total: 2,
+        action: (_) => release.future,
+      );
+      await tester.pump();
+      final other = _open(tester);
+      await tester.pump();
+      release.complete();
+      await done;
+      await tester.pumpAndSettle();
+      expect(find.byType(BatchProgressDialog), findsNothing);
+      expect(find.text('Remove example'), findsOneWidget);
+      Navigator.of(_page).pop();
+      await tester.pumpAndSettle();
+      await other();
+    },
+  );
+
   testWidgets('batch progress is a panel with a bar and a Cancel button', (
     tester,
   ) async {
     await _pump(tester);
     var cancelled = 0;
-    BatchProgressDialog.show(
+    final release = Completer<void>();
+    final finished = BatchProgressDialog.run(
       context: _page,
       title: 'Converting',
       total: 4,
       onCancel: () => cancelled++,
+      action: (work) {
+        work.update(current: 1, detail: 'Example.flac');
+        return release.future;
+      },
     );
-    BatchProgressDialog.update(current: 1, detail: 'Example.flac');
     await tester.pump();
     await tester.pump(const Duration(milliseconds: 400));
     expect(find.byType(DesktopAlertPanel), findsOneWidget);
@@ -294,7 +376,8 @@ void main() {
     expect(find.text('Example.flac'), findsOneWidget);
     await tester.tap(_push('Cancel'));
     expect(cancelled, 1);
-    BatchProgressDialog.dismiss(_page);
+    release.complete();
+    await finished;
     await tester.pumpAndSettle();
   }, variant: TargetPlatformVariant.only(TargetPlatform.macOS));
 
@@ -325,7 +408,7 @@ void main() {
         // The title, a thin bar and the count; no ring or glyph.
         expect(find.byType(DesktopAlertPanel), findsOneWidget);
         expect(ring, findsNothing);
-        expect(find.text('Fetching tracks...'), findsOneWidget);
+        expect(find.text('Fetching songs...'), findsOneWidget);
         await tester.tap(_push('Cancel'));
       } else {
         expect(find.byType(DesktopAlertPanel), findsNothing);
@@ -334,6 +417,37 @@ void main() {
       }
       expect(cancelled, 1);
     }, variant: TargetPlatformVariant.only(TargetPlatform.macOS));
+  }
+
+  for (final desktop in [true, false]) {
+    testWidgets('Material shows a discography fetch as the app\'s progress '
+        'prompt, with one bar (computer: $desktop)', (tester) async {
+      debugDesktopPlatformOverride = desktop;
+      addTearDown(() => debugDesktopPlatformOverride = null);
+      await _pump(tester, mornye: false);
+      var cancelled = 0;
+      final key = GlobalKey();
+      showAppDialog<void>(
+        context: _page,
+        builder: (_) => DiscographyFetchingDialog(
+          key: key,
+          totalAlbums: 12,
+          onCancel: () => cancelled++,
+        ),
+      );
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 400));
+      (key.currentState! as dynamic).updateProgress(4, 12);
+      await tester.pump();
+      expect(find.text('Fetching songs...'), findsOneWidget);
+      expect(find.byType(PromptProgress), findsOneWidget);
+      expect(find.text('Fetching 4 of 12...'), findsOneWidget);
+      expect(find.text('33%'), findsOneWidget);
+      // One bar for the progress, not a ring beside it as well.
+      expect(find.byType(AppProgressIndicator), findsOneWidget);
+      await tester.tap(find.text('Cancel'));
+      expect(cancelled, 1);
+    });
   }
 
   for (final mornye in [false, true]) {

@@ -1,4 +1,5 @@
 import 'package:audio_service/audio_service.dart';
+import 'package:flutter/foundation.dart' show ValueListenable;
 import 'package:material_ui/material_ui.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:cupertino_ui/cupertino_ui.dart' show CupertinoIcons;
@@ -25,13 +26,20 @@ import 'package:mornye/widgets/player_lyric_preview.dart';
 import 'package:mornye/widgets/player_lyrics.dart';
 import 'package:mornye/widgets/player_lyrics_controls.dart';
 import 'package:mornye/widgets/player_metadata_title.dart';
+import 'package:mornye/widgets/player_panel_transition.dart';
 import 'package:mornye/widgets/playback_source_label.dart';
 import 'package:mornye/widgets/player_playback_controls.dart';
 import 'package:mornye/widgets/player_track_swipe.dart';
+import 'package:mornye/widgets/shelf_tile_ink.dart';
+import 'package:mornye/widgets/song_mixer/mixer_pane.dart';
+import 'package:mornye/widgets/song_mixer/mixer_scope.dart';
 
 const _mornyeContentInset = mornyeLyricsContentInset;
 const _mornyeHeaderButtonSize = 48.0;
 const _mornyeCompactIconSize = 28.0;
+
+/// How far below the small cover the queue and the resting lyrics start.
+const _panelGap = 16.0;
 
 // The theme's body line height (1.43) would set the artist far from the title.
 const _mornyeHeaderLineHeight = 1.2;
@@ -67,6 +75,7 @@ class MornyePlayerLayout extends ConsumerWidget {
     this.showSourceLabel = true,
     this.artworkAspectRatio,
     this.controlsHeadroom = 0,
+    this.lyricsRoomBelow = const AlwaysStoppedAnimation(0),
     this.coverControlsHidden = false,
     this.onToggleCoverControls,
   });
@@ -82,6 +91,10 @@ class MornyePlayerLayout extends ConsumerWidget {
   /// Spare height kept above the volume row while portrait has it to give,
   /// which holds the track header and timeline higher than the toolbar.
   final double controlsHeadroom;
+
+  /// How far the screen goes on under this layout. The lyrics are laid out
+  /// that far past it, to show there once the controls and the footer hide.
+  final ValueListenable<double> lyricsRoomBelow;
   final bool insetArtwork;
   final double artworkTopInset;
   final MornyePlayerArtworkKeys artworkKeys;
@@ -115,14 +128,16 @@ class MornyePlayerLayout extends ConsumerWidget {
     final showQueue = page == 2;
     final compactStage = showLyrics || showQueue;
     final landscape = playerLandscape(MediaQuery.sizeOf(context));
+    final tablet = landscape && mornyeTabletPlayer(MediaQuery.sizeOf(context));
     // A short window keeps the small cover on every page.
     final short = playerShort(MediaQuery.sizeOf(context));
     final coverSize = ref.watch(
       settingsProvider.select((s) => s.playerCoverSize),
     );
     // White labels over the full cover, which dims behind them when it is
-    // too light; the secondary text lets the cover show through.
-    final foreground = compactStage || short
+    // too light; the secondary text lets the cover show through. A tablet's
+    // controls keep it on every page.
+    final foreground = compactStage && !tablet || short
         ? colorScheme
         : colorScheme.copyWith(
             onSurfaceVariant: colorScheme.onSurface.withValues(alpha: 0.72),
@@ -188,6 +203,19 @@ class MornyePlayerLayout extends ConsumerWidget {
             ),
           ),
         );
+        Widget artworkLayer({required bool expanded}) => KeyedSubtree(
+          key: ValueKey(
+            expanded ? 'full-player-artwork' : 'compact-player-artwork',
+          ),
+          child: PlayerArtworkDragRegion(
+            child: Hero(
+              tag: kNowPlayingArtworkHeroTag,
+              child: expanded ? expandedArtworkChild : compactArtworkChild,
+            ),
+          ),
+        );
+        late final expandedLayer = artworkLayer(expanded: true);
+        late final compactLayer = artworkLayer(expanded: false);
         Widget stage({
           bool artworkOnly = false,
           double progress = 0,
@@ -196,16 +224,20 @@ class MornyePlayerLayout extends ConsumerWidget {
             final compact = (compactStage || short) && !artworkOnly;
             final expandedArtwork =
                 artworkOnly || (!compactStage && !short && insetArtwork);
+            // A tablet's column is already as wide as the cover.
             final artSize =
-                (stage.maxWidth - (artworkOnly ? 56 : 48)).clamp(
+                (stage.maxWidth - (tablet ? 0 : (artworkOnly ? 56 : 48))).clamp(
                   0.0,
-                  (stage.maxHeight - (artworkOnly ? 24 : 8)).clamp(
-                    0.0,
-                    playerCoverMaxSize(
-                      screenSize,
-                      userScale: AdaptiveUiScale.userOf(context),
-                    ),
-                  ),
+                  (stage.maxHeight - (tablet ? 0 : (artworkOnly ? 24 : 8)))
+                      .clamp(
+                        0.0,
+                        tablet
+                            ? double.infinity
+                            : playerCoverMaxSize(
+                                screenSize,
+                                userScale: AdaptiveUiScale.userOf(context),
+                              ),
+                      ),
                 ) *
                 coverSize;
             final ratio = artworkOnly ? 1.0 : artworkAspectRatio ?? 1.0;
@@ -244,7 +276,7 @@ class MornyePlayerLayout extends ConsumerWidget {
                         ),
                 ),
                 Positioned.fill(
-                  top: 8 + compactHeaderHeight + 16,
+                  top: 8 + compactHeaderHeight,
                   child: IgnorePointer(
                     ignoring: !compact,
                     child: ExcludeSemantics(
@@ -289,13 +321,18 @@ class MornyePlayerLayout extends ConsumerWidget {
                             ? KeyedSubtree(
                                 key: ValueKey(page),
                                 child: showQueue
-                                    ? queuePanel
+                                    ? Padding(
+                                        padding: const EdgeInsets.only(
+                                          top: _panelGap,
+                                        ),
+                                        child: queuePanel,
+                                      )
                                     : _mornyeLyricsViewport(
                                         context,
                                         lyricsPanel,
                                         visibleHeight:
                                             stage.minHeight -
-                                            (8 + compactHeaderHeight + 16),
+                                            (8 + compactHeaderHeight),
                                       ),
                               )
                             : null,
@@ -304,47 +341,55 @@ class MornyePlayerLayout extends ConsumerWidget {
                   ),
                 ),
                 Consumer(
-                  builder: (context, ref, child) =>
-                      TweenAnimationBuilder<double>(
-                        tween: Tween(
-                          end:
-                              !insetArtwork ||
-                                  ref.watch(playbackPlayingProvider)
-                              ? 1
-                              : 0.73,
-                        ),
-                        duration: motion.duration,
-                        curve: motion.curve,
-                        builder: (context, scale, child) => Positioned.fromRect(
-                          // Both cover layers travel to the actual resting size,
-                          // including the smaller cover used while paused.
-                          rect: Rect.lerp(
-                            Rect.fromLTWH(
-                              fullBleed
-                                  ? 0
-                                  : (stage.maxWidth - artWidth * scale) / 2,
-                              fullBleed
-                                  ? -artworkTopInset
-                                  : (stage.maxHeight - artHeight * scale) / 2,
-                              fullBleed ? stage.maxWidth : artWidth * scale,
-                              fullBleed ? motionHeight : artHeight * scale,
-                            ),
-                            Rect.fromLTWH(
-                              Directionality.of(context) == TextDirection.rtl
-                                  ? stage.maxWidth -
-                                        _mornyeContentInset -
-                                        compactCoverSize
-                                  : _mornyeContentInset,
-                              8,
-                              compactCoverSize,
-                              compactCoverSize,
-                            ),
-                            progress,
-                          )!,
-                          child: child!,
-                        ),
-                        child: child,
+                  builder: (context, ref, child) {
+                    final forward =
+                        !insetArtwork ||
+                        ref.watch(playbackPlayingProvider) ||
+                        // The small cover beside the open mixer keeps its size.
+                        artworkOnly &&
+                            (SongMixerScope.maybeOf(context)?.open ?? false);
+                    // The cover springs forward with the music and goes back
+                    // without a bounce.
+                    final step = motion.duration == Duration.zero
+                        ? motion
+                        : forward
+                        ? MornyeMotion.stepForward
+                        : MornyeMotion.slow;
+                    return TweenAnimationBuilder<double>(
+                      tween: Tween(end: forward ? 1 : 0.73),
+                      duration: step.duration,
+                      curve: step.curve,
+                      builder: (context, scale, child) => Positioned.fromRect(
+                        // Both cover layers travel to the actual resting size,
+                        // including the smaller cover used while paused.
+                        rect: Rect.lerp(
+                          Rect.fromLTWH(
+                            fullBleed
+                                ? 0
+                                : (stage.maxWidth - artWidth * scale) / 2,
+                            fullBleed
+                                ? -artworkTopInset
+                                : (stage.maxHeight - artHeight * scale) / 2,
+                            fullBleed ? stage.maxWidth : artWidth * scale,
+                            fullBleed ? motionHeight : artHeight * scale,
+                          ),
+                          Rect.fromLTWH(
+                            Directionality.of(context) == TextDirection.rtl
+                                ? stage.maxWidth -
+                                      _mornyeContentInset -
+                                      compactCoverSize
+                                : _mornyeContentInset,
+                            8,
+                            compactCoverSize,
+                            compactCoverSize,
+                          ),
+                          progress,
+                        )!,
+                        child: child!,
                       ),
+                      child: child,
+                    );
+                  },
                   // Both layers share the header's progress, so reversing a
                   // transition reuses the live cover instead of inserting a
                   // duplicate while its previous instance is still fading.
@@ -364,21 +409,7 @@ class MornyePlayerLayout extends ConsumerWidget {
                                 opacity: AlwaysStoppedAnimation(
                                   expanded ? 1 - progress : progress,
                                 ),
-                                child: KeyedSubtree(
-                                  key: ValueKey(
-                                    expanded
-                                        ? 'full-player-artwork'
-                                        : 'compact-player-artwork',
-                                  ),
-                                  child: PlayerArtworkDragRegion(
-                                    child: Hero(
-                                      tag: kNowPlayingArtworkHeroTag,
-                                      child: expanded
-                                          ? expandedArtworkChild
-                                          : compactArtworkChild,
-                                    ),
-                                  ),
-                                ),
+                                child: expanded ? expandedLayer : compactLayer,
                               ),
                             ),
                           ),
@@ -414,7 +445,8 @@ class MornyePlayerLayout extends ConsumerWidget {
           seekPreview: seekPreview,
           colorScheme: foreground,
           metadata: metadata,
-          compact: landscape || short,
+          compact: landscape && !tablet || short,
+          mornyeModes: tablet,
           // The times' 44 pt band already leaves the air above the transport.
           transportTopPadding: 0,
           kind: mediaKindOf(mediaItem),
@@ -426,7 +458,7 @@ class MornyePlayerLayout extends ConsumerWidget {
         );
         if (landscape) {
           final landscapeArtwork = stage(artworkOnly: true);
-          final landscapeHeader = headerAt(1);
+          final landscapeHeader = headerAt(tablet ? 0 : 1);
           final landscapeLyrics = lyricsBuilder(true);
           final landscapeLyricsOptions = showLyrics ? lyricsOptions : null;
           final landscapeQueue = MornyePlayerQueue(colorScheme: colorScheme);
@@ -437,6 +469,7 @@ class MornyePlayerLayout extends ConsumerWidget {
           return RepaintBoundary(
             child: Consumer(
               builder: (context, ref, _) => MornyeLandscapePlayer(
+                tablet: tablet,
                 page: page,
                 isPlaying: ref.watch(playbackPlayingProvider),
                 autoHideLyricsControls: ref.watch(
@@ -452,6 +485,9 @@ class MornyePlayerLayout extends ConsumerWidget {
                 ),
                 controlsHeldOpen: lyricsOptionsOpen,
                 onPageChanged: onPageChanged,
+                mediaItem: mediaItem,
+                seekPreview: seekPreview,
+                colorScheme: colorScheme,
                 artwork: landscapeArtwork,
                 header: landscapeHeader,
                 lyrics: landscapeLyrics,
@@ -459,15 +495,33 @@ class MornyePlayerLayout extends ConsumerWidget {
                 queue: landscapeQueue,
                 controls: landscapeControls,
                 volume: landscapeVolume,
-                leadingAction: mediaKindOf(mediaItem).isSong
-                    ? null
-                    : PlayerSleepButton(colorScheme: colorScheme),
+                leadingAction: mediaKindOf(mediaItem).isLive
+                    ? PlayerSleepButton(colorScheme: colorScheme)
+                    : mediaKindOf(mediaItem).isSpoken
+                    ? Row(
+                        mainAxisSize: MainAxisSize.min,
+                        children: [
+                          PlayerSleepButton(colorScheme: colorScheme),
+                          IconButton(
+                            tooltip: showLyrics
+                                ? context.l10n.nowPlayingTabPlayer
+                                : context.l10n.nowPlayingTranscript,
+                            color: Colors.white,
+                            icon: const Icon(CupertinoIcons.quote_bubble),
+                            onPressed: () => onPageChanged(showLyrics ? 0 : 1),
+                          ),
+                        ],
+                      )
+                    : null,
+                roomBelow: lyricsRoomBelow,
               ),
             ),
           );
         }
 
-        final options = showLyrics ? lyricsOptions : null;
+        final options = showLyrics && lyricsOptions != null
+            ? hideControls(lyricsOptions!)
+            : null;
         Widget content() => TweenAnimationBuilder<double>(
           tween: Tween(begin: 0, end: compactStage || short ? 1 : 0),
           duration: motion.duration,
@@ -478,6 +532,7 @@ class MornyePlayerLayout extends ConsumerWidget {
               compactHeight: compactHeaderHeight,
               compactStart: _mornyeContentInset + compactCoverSize + 12,
               expandLyrics: showLyrics,
+              lyricsRoomBelow: lyricsRoomBelow,
               textDirection: Directionality.of(context),
             ),
             children: [
@@ -496,32 +551,52 @@ class MornyePlayerLayout extends ConsumerWidget {
                 ),
               ),
               LayoutId(id: _PlayerHeaderSlot.controls, child: controls!),
-              if (options != null)
+              if (lyricsOptions != null)
                 LayoutId(
                   id: _PlayerHeaderSlot.lyricsOptions,
-                  child: hideControls(options),
+                  // It comes and goes with the lyrics.
+                  child: IgnorePointer(
+                    ignoring: options == null,
+                    child: AnimatedSwitcher(
+                      duration: motion.duration,
+                      switchInCurve: motion.curve,
+                      switchOutCurve: motion.leaving,
+                      child: options ?? const SizedBox.shrink(key: ValueKey(0)),
+                    ),
+                  ),
                 ),
             ],
           ),
           // In a short window the lyrics and the queue take the controls'
           // room; the transport is one tap back on the player page.
-          child: PlayerLyricsControlsCollapse(
-            hidden: short && compactStage,
-            child: hideControls(
-              Column(
-                mainAxisSize: MainAxisSize.min,
-                children: [
-                  controls(),
-                  // A short window has no row for the volume; the keys set it.
-                  if (showVolume && !short) ...[
-                    SizedBox(height: volumeGap - transportShift + headroom),
-                    PlayerVolumeControl(
-                      key: artworkKeys.volume,
-                      foreground: foreground.onSurface,
-                    ),
-                  ],
-                  SizedBox(height: showVolume && !short ? 4 : 8 + headroom),
-                ],
+          child: Builder(
+            builder: (context) => PlayerLyricsControlsCollapse(
+              hidden:
+                  short &&
+                  compactStage &&
+                  !(SongMixerScope.maybeOf(context)?.open ?? false),
+              child: hideControls(
+                SongMixerDock(
+                  mediaItem: mediaItem,
+                  seekPreview: seekPreview,
+                  colorScheme: foreground,
+                  child: Column(
+                    mainAxisSize: MainAxisSize.min,
+                    children: [
+                      controls(),
+                      // A short window has no row for the volume; the keys
+                      // set it.
+                      if (showVolume && !short) ...[
+                        SizedBox(height: volumeGap - transportShift + headroom),
+                        PlayerVolumeControl(
+                          key: artworkKeys.volume,
+                          foreground: foreground.onSurface,
+                        ),
+                      ],
+                      SizedBox(height: showVolume && !short ? 4 : 8 + headroom),
+                    ],
+                  ),
+                ),
               ),
             ),
           ),
@@ -644,12 +719,32 @@ class MornyePlayerLayout extends ConsumerWidget {
       iconSize: size,
       color: colorScheme.onSurface,
     );
+    Widget more(double size) => Builder(
+      builder: (buttonContext) => IconButton(
+        tooltip: MaterialLocalizations.of(buttonContext).moreButtonTooltip,
+        color: colorScheme.onSurface,
+        iconSize: size,
+        icon: const Icon(CupertinoIcons.ellipsis),
+        onPressed: () {
+          // Anchor the menu to the unscaled 48 pt target, even mid-morph.
+          final control = buttonContext
+              .findAncestorStateOfType<MornyeMenuReturnState>();
+          onMoreActions(
+            buttonContext,
+            mediaItem,
+            mornyeMenuAnchor(control?.context ?? buttonContext),
+          );
+        },
+      ),
+    );
     // Only the transforms and the preview's visible height change per frame.
     // Keep the current track's listeners, marquees and buttons as children.
     late final expandedTitle = titleLines(mediaItem, false);
     late final compactTitle = titleLines(mediaItem, true);
     late final expandedFavorite = favorite(24);
     late final compactFavorite = favorite(_mornyeCompactIconSize);
+    late final expandedMore = more(24);
+    late final compactMore = more(_mornyeCompactIconSize);
     late final preview = kind.isSong
         ? PlayerLyricPreview(
             metadata: metadata,
@@ -671,95 +766,77 @@ class MornyePlayerLayout extends ConsumerWidget {
       // every frame.
       // Both pairs keep the same 10:9 ratio, so the morph scales into them.
       final headerTextScale = transitioning ? (20 - 2 * progress) / 20 : 1.0;
-      final restingIconSize = settledCompact ? _mornyeCompactIconSize : 24.0;
       final iconScale = transitioning ? actionSize / 24.0 : 1.0;
-      return Builder(
-        builder: (context) => Column(
-          // Centred on the compact cover, which is taller than the titles.
-          mainAxisAlignment: MainAxisAlignment.center,
-          crossAxisAlignment: CrossAxisAlignment.start,
-          mainAxisSize: MainAxisSize.min,
-          children: [
-            Row(
-              children: [
-                Expanded(
-                  child: PlayerTrackSwipeTitles(
-                    current: mediaItem,
-                    builder: (item) => Builder(
-                      builder: (titleContext) {
-                        final headerText = Transform.scale(
-                          scale: headerTextScale,
-                          alignment: AlignmentDirectional.centerStart,
-                          filterQuality: transitioning
-                              ? FilterQuality.low
-                              : null,
-                          child: identical(item, mediaItem)
-                              ? (settledCompact ? compactTitle : expandedTitle)
-                              : titleLines(item, settledCompact),
-                        );
-                        return InkWell(
-                          borderRadius: BorderRadius.circular(8),
-                          // A station's second line is what is on air, with
-                          // nowhere to go.
-                          onTap:
-                              mediaKindOf(item).isLive ||
-                                  (item.artist ?? '').trim().isEmpty &&
-                                      (item.album ?? '').trim().isEmpty
-                              ? null
-                              : () => onTrackNavigation(titleContext, item),
-                          child: headerText,
-                        );
-                      },
-                    ),
-                  ),
-                ),
-                Transform.scale(
-                  scale: iconScale,
-                  filterQuality: transitioning ? FilterQuality.low : null,
-                  child: settledCompact ? compactFavorite : expandedFavorite,
-                ),
-                // The closing menu presses the bare glyph back into place.
-                MornyeMenuReturn(
-                  child: Builder(
-                    builder: (buttonContext) => SizedBox.square(
-                      dimension: _mornyeHeaderButtonSize,
-                      child: Transform.scale(
-                        scale: iconScale,
+      return Column(
+        // Centred on the compact cover, which is taller than the titles.
+        mainAxisAlignment: MainAxisAlignment.center,
+        crossAxisAlignment: CrossAxisAlignment.start,
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          Row(
+            children: [
+              Expanded(
+                child: PlayerTrackSwipeTitles(
+                  current: mediaItem,
+                  builder: (item) => Builder(
+                    builder: (titleContext) {
+                      final headerText = Transform.scale(
+                        scale: headerTextScale,
+                        alignment: AlignmentDirectional.centerStart,
                         filterQuality: transitioning ? FilterQuality.low : null,
-                        child: IconButton(
-                          tooltip: MaterialLocalizations.of(
-                            context,
-                          ).moreButtonTooltip,
-                          color: colorScheme.onSurface,
-                          iconSize: restingIconSize,
-                          icon: const Icon(CupertinoIcons.ellipsis),
-                          onPressed: () => onMoreActions(
-                            buttonContext,
-                            mediaItem,
-                            mornyeMenuAnchor(buttonContext),
-                          ),
-                        ),
-                      ),
-                    ),
+                        child: identical(item, mediaItem)
+                            ? (settledCompact ? compactTitle : expandedTitle)
+                            : titleLines(item, settledCompact),
+                      );
+                      // The words dim under a finger, with no box around them.
+                      return ShelfTileInk(
+                        borderRadius: BorderRadius.circular(8),
+                        // A station's second line is what is on air, with
+                        // nowhere to go.
+                        onTap:
+                            mediaKindOf(item).isLive ||
+                                (item.artist ?? '').trim().isEmpty &&
+                                    (item.album ?? '').trim().isEmpty
+                            ? null
+                            : () => onTrackNavigation(titleContext, item),
+                        child: headerText,
+                      );
+                    },
                   ),
-                ),
-              ],
-            ),
-            // The landscape header has room for a spoken item's chapter.
-            if (kind.isSpoken && landscape) preview,
-            if (!landscape && progress < 1.0)
-              SizeTransition(
-                sizeFactor: AlwaysStoppedAnimation(1.0 - progress),
-                alignment: AlignmentDirectional.topStart,
-                child: FadeTransition(
-                  opacity: AlwaysStoppedAnimation(
-                    (1.0 - progress * 2.5).clamp(0.0, 1.0),
-                  ),
-                  child: preview,
                 ),
               ),
-          ],
-        ),
+              Transform.scale(
+                scale: iconScale,
+                filterQuality: transitioning ? FilterQuality.low : null,
+                child: settledCompact ? compactFavorite : expandedFavorite,
+              ),
+              // The closing menu presses the bare glyph back into place.
+              MornyeMenuReturn(
+                child: SizedBox.square(
+                  dimension: _mornyeHeaderButtonSize,
+                  child: Transform.scale(
+                    scale: iconScale,
+                    filterQuality: transitioning ? FilterQuality.low : null,
+                    child: settledCompact ? compactMore : expandedMore,
+                  ),
+                ),
+              ),
+            ],
+          ),
+          // The landscape header has room for a spoken item's chapter.
+          if (kind.isSpoken && landscape) preview,
+          if (!landscape && progress < 1.0)
+            SizeTransition(
+              sizeFactor: AlwaysStoppedAnimation(1.0 - progress),
+              alignment: AlignmentDirectional.topStart,
+              child: FadeTransition(
+                opacity: AlwaysStoppedAnimation(
+                  (1.0 - progress * 2.5).clamp(0.0, 1.0),
+                ),
+                child: preview,
+              ),
+            ),
+        ],
       );
     };
   }
@@ -768,11 +845,10 @@ class MornyePlayerLayout extends ConsumerWidget {
     BuildContext context,
     Widget child, {
     required double visibleHeight,
-  }) => TweenAnimationBuilder<double>(
-    tween: Tween(begin: 0, end: lyricsControlsHidden ? 1 : 0),
+  }) => PlayerPanelTransition.sampled(
+    open: lyricsControlsHidden,
     // In step with the controls fading over it.
-    duration: PlayerLyricsControlsVisibility.motion(context).duration,
-    curve: PlayerLyricsControlsVisibility.motion(context).curve,
+    motion: PlayerLyricsControlsVisibility.motion(context),
     builder: (context, reveal, child) => MornyeLyricsFadeMask(
       opaque: reveal == 1,
       maskKey: (visibleHeight, reveal),
@@ -803,7 +879,13 @@ class MornyePlayerLayout extends ConsumerWidget {
                       ) *
                       (1 - reveal)
                 : 0,
-            child: child!,
+            // The lines pass right under the cover and title before they
+            // are gone, and rest as far below them as the queue does.
+            child: LyricsRoomAbove(
+              height: _panelGap,
+              fade: const (clear: 6, whole: 20),
+              child: child!,
+            ),
           ),
         ),
       ),
@@ -823,6 +905,8 @@ class _PlayingMarquee extends ConsumerWidget {
   Widget build(BuildContext context, WidgetRef ref) => OverflowMarquee(
     resetKey: resetKey,
     playing: ref.watch(playbackPlayingProvider),
+    // Each fade is a mask layer of its own, which a phone does without.
+    softEnds: MediaQuery.sizeOf(context).shortestSide >= 600,
     child: child,
   );
 }
@@ -838,13 +922,15 @@ class _PlayerHeaderLayout extends MultiChildLayoutDelegate {
     required this.compactHeight,
     required this.compactStart,
     required this.expandLyrics,
+    required this.lyricsRoomBelow,
     required this.textDirection,
-  });
+  }) : super(relayout: lyricsRoomBelow);
 
   final double progress;
   final double compactHeight;
   final double compactStart;
   final bool expandLyrics;
+  final ValueListenable<double> lyricsRoomBelow;
   final TextDirection textDirection;
 
   @override
@@ -879,15 +965,19 @@ class _PlayerHeaderLayout extends MultiChildLayoutDelegate {
         .clamp(0.0, contentHeight);
     layoutChild(
       _PlayerHeaderSlot.stage,
-      // Lyrics always extend behind controls. The minimum height marks their
-      // unobscured area for the paint mask; hiding controls never changes either
-      // constraint, scroll padding or the Scrollable's identity.
+      // Lyrics always extend behind controls, and past this layout behind
+      // the footer under it. The minimum height marks their unobscured area
+      // for the paint mask; hiding controls never changes either constraint,
+      // scroll padding or the Scrollable's identity.
       BoxConstraints(
         minWidth: size.width,
         maxWidth: size.width,
         minHeight: stageHeight,
         maxHeight:
-            stageHeight + (expandLyrics ? controls.height * progress : 0),
+            stageHeight +
+            (expandLyrics
+                ? (controls.height + lyricsRoomBelow.value) * progress
+                : 0),
       ),
     );
     positionChild(_PlayerHeaderSlot.stage, Offset.zero);
@@ -921,5 +1011,6 @@ class _PlayerHeaderLayout extends MultiChildLayoutDelegate {
       compactHeight != oldDelegate.compactHeight ||
       compactStart != oldDelegate.compactStart ||
       expandLyrics != oldDelegate.expandLyrics ||
+      lyricsRoomBelow != oldDelegate.lyricsRoomBelow ||
       textDirection != oldDelegate.textDirection;
 }

@@ -1,3 +1,5 @@
+import 'package:mornye/models/library_artist_grouping.dart';
+import 'package:mornye/utils/artist_utils.dart';
 import 'package:unorm_dart/unorm_dart.dart' as unicode;
 
 final _spaces = RegExp(r'[\s\u0085]+');
@@ -14,6 +16,35 @@ String libraryArtistKey(String? value) =>
 String libraryAlbumArtistKey(String? albumArtist, String? artist) {
   final key = libraryArtistKey(albumArtist);
   return key.isEmpty ? libraryArtistKey(artist) : key;
+}
+
+/// Every view splits collaborators, counting a repeated name only once per
+/// song. The album view leaves out guests the album artist does not name, so
+/// a compilation stays under "Various Artists".
+Map<String, String> libraryArtistCredits(
+  String? albumArtist,
+  String? artist, {
+  LibraryArtistGrouping grouping = LibraryArtistGrouping.all,
+}) {
+  final album = libraryArtistName(albumArtist);
+  final track = libraryArtistName(artist);
+  final credits = <String, String>{};
+  void add(String label) {
+    for (final name in splitArtistNames(label)) {
+      credits.putIfAbsent(name.toLowerCase(), () => name);
+    }
+  }
+
+  if (grouping == LibraryArtistGrouping.album) {
+    add(album.isEmpty ? track : album);
+    return credits;
+  }
+  if (album.isNotEmpty &&
+      (grouping == LibraryArtistGrouping.all || track.isEmpty)) {
+    add(album);
+  }
+  if (track.isNotEmpty && (track != album || credits.isEmpty)) add(track);
+  return credits;
 }
 
 /// Preserve the original search terms and index the artist spellings used

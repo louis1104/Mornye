@@ -87,7 +87,12 @@ extension _HistoryStartupMaintenance on DownloadHistoryNotifier {
     try {
       final parsed = Uri.parse(uri);
       if (parsed.pathSegments.isNotEmpty) {
-        return Uri.decodeComponent(parsed.pathSegments.last);
+        // In `volume:folder/name` only the volume separator is special.
+        // A colon inside the file name belongs to the title.
+        final id = parsed.pathSegments.last;
+        final slash = id.lastIndexOf('/');
+        if (slash >= 0) return id.substring(slash + 1);
+        return id.substring(id.indexOf(':') + 1);
       }
     } catch (_) {}
     return '';
@@ -133,6 +138,7 @@ extension _HistoryStartupMaintenance on DownloadHistoryNotifier {
         continue;
       }
       final trimmedPath = item.filePath.trim();
+      if (trimmedPath.startsWith('network://')) continue;
       final hasFilePath = trimmedPath.isNotEmpty;
       final hasSafFileName =
           item.safFileName != null && item.safFileName!.trim().isNotEmpty;
@@ -539,7 +545,10 @@ extension _HistoryStartupMaintenance on DownloadHistoryNotifier {
         storedQuality: fallbackQuality,
       );
       final composer = normalizeOptionalString(result['composer']?.toString());
-      final duration = readPositiveInt(result['duration']);
+      final duration =
+          result['duration_estimated'] == true && (item.duration ?? 0) > 0
+          ? null
+          : readPositiveInt(result['duration']);
       final trackNumber = readPositiveInt(result['track_number']);
       final totalTracks = readPositiveInt(result['total_tracks']);
       final discNumber = readPositiveInt(result['disc_number']);
@@ -611,8 +620,11 @@ extension _HistoryStartupMaintenance on DownloadHistoryNotifier {
       final candidateIndexes = <int>[];
       for (var i = 0; i < items.length; i++) {
         final item = items[i];
-        if (!_shouldBackfillAudioMetadata(item)) continue;
         final trimmedPath = item.filePath.trim();
+        // The local tag reader cannot open a NAS address. Leave the batch
+        // for local files even when a remote song has no scan versions yet.
+        if (trimmedPath.startsWith('network://')) continue;
+        if (!_shouldBackfillAudioMetadata(item)) continue;
         if (probeFailedPaths.contains(trimmedPath)) continue;
         if (_hasCoreAudioMetadata(item) &&
             probedOptionalPaths.contains(_probedOptionalKey(item))) {

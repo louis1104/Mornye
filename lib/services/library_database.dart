@@ -1,3 +1,5 @@
+import 'dart:collection' show UnmodifiableSetView;
+
 import 'package:flutter/foundation.dart' show visibleForTesting;
 import 'package:sqflite/sqflite.dart';
 import 'package:path/path.dart';
@@ -55,6 +57,7 @@ class LibraryDatabase {
   bool? _searchFtsAvailable;
   final _shadow = sqlite.LibraryShadowSnapshot();
   ({Database db, String stamp, LocalLibraryLookupIndex index})? _lookupIndex;
+  ({Database db, Future<void> done})? _attaching;
   final Database? _databaseOverride;
 
   LibraryDatabase._init() : _databaseOverride = null;
@@ -94,6 +97,7 @@ class LibraryDatabase {
       // opening an existing database in case an earlier setup was
       // interrupted; unsupported SQLite builds remain on the LIKE fallback.
       _searchFtsAvailable ??= await LibrarySchema.createSearchFts(db);
+      sqlite.returnFreePagesLater(db);
       return db;
     });
   }
@@ -110,11 +114,13 @@ class LibraryDatabase {
   Future<({int inserted, int skipped})> replaceSourceScanFile(
     String sourceId,
     LibraryScanNDJSONFile scan, {
+    bool firstScan = false,
     required String requestId,
     required bool Function() isCancelled,
   }) => _ingestion.replaceSourceScanFile(
     sourceId,
     scan,
+    firstScan: firstScan,
     requestId: requestId,
     isCancelled: isCancelled,
   );
@@ -155,6 +161,8 @@ class LibraryDatabase {
     required String query,
     required LibrarySearchKind kind,
     required bool includeLocal,
+    String? source,
+    String? sourceId,
     int limit = 40,
     int offset = 0,
     bool typosOnly = false,
@@ -177,6 +185,8 @@ class LibraryDatabase {
             query: query,
             kind: kind,
             includeLocal: includeLocal,
+            source: source,
+            sourceId: sourceId,
             limit: limit,
             offset: offset,
             typosOnly: typosOnly,
@@ -207,8 +217,19 @@ class LibraryDatabase {
     bool rebuild = true,
   }) => includeLocal ? _shadow.read(db, read, rebuild: rebuild) : read(false);
 
-  Future<void> _ensureHistoryAttached(Database db) async {
-    if (_historyAttached) return;
+  Future<void> _ensureHistoryAttached(Database db) {
+    if (_historyAttached) return Future.value();
+    // Reads that start together share one attach; a failed one runs again.
+    final running = _attaching;
+    if (running != null && identical(running.db, db)) return running.done;
+    final done = _attachHistory(db).whenComplete(() {
+      if (identical(_attaching?.db, db)) _attaching = null;
+    });
+    _attaching = (db: db, done: done);
+    return done;
+  }
+
+  Future<void> _attachHistory(Database db) async {
     await HistoryDatabase.instance.database;
     final dbPath = await sqlite.appDatabaseDirectory();
     final historyPath = join(dbPath.path, 'history.db');
@@ -283,12 +304,13 @@ class LibraryDatabase {
 
   Future<List<LocalLibrarySource>> getSources() async {
     final db = await database;
+    // Counting source_id stays inside its index and reads no song rows.
     final rows = await db.rawQuery('''
-      SELECT s.*, COUNT(l.id) AS track_count
+      SELECT s.*, COUNT(l.source_id) AS track_count
       FROM library_sources s
       LEFT JOIN library l ON l.source_id = s.id
       GROUP BY s.id
-      HAVING s.path != 'legacy://local-library' OR COUNT(l.id) > 0
+      HAVING s.path != 'legacy://local-library' OR COUNT(l.source_id) > 0
       ORDER BY s.is_removable, LOWER(s.display_name), LOWER(s.path)
     ''');
     return rows.map(_sourceFromRow).toList(growable: false);
@@ -298,7 +320,7 @@ class LibraryDatabase {
     final db = await database;
     final rows = await db.rawQuery(
       '''
-      SELECT s.*, COUNT(l.id) AS track_count
+      SELECT s.*, COUNT(l.source_id) AS track_count
       FROM library_sources s
       LEFT JOIN library l ON l.source_id = s.id
       WHERE s.path = ?
@@ -474,19 +496,24 @@ class LibraryDatabase {
     return (await getQueueTrackPageResult(request)).rows;
   }
 
-  /// [sizes] fills file sizes first when it sorts by size.
+  /// [files] reads file sizes or dates first when it sorts by them.
   Future<T> _queueRead<T>(
     Future<T> Function(LibraryQueueStore store) read, {
     required bool includeLocal,
-    QueueLibraryDbQuery? sizes,
+    QueueLibraryDbQuery? files,
     bool rebuild = true,
   }) async {
     final db = await database;
     await _ensureHistoryAttached(db);
-    if (sizes != null && isLibrarySizeSort(sizes.sortMode)) {
+    if (files != null && isLibraryModifiedSort(files.sortMode)) {
+      // The scan already keeps the dates of its own files.
+      if (files.source != 'local') {
+        await (_fileSizes ??= LibraryFileSizes(db)).refreshDownloadDates();
+      }
+    } else if (files != null && isLibrarySizeSort(files.sortMode)) {
       await (_fileSizes ??= LibraryFileSizes(db)).refresh(
-        includeLocal: sizes.includeLocal && sizes.source != 'downloaded',
-        includeHistory: sizes.source != 'local',
+        includeLocal: files.includeLocal && files.source != 'downloaded',
+        includeHistory: files.source != 'local',
       );
     }
     return _shadowRead(
@@ -512,7 +539,20 @@ class LibraryDatabase {
   ) => _queueRead(
     (store) => store.trackPage(request),
     includeLocal: request.includeLocal,
-    sizes: request,
+    files: request,
+    rebuild: isAlbumCompletenessFilter(request.metadata),
+  );
+
+  /// Reads the playable rows in Songs order, without paging limits.
+  /// A shadow snapshot retry may decode the same row again.
+  Future<List<T>> readPlaybackTracks<T extends Object>(
+    QueueLibraryDbQuery request,
+    T Function(Map<String, Object?> row) decode, {
+    bool Function()? isCancelled,
+  }) => _queueRead(
+    (store) => store.playbackTracks(request, decode, isCancelled: isCancelled),
+    includeLocal: request.includeLocal,
+    files: request,
     rebuild: isAlbumCompletenessFilter(request.metadata),
   );
 
@@ -520,6 +560,13 @@ class LibraryDatabase {
       _queueRead(
         (store) => store.counts(request),
         includeLocal: request.includeLocal,
+      );
+
+  /// Visible songs in an enabled folder, including downloads stored there.
+  Future<LibraryFolderCounts> getFolderCounts(String sourceId, String path) =>
+      _queueRead(
+        (store) => store.folderCounts(sourceId, path),
+        includeLocal: true,
       );
 
   /// Ids, paths and covers of every Library song, for the Folders index.
@@ -544,6 +591,24 @@ class LibraryDatabase {
     includeLocal: source == 'local',
   );
 
+  /// See [LibraryQueueStore.systemSearchSongs].
+  Future<List<Map<String, Object?>>> getSystemSearchSongs({
+    required String source,
+    String? afterId,
+    required int limit,
+  }) => _queueRead(
+    (store) =>
+        store.systemSearchSongs(source: source, afterId: afterId, limit: limit),
+    includeLocal: source == 'local',
+  );
+
+  /// See [LibraryQueueStore.songsStamp].
+  Future<String> getSongsStamp({required bool includeLocal}) => _queueRead(
+    (store) => store.songsStamp(includeLocal: includeLocal),
+    includeLocal: includeLocal,
+    rebuild: false,
+  );
+
   @visibleForTesting
   Future<List<Map<String, dynamic>>> getQueueAlbumPage(
     QueueLibraryDbQuery request,
@@ -556,7 +621,7 @@ class LibraryDatabase {
   ) => _queueRead(
     (store) => store.albumPage(request),
     includeLocal: request.includeLocal,
-    sizes: request,
+    files: request,
   );
 
   /// Album artists across downloaded and scanned music, excluding duplicate paths.
@@ -624,6 +689,23 @@ class LibraryDatabase {
     return rows.map(LibraryRowMapper.decode).toList(growable: false);
   }
 
+  /// How complete one album is, by the rules of the Incomplete albums filter.
+  /// Null when it has no songs.
+  Future<AlbumCompleteness?> getAlbumCompleteness(
+    String albumKey, {
+    required bool includeLocal,
+  }) async {
+    final db = await openWithHistory();
+    final inventory = albumInventorySql(includeLocal: includeLocal);
+    final rows = await db.rawQuery(
+      albumCompletenessSql(
+        'SELECT * FROM ($inventory) songs WHERE songs.album_key = ?',
+      ),
+      [albumKey],
+    );
+    return rows.isEmpty ? null : AlbumCompleteness.fromRow(rows.first);
+  }
+
   /// The place each scanned song of an album holds and the totals its tags
   /// give: `disc`, `track_number`, `total_tracks` and `total_discs`.
   Future<List<Map<String, Object?>>> getAlbumSlotRows(String albumKey) async {
@@ -668,14 +750,14 @@ class LibraryDatabase {
     ];
   }
 
-  /// Decoded rows for [ids] in the same order; ids no longer visible are
-  /// left out.
+  /// Keep saved IDs in order, even when Songs displays another path for
+  /// the same file. Inactive sources and split CUE sheets are excluded.
   Future<List<Map<String, dynamic>>> getByIds(List<String> ids) async {
     if (ids.isEmpty) return const [];
     final byId = <String, Map<String, dynamic>>{};
     await sqlite.loadRowsByColumn(
       await database,
-      table: visibleLibraryView,
+      table: LibrarySchema.activeView,
       column: 'id',
       rawValues: ids,
       destination: byId,
@@ -687,7 +769,7 @@ class LibraryDatabase {
   Future<Map<String, dynamic>?> getById(String id) async {
     final db = await database;
     final rows = await db.query(
-      visibleLibraryView,
+      LibrarySchema.activeView,
       where: 'id = ?',
       whereArgs: [id],
       limit: 1,
@@ -779,7 +861,7 @@ class LibraryDatabase {
     ) {
       return sqlite.loadRowsByColumn(
         db,
-        table: visibleLibraryView,
+        table: column == 'id' ? LibrarySchema.activeView : visibleLibraryView,
         column: column,
         rawValues: rawValues,
         destination: destination,
@@ -828,6 +910,49 @@ class LibraryDatabase {
         cached.stamp == stamp) {
       return cached.index;
     }
+    var index = stamp == null ? null : await _readLookupIndexInPages(db);
+    // A write between two pages could hide a value both states hold.
+    if (index == null ||
+        await sqlite.readWriteStamp(db, const ['main']) != stamp) {
+      index = await _readLookupIndexAtOnce(db);
+    }
+    _lookupIndex = stamp == null ? null : (db: db, stamp: stamp, index: index);
+    return index;
+  }
+
+  /// Android runs a query again for every 2 MB of its answer, which for a
+  /// large Library cost several runs over all of it. A page stays below that,
+  /// seeks its start and is short enough to decode without holding up frames.
+  Future<LocalLibraryLookupIndex> _readLookupIndexInPages(Database db) async {
+    const pageSize = 2000;
+    final found = {'isrc': <String>{}, 'match': <String>{}};
+    final sources = await db.rawQuery(
+      'SELECT id FROM library_sources WHERE enabled = 1 AND available = 1',
+    );
+    for (final source in sources) {
+      for (final MapEntry(key: kind, value: values) in found.entries) {
+        var last = '';
+        while (true) {
+          final rows = await db.rawQuery(
+            'SELECT value FROM $lookupSummaryTable '
+            'WHERE source_id = ? AND kind = ? AND value > ? '
+            'ORDER BY value LIMIT $pageSize',
+            [source['id'], kind, last],
+          );
+          for (final row in rows) {
+            values.add(last = row['value']! as String);
+          }
+          if (rows.length < pageSize) break;
+        }
+      }
+    }
+    return LocalLibraryLookupIndex(
+      isrcs: UnmodifiableSetView(found['isrc']!),
+      matchKeys: UnmodifiableSetView(found['match']!),
+    );
+  }
+
+  Future<LocalLibraryLookupIndex> _readLookupIndexAtOnce(Database db) async {
     final rows = await db.rawQuery('''
       SELECT summary.kind, summary.value
       FROM $lookupSummaryTable summary
@@ -846,12 +971,10 @@ class LibraryDatabase {
         matchKeys.add(value);
       }
     }
-    final index = LocalLibraryLookupIndex(
-      isrcs: Set<String>.unmodifiable(isrcs),
-      matchKeys: Set<String>.unmodifiable(matchKeys),
+    return LocalLibraryLookupIndex(
+      isrcs: UnmodifiableSetView(isrcs),
+      matchKeys: UnmodifiableSetView(matchKeys),
     );
-    _lookupIndex = stamp == null ? null : (db: db, stamp: stamp, index: index);
-    return index;
   }
 
   /// Physical copies sharing one ISRC, excluding inactive NAS sources and
@@ -870,8 +993,12 @@ class LibraryDatabase {
 
   Future<Map<String, String>> getPhysicalFileIdsByPath(
     Iterable<String> filePaths,
-  ) async =>
-      sqlite.findPhysicalFileRowIdsByPath(await database, 'library', filePaths);
+  ) async => sqlite.findPhysicalFileRowIdsByPath(
+    await database,
+    'library',
+    filePaths,
+    visibleView: visibleLibraryView,
+  );
 
   Future<void> deleteByPath(String filePath) async {
     final db = await database;
@@ -1042,6 +1169,32 @@ class LibraryDatabase {
     });
   }
 
+  /// The editor can outlive a scan, move or removal. Only update tags of the
+  /// same indexed file, leaving its folder, dates and scan results in place.
+  Future<bool> updateFileTags(
+    LocalLibraryItem item, {
+    bool? explicit,
+    bool? hasLyrics,
+    String? coverPath,
+  }) async {
+    final db = await database;
+    final updated = await db.update(
+      'library',
+      {
+        ...LibraryRowMapper.tagChanges(item.toJson()),
+        if (explicit != null) 'explicit': explicit ? 1 : 0,
+        if (hasLyrics != null) 'has_lyrics': hasLyrics ? 1 : 0,
+        'cover_path': ?coverPath,
+        // Verify the newly written remote file on the next scan.
+        if (item.filePath.startsWith('network://'))
+          'network_file_version': null,
+      },
+      where: 'id = ? AND file_path = ?',
+      whereArgs: [item.id, item.filePath],
+    );
+    return updated != 0;
+  }
+
   Future<void> updateAudioMetadata(
     String id, {
     int? duration,
@@ -1118,12 +1271,14 @@ class LibraryDatabase {
   Future<int> cleanupMissingFiles({
     String? sourceId,
     Future<bool> Function()? canDelete,
+    void Function(Iterable<String> ids)? onMissing,
   }) async {
     final db = await database;
     final removed = await cleanupMissingLibraryRows(
       db,
       sourceId: sourceId,
       canDelete: canDelete,
+      onMissing: onMissing,
     );
 
     if (removed > 0) {
@@ -1160,6 +1315,24 @@ class LibraryDatabase {
       [sourceId],
     );
     return Sqflite.firstIntValue(result) ?? 0;
+  }
+
+  /// Covers of up to [limit] different albums of a source, among the first
+  /// songs it has.
+  Future<List<String>> getSourceCovers(String sourceId, int limit) async {
+    final db = await database;
+    final rows = await db.rawQuery(
+      'SELECT album_name, cover_path FROM library '
+      "WHERE source_id = ? AND cover_path IS NOT NULL AND cover_path != '' "
+      'LIMIT 400',
+      [sourceId],
+    );
+    final covers = <Object?, String>{};
+    for (final row in rows) {
+      covers.putIfAbsent(row['album_name'], () => row['cover_path'] as String);
+      if (covers.length == limit) break;
+    }
+    return covers.values.toList(growable: false);
   }
 
   Future<void> close() async {
@@ -1203,7 +1376,7 @@ class LibraryDatabase {
     for (final entry in fileModTimes.entries) {
       batch.update(
         'library',
-        {'file_mod_time': entry.value, 'sort_added': entry.value},
+        {'file_mod_time': entry.value},
         where: 'file_path = ?',
         whereArgs: [entry.key],
       );

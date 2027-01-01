@@ -9,6 +9,7 @@ import 'package:mornye/providers/library_collections_provider.dart';
 import 'package:mornye/providers/settings_provider.dart';
 import 'package:mornye/theme/app_theme.dart';
 import 'package:mornye/theme/mornye_theme.dart';
+import 'package:mornye/utils/android_tv.dart';
 import 'package:mornye/widgets/playlist_picker_sheet.dart';
 
 class _Settings extends SettingsNotifier {
@@ -53,6 +54,9 @@ Future<void> _open(
   LibraryCollectionsNotifier Function()? collections,
   String? prefill,
 }) async {
+  // Of the Material devices only a television still shows this picker.
+  debugAndroidTvOverride = !mornye;
+  addTearDown(() => debugAndroidTvOverride = null);
   final theme = mornye ? MornyeTheme.build(Brightness.dark) : AppTheme.light();
   await tester.pumpWidget(
     ProviderScope(

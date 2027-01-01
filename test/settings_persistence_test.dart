@@ -56,6 +56,36 @@ class _Settings extends SettingsNotifier {
 }
 
 void main() {
+  test(
+    'lock screen lyrics keep their choice while off and on restart',
+    () async {
+      SharedPreferences.setMockInitialValues({});
+      final prefs = await SharedPreferences.getInstance();
+      final container = ProviderContainer(
+        overrides: [
+          settingsProvider.overrideWith(
+            () => _Settings.withLoader(() async => prefs),
+          ),
+        ],
+      );
+      addTearDown(container.dispose);
+      const choice = LockScreenLyricsPreference.romanization;
+      final notifier = container.read(settingsProvider.notifier);
+      notifier.setLockScreenLyrics(true);
+      notifier.setLockScreenLyricsPreference(choice);
+      notifier.setLockScreenLyrics(false);
+      await Future<void>.delayed(Duration.zero);
+      final restored = loadBootstrapSettings(prefs);
+      expect(restored.lockScreenLyrics, isFalse);
+      expect(restored.lockScreenLyricsPreference, choice);
+      notifier.setLockScreenLyrics(true);
+      expect(
+        container.read(settingsProvider).lockScreenLyricsPreference,
+        choice,
+      );
+    },
+  );
+
   test('the saved startup tab is available before the first frame', () async {
     SharedPreferences.setMockInitialValues({});
     final prefs = await SharedPreferences.getInstance();
@@ -139,6 +169,36 @@ void main() {
       expect(container.read(settingsProvider).isFirstLaunch, isFalse);
     },
   );
+
+  test('a backup restored in setup neither ends it nor the tutorial', () async {
+    TestWidgetsFlutterBinding.ensureInitialized();
+    SharedPreferences.setMockInitialValues({});
+    final prefs = await SharedPreferences.getInstance();
+    final container = ProviderContainer(
+      overrides: [
+        settingsProvider.overrideWith(
+          () => _Settings.withLoader(() async => prefs),
+        ),
+      ],
+    );
+    addTearDown(container.dispose);
+    final notifier = container.read(settingsProvider.notifier);
+    await notifier.restoreFromBackup(
+      const AppSettings(
+        isFirstLaunch: false,
+        hasCompletedTutorial: true,
+        locale: 'de',
+      ).toJson(),
+    );
+    AppSettings settings() => container.read(settingsProvider);
+    expect(settings().locale, 'de');
+    expect(settings().isFirstLaunch, isTrue);
+    expect(settings().hasCompletedTutorial, isFalse);
+
+    await notifier.setFirstLaunchComplete(skipTutorial: true);
+    expect(settings().isFirstLaunch, isFalse);
+    expect(settings().hasCompletedTutorial, isTrue);
+  });
 
   test('failed setup persistence keeps the user in setup', () async {
     final preferences = _Preferences();

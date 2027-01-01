@@ -1,6 +1,9 @@
 import 'package:material_ui/material_ui.dart';
+import 'package:mornye/routes/now_playing_route.dart';
 import 'package:mornye/theme/app_motion.dart';
 import 'package:mornye/theme/cover_palette.dart';
+import 'package:mornye/theme/material_motion.dart';
+import 'package:mornye/theme/mornye_theme.dart';
 import 'package:mornye/widgets/cached_cover_image.dart';
 
 /// Cover schemes for [PlayerArtworkTheme]: [CoverPalette] with the neutral
@@ -36,7 +39,10 @@ class PlayerArtworkTheme extends StatefulWidget {
     super.key,
     required this.artUri,
     required this.child,
+    this.previewUri,
+    this.color,
     this.fadesSurfaceOnly = false,
+    this.deferLocalPalette = false,
     this.background = _surfaceOf,
     this.animates = true,
   });
@@ -45,12 +51,23 @@ class PlayerArtworkTheme extends StatefulWidget {
   /// URL, a file URI or an absolute local path.
   final String? artUri;
 
+  /// A smaller copy of the artwork that was already on screen. Its scheme, if
+  /// known, stands in until [artUri]'s is there, and stays if that one fails.
+  final String? previewUri;
+
+  /// What the page takes its colours from while it has no [artUri].
+  final Color? color;
+
   final Widget child;
 
   /// Swaps the scheme in one step and moves only the page background to
   /// the next track's surface colour. The page paints that background with
   /// [PlayerArtworkSurface] instead of the scheme's surface.
   final bool fadesSurfaceOnly;
+
+  /// Let a collection's first large file decode without a competing palette
+  /// decode during its entrance on lower tiers. Cached colours show at once.
+  final bool deferLocalPalette;
 
   /// The scheme colour the moving background follows with
   /// [fadesSurfaceOnly]: a page's surface, or a bar's container.
@@ -112,9 +129,13 @@ class _PlayerArtworkThemeState extends State<PlayerArtworkTheme>
   Brightness? _brightness;
   int _generation = 0;
 
-  /// Whether the scope showed when it last checked. A cover that changes
-  /// while it is hidden, or as it shows again, swaps without a transition.
-  bool _onScreen = false;
+  /// The page's entrance, while a scheme waits for its end.
+  Animation<double>? _entrance;
+  VoidCallback? _arrive;
+
+  /// Whether the scope could move when it last checked. A cover that changes
+  /// while hidden, or as the scope shows again, swaps in one step.
+  bool _canAnimate = false;
 
   ThemeData? _base;
   ColorScheme? _scheme;
@@ -124,17 +145,38 @@ class _PlayerArtworkThemeState extends State<PlayerArtworkTheme>
   void didChangeDependencies() {
     super.didChangeDependencies();
     _sync();
-    _onScreen = TickerMode.valuesOf(context).enabled;
+    _readVisibility();
+  }
+
+  // Static song rows never move their scheme. Subscribing each one to
+  // TickerMode would rebuild the whole visible list on every tab switch.
+  void _readVisibility() {
+    _canAnimate =
+        widget.animates &&
+        TickerMode.valuesOf(context).enabled &&
+        !MaterialMotionScope.reduced(context);
+    final controller = _controller;
+    if (!_canAnimate && controller != null && controller.isAnimating) {
+      // Muting the ticker alone would leave a half-tinted frame on return.
+      _from = null;
+      controller.value = 1;
+    }
   }
 
   @override
   void didUpdateWidget(PlayerArtworkTheme oldWidget) {
     super.didUpdateWidget(oldWidget);
-    if (oldWidget.artUri != widget.artUri) _sync();
+    if (oldWidget.artUri != widget.artUri) {
+      _sync();
+    } else if (oldWidget.color != widget.color && _source == null) {
+      _moveTo(_plain, animate: _canAnimate);
+    }
+    if (oldWidget.animates != widget.animates) _readVisibility();
   }
 
   @override
   void dispose() {
+    _stopWaiting();
     _controller?.dispose();
     super.dispose();
   }
@@ -146,46 +188,108 @@ class _PlayerArtworkThemeState extends State<PlayerArtworkTheme>
     if (source == _source && brightness == _brightness) return;
     // The first frame and a brightness change have no scheme worth keeping.
     final keepPrevious = brightness == _brightness;
-    final animate = keepPrevious && _onScreen;
+    final animate = keepPrevious && _canAnimate;
+    _stopWaiting();
     _source = source;
     _brightness = brightness;
     final generation = ++_generation;
     if (source == null) {
-      _moveTo(null, animate: animate);
+      _moveTo(_plain, animate: animate);
       return;
     }
     final palette = PlayerArtworkTheme._palette;
     final cached = palette.peek(source, brightness);
     if (cached != null || !keepPrevious) {
-      _moveTo(cached, animate: animate);
+      _moveTo(cached ?? _preview, animate: animate);
     }
-    palette
-        .resolve(source, brightness)
-        .then(
-          (scheme) => _resolved(generation, scheme),
-          onError: (Object _) => _resolved(generation, null),
-        );
+    void resolve() {
+      if (!mounted || generation != _generation) return;
+      palette
+          .resolve(source, brightness)
+          .then(
+            (scheme) => _resolved(generation, scheme ?? _preview),
+            onError: (Object _) => _resolved(generation, _preview),
+          );
+    }
+
+    if (widget.deferLocalPalette &&
+        cached == null &&
+        !isHttpCoverUrl(source) &&
+        _waits(resolve)) {
+      return;
+    }
+    resolve();
+  }
+
+  /// The scheme of [PlayerArtworkTheme.color], for a page without a cover.
+  ColorScheme? get _plain => switch (widget.color) {
+    final color? => ColorScheme.fromSeed(
+      seedColor: color,
+      brightness: Theme.of(context).brightness,
+    ),
+    null => null,
+  };
+
+  ColorScheme? get _preview {
+    final source = coverImageSource(widget.previewUri);
+    final brightness = _brightness;
+    return source == null || brightness == null
+        ? null
+        : PlayerArtworkTheme._palette.peek(source, brightness);
   }
 
   /// Moves to a resolved scheme unless a newer cover replaced its request.
   /// Null, for unreadable artwork, returns to the app scheme.
   void _resolved(int generation, ColorScheme? scheme) {
     if (!mounted || generation != _generation || scheme == _artwork) return;
-    setState(() => _moveTo(scheme, animate: _onScreen));
+    if (_waits(() => _resolved(generation, scheme))) return;
+    setState(() => _moveTo(scheme, animate: _canAnimate));
+  }
+
+  /// Whether [arrive] is held back until the page has come in. The new scheme
+  /// rebuilds all of a page, too much for a frame of its entrance on the
+  /// lower tiers.
+  bool _waits(VoidCallback arrive) {
+    if (!widget.fadesSurfaceOnly ||
+        MaterialMotionScope.of(context).atLeast(MaterialMotionTier.high)) {
+      return false;
+    }
+    // The offstage layout for Hero can report a completed animation while
+    // the route's own clock is still at the start.
+    // A player still shown by the drag preview is in no route of its own yet.
+    final TransitionRoute<dynamic>? route = NowPlayingRoute.routeOf(context);
+    final entrance = route is SteadyStartRoute<dynamic>
+        ? route.entranceAnimation
+        : route?.animation;
+    if (entrance == null || !entrance.status.isAnimating) return false;
+    _stopWaiting();
+    _entrance = entrance..addStatusListener(_onEntrance);
+    _arrive = arrive;
+    return true;
+  }
+
+  void _onEntrance(AnimationStatus status) {
+    if (status.isAnimating) return;
+    final arrive = _arrive;
+    _stopWaiting();
+    if (status.isCompleted) arrive?.call();
+  }
+
+  void _stopWaiting() {
+    _entrance?.removeStatusListener(_onEntrance);
+    _entrance = null;
+    _arrive = null;
   }
 
   void _moveTo(ColorScheme? artwork, {required bool animate}) {
     if (artwork == _artwork) return;
     _artwork = artwork;
     _from = _shown;
-    final motion = AppMotion.effects(
-      context,
-      const AppMotionSpec(Duration.zero, Curves.linear),
-    );
-    if (!animate ||
-        !widget.animates ||
-        _from == null ||
-        motion.duration == Duration.zero) {
+    const instant = AppMotionSpec(Duration.zero, Curves.linear);
+    final motion = animate && widget.animates && _from != null
+        ? AppMotion.effects(context, instant)
+        : instant;
+    if (motion.duration == Duration.zero) {
       _from = null;
       _controller?.value = 1;
       return;
@@ -243,58 +347,9 @@ class _PlayerArtworkThemeState extends State<PlayerArtworkTheme>
       _scheme = scheme;
       _theme = identical(scheme, base.colorScheme)
           ? base
-          : _scopedTheme(base, scheme);
+          : scopedTheme(base, scheme);
     }
     return _theme!;
-  }
-
-  /// [base] with [scheme], including the component colours the app theme
-  /// bakes from its own scheme.
-  static ThemeData _scopedTheme(ThemeData base, ColorScheme scheme) {
-    final appBar = base.appBarTheme;
-    final progress = base.progressIndicatorTheme;
-    final navBar = base.navigationBarTheme;
-    final slider = base.sliderTheme;
-    return base.copyWith(
-      colorScheme: scheme,
-      canvasColor: scheme.surface,
-      scaffoldBackgroundColor: scheme.surface,
-      appBarTheme: appBar.copyWith(
-        backgroundColor: appBar.backgroundColor == null ? null : scheme.surface,
-        foregroundColor: appBar.foregroundColor == null
-            ? null
-            : scheme.onSurface,
-        titleTextStyle: appBar.titleTextStyle?.copyWith(
-          color: scheme.onSurface,
-        ),
-      ),
-      navigationBarTheme: navBar.copyWith(
-        backgroundColor: navBar.backgroundColor == null
-            ? null
-            : scheme.surfaceContainer,
-        indicatorColor: navBar.indicatorColor == null
-            ? null
-            : scheme.secondaryContainer,
-      ),
-      sliderTheme: slider.copyWith(
-        activeTrackColor: slider.activeTrackColor == null
-            ? null
-            : scheme.primary,
-        inactiveTrackColor: slider.inactiveTrackColor == null
-            ? null
-            : scheme.secondaryContainer,
-        thumbColor: slider.thumbColor == null ? null : scheme.primary,
-      ),
-      progressIndicatorTheme: progress.copyWith(
-        color: progress.color == null ? null : scheme.primary,
-        linearTrackColor: progress.linearTrackColor == null
-            ? null
-            : scheme.surfaceContainerHighest,
-        circularTrackColor: progress.circularTrackColor == null
-            ? null
-            : scheme.surfaceContainerHighest,
-      ),
-    );
   }
 
   @override
@@ -363,6 +418,57 @@ class _ArtworkSurface extends InheritedWidget {
       target != oldWidget.target || surface != oldWidget.surface;
 }
 
+/// [base] with [scheme], including the component colours the app theme
+/// bakes from its own scheme.
+ThemeData scopedTheme(ThemeData base, ColorScheme scheme) {
+  final appBar = base.appBarTheme;
+  final progress = base.progressIndicatorTheme;
+  final navBar = base.navigationBarTheme;
+  final slider = base.sliderTheme;
+  // Mornye's sheets and dialogs keep their own ground.
+  final mornye = base.extension<MornyeTheme>() != null;
+  return base.copyWith(
+    colorScheme: scheme,
+    bottomSheetTheme: base.bottomSheetTheme.copyWith(
+      backgroundColor: mornye ? null : scheme.surfaceContainerLow,
+    ),
+    dialogTheme: base.dialogTheme.copyWith(
+      backgroundColor: mornye ? null : scheme.surfaceContainerHigh,
+    ),
+    canvasColor: scheme.surface,
+    scaffoldBackgroundColor: scheme.surface,
+    appBarTheme: appBar.copyWith(
+      backgroundColor: appBar.backgroundColor == null ? null : scheme.surface,
+      foregroundColor: appBar.foregroundColor == null ? null : scheme.onSurface,
+      titleTextStyle: appBar.titleTextStyle?.copyWith(color: scheme.onSurface),
+    ),
+    navigationBarTheme: navBar.copyWith(
+      backgroundColor: navBar.backgroundColor == null
+          ? null
+          : scheme.surfaceContainer,
+      indicatorColor: navBar.indicatorColor == null
+          ? null
+          : scheme.secondaryContainer,
+    ),
+    sliderTheme: slider.copyWith(
+      activeTrackColor: slider.activeTrackColor == null ? null : scheme.primary,
+      inactiveTrackColor: slider.inactiveTrackColor == null
+          ? null
+          : scheme.secondaryContainer,
+      thumbColor: slider.thumbColor == null ? null : scheme.primary,
+    ),
+    progressIndicatorTheme: progress.copyWith(
+      color: progress.color == null ? null : scheme.primary,
+      linearTrackColor: progress.linearTrackColor == null
+          ? null
+          : scheme.surfaceContainerHighest,
+      circularTrackColor: progress.circularTrackColor == null
+          ? null
+          : scheme.surfaceContainerHighest,
+    ),
+  );
+}
+
 /// Paints a Material player's background: [surface], or the moving
 /// background of a [PlayerArtworkTheme] with
 /// [PlayerArtworkTheme.fadesSurfaceOnly]. Only this box repaints while that
@@ -387,6 +493,15 @@ class PlayerArtworkSurface extends StatelessWidget {
   final double opacity;
 
   final Widget? child;
+
+  /// Whether the fill stays opaque all the way to its current target.
+  /// A moving surface can be following a different color from [fallback].
+  static bool staysOpaque(BuildContext context, Color fallback) {
+    final scope = context.dependOnInheritedWidgetOfExactType<_ArtworkSurface>();
+    final moving = scope?.surface;
+    if (moving == null) return fallback.a == 1;
+    return moving.value.a == 1 && scope?.target?.a == 1;
+  }
 
   @override
   Widget build(BuildContext context) {

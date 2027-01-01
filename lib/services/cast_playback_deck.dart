@@ -1,6 +1,7 @@
 import 'dart:async';
 
 import 'package:audio_service/audio_service.dart';
+import 'package:flutter/services.dart' show PlatformException;
 import 'package:mornye/services/cast_output.dart';
 import 'package:mornye/services/media_kind.dart';
 import 'package:mornye/services/playback_deck.dart';
@@ -121,7 +122,11 @@ class CastPlaybackDeck implements PlaybackDeck {
     }
   }
 
-  static String mimeType(String? format) => switch (format?.toLowerCase()) {
+  static String mimeType(String? format) =>
+      _mimeType(format) ??
+      (throw UnsupportedError('This audio format cannot be cast'));
+
+  static String? _mimeType(String? format) => switch (format?.toLowerCase()) {
     'mp3' => 'audio/mpeg',
     'flac' => 'audio/flac',
     // An m4b audiobook is an MP4 audio file with chapters.
@@ -130,7 +135,7 @@ class CastPlaybackDeck implements PlaybackDeck {
     'ogg' || 'opus' => 'audio/ogg',
     'wav' => 'audio/wav',
     'webm' => 'audio/webm',
-    _ => throw UnsupportedError('This audio format cannot be cast'),
+    _ => null,
   };
 
   /// The extension of the last segment of [path], or '' without one; a dot
@@ -151,7 +156,9 @@ class CastPlaybackDeck implements PlaybackDeck {
     if (kind.isLive) throw CastUnsupportedMedia(kind);
     final path = Uri.tryParse(source)?.path ?? source;
     final named = item?.extras?['format'] as String?;
-    final format = named == null || named.isEmpty ? _extension(path) : named;
+    var format = named == null || named.isEmpty ? _extension(path) : named;
+    // Many episode links name no format; almost all of them are MP3.
+    if (kind == MediaKind.episode && _mimeType(format) == null) format = 'mp3';
     final mime = mimeType(format);
     _format = format.toUpperCase();
     final serving = _serving ??= output.command('serve', {
@@ -170,7 +177,10 @@ class CastPlaybackDeck implements PlaybackDeck {
     final url = await _register(source, mime);
     String? artwork;
     final art = item?.artUri;
-    if (art != null && const {'http', 'https', 'file'}.contains(art.scheme)) {
+    // BluOS takes the stream URL alone and has no artwork field.
+    if (output.kind != CastKind.bluos &&
+        art != null &&
+        const {'http', 'https', 'file'}.contains(art.scheme)) {
       artwork = await _register(
         art.scheme == 'file' ? art.toFilePath() : art.toString(),
         'image/jpeg',
@@ -250,7 +260,18 @@ class CastPlaybackDeck implements PlaybackDeck {
   @override
   Future<void> resume() async {
     if (!_ready) throw StateError('The cast source is not ready');
-    await output.command('play');
+    try {
+      await output.command('play');
+    } on PlatformException catch (error) {
+      // BluOS can only accept or reject the URL at Play, after a paused
+      // load. A network error must not skip to the next song.
+      if (output.kind != CastKind.bluos ||
+          !(error.message?.contains('BLUOS_AUDIO_REFUSED') ?? false)) {
+        rethrow;
+      }
+      _ready = false;
+      throw CastSongRefused(_format, error);
+    }
     _setState(PlaybackDeckState.playing);
   }
 

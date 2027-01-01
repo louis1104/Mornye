@@ -66,15 +66,10 @@ class _MaskedBackground extends StatelessWidget {
                         ),
                   child: ShaderMask(
                     blendMode: BlendMode.dstIn,
-                    shaderCallback: (bounds) => LinearGradient(
-                      begin: Alignment.topCenter,
-                      end: Alignment.bottomCenter,
-                      stops: [0, fadeStart, 1],
-                      colors: const [
-                        Colors.white,
-                        Colors.white,
-                        Colors.transparent,
-                      ],
+                    shaderCallback: (bounds) => mornyeEasedGradient(
+                      Colors.white,
+                      Colors.white.withValues(alpha: 0),
+                      start: fadeStart,
                     ).createShader(bounds),
                     child: AnimatedSwitcher(
                       duration: motion.duration,
@@ -385,19 +380,68 @@ void main() {
     }
   });
 
+  testWidgets('the controls dim comes in slowly and is whole at the title', (
+    tester,
+  ) async {
+    // Share of the page at which the title of the phone player starts.
+    const phones = [
+      (Size(412, 915), 0.621),
+      (Size(430, 932), 0.628),
+      (Size(393, 852), 0.593),
+      (Size(360, 780), 0.555),
+      (Size(360, 640), 0.511),
+    ];
+    for (final (size, title) in phones) {
+      await tester.pumpWidget(
+        MediaQuery(
+          data: MediaQueryData(size: size),
+          // The full-screen cover, 56% of the page.
+          child: MornyeControlsDim(
+            strength: 1,
+            squareArtwork: false,
+            artworkAspectRatio: size.width / (size.height * 0.56),
+            fadeStart: 0.72,
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+      final gradient =
+          (tester
+                      .widget<DecoratedBox>(
+                        find.descendant(
+                          of: find.byType(MornyeControlsDim),
+                          matching: find.byType(DecoratedBox),
+                        ),
+                      )
+                      .decoration
+                  as BoxDecoration)
+              .gradient!;
+      expect(gradient.colors.first.a, 0, reason: '$size');
+      expect(gradient.colors.last.a, closeTo(mornyeControlsDimAlpha, 0.001));
+      expect(gradient.stops!.last, lessThanOrEqualTo(title), reason: '$size');
+      expect(
+        gradient.stops!.last - gradient.stops!.first,
+        greaterThanOrEqualTo(0.17),
+        reason: '$size',
+      );
+    }
+  });
+
   testWidgets('full-bleed artwork fades without an offscreen mask', (
     tester,
   ) async {
-    Widget background({required bool artwork}) => Directionality(
-      textDirection: TextDirection.ltr,
-      child: side(
-        overlay,
-        MornyePlayerBackground(
-          artUri: null,
-          artwork: artwork ? _artwork : null,
-        ),
-      ),
-    );
+    Widget background({required bool artwork, double immersion = 0}) =>
+        Directionality(
+          textDirection: TextDirection.ltr,
+          child: side(
+            overlay,
+            MornyePlayerBackground(
+              artUri: null,
+              artwork: artwork ? _artwork : null,
+              immersion: immersion,
+            ),
+          ),
+        );
     final fade = find.descendant(
       of: find.byType(MornyePlayerBackground),
       matching: find.byType(CustomPaint),
@@ -406,6 +450,13 @@ void main() {
     await tester.pumpWidget(background(artwork: true));
     expect(find.byType(ShaderMask), findsNothing);
     expect(tester.layers.whereType<ShaderMaskLayer>(), isEmpty);
+    expect(tester.renderObject(fade), paintsExactlyCountTimes(#saveLayer, 0));
+
+    await tester.pumpWidget(background(artwork: true, immersion: 0.5));
+    expect(
+      find.ancestor(of: fade, matching: find.byType(Opacity)),
+      findsNothing,
+    );
     expect(tester.renderObject(fade), paintsExactlyCountTimes(#saveLayer, 0));
 
     // Only the tilted gradient of the lyrics transition needs a layer.

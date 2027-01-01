@@ -3,6 +3,7 @@ import 'dart:math' as math;
 import 'dart:ui' as ui;
 
 import 'package:material_ui/material_ui.dart';
+import 'package:flutter/services.dart' show HapticFeedback;
 import 'package:flutter/physics.dart';
 import 'package:liquid_glass_widgets/liquid_glass_widgets.dart'
     show GlassBackdropGroup;
@@ -10,6 +11,7 @@ import 'package:mornye/theme/app_motion.dart';
 import 'package:mornye/theme/mornye_theme.dart';
 import 'package:mornye/widgets/mornye_liquid_backdrop.dart';
 import 'package:mornye/widgets/repainting_shader_mask.dart';
+import 'package:mornye/widgets/repainting_slide_transition.dart';
 
 Future<ui.FragmentProgram>? _selectionMaskProgram;
 ui.FragmentProgram? _loadedSelectionMaskProgram;
@@ -28,8 +30,8 @@ const _landingDistance = 0.18;
 @visibleForTesting
 bool? debugSelectionLensSupported;
 
-/// Selection with a transient lens over the fixed-size foreground while held.
-/// It refracts both the bar's backdrop and its icons, rendered only once.
+/// Selection that lifts over the fixed-size foreground while held.
+/// Its optional lens refracts both the bar's backdrop and its icons.
 class MornyeSelectionPill extends StatefulWidget {
   const MornyeSelectionPill({
     super.key,
@@ -39,6 +41,7 @@ class MornyeSelectionPill extends StatefulWidget {
     required this.itemBuilder,
     this.padding = const EdgeInsets.all(4),
     this.liquidInteraction = false,
+    this.refractSelection = true,
     this.contrastBlocked,
     this.selectionColor,
     this.restingFill,
@@ -53,6 +56,9 @@ class MornyeSelectionPill extends StatefulWidget {
   itemBuilder;
   final EdgeInsets padding;
   final bool liquidInteraction;
+
+  /// When false the moving pill keeps its fill and the same lift spring.
+  final bool refractSelection;
 
   /// The parent's glass contrast policy, including an explicit user override.
   /// Standalone controls respect the system contrast request by default.
@@ -99,7 +105,11 @@ class _MornyeSelectionPillState extends State<MornyeSelectionPill>
     vsync: this,
     value: _slotAlignment(widget.selectedIndex),
   );
-  late final Listenable _visualChanges = Listenable.merge([_slide, _press]);
+  // Keep the spring's velocity past the ends, but leave the slots and
+  // foreground masks alone while the painted position is pinned there.
+  late final _alignment = ValueNotifier(_slide.value.clamp(-1.0, 1.0));
+  late final _position = Animation<double>.fromValueListenable(_alignment);
+  late final Listenable _visualChanges = Listenable.merge([_alignment, _press]);
 
   /// The slot the pill is moving to, or null after a drag placed it.
   double? _slideTarget;
@@ -140,6 +150,12 @@ class _MornyeSelectionPillState extends State<MornyeSelectionPill>
         _press.value,
         target,
         _press.velocity,
+        // Retire the lens when its visibility rounds to zero. Scale the
+        // velocity threshold with the spring's pace, like the slide below.
+        tolerance: Tolerance(
+          distance: 0.5 / 255,
+          velocity: 0.05 / MotionPace.timeScale,
+        ),
         snapToEnd: true,
       ),
     );
@@ -148,13 +164,20 @@ class _MornyeSelectionPillState extends State<MornyeSelectionPill>
   /// Lifts or sets down the lens: up under a finger and while the pill
   /// moves to another slot.
   void _syncLift() {
-    final lifted = _lensEnabled && (_pressed || _dragging || !_landed);
+    if (!_lensEnabled) {
+      // A hidden lens has no lowering animation, even mid-press.
+      _lifted = false;
+      if (_press.isAnimating || _press.value != 0) _press.value = 0;
+      return;
+    }
+    final lifted = _pressed || _dragging || !_landed;
     if (lifted == _lifted) return;
     _lifted = lifted;
     _animatePress(lifted ? 1 : 0);
   }
 
   void _slideMoved() {
+    _alignment.value = _slide.value.clamp(-1.0, 1.0);
     final target = _slideTarget;
     final count = widget.labels.length;
     if (!_landed && target != null) {
@@ -179,7 +202,7 @@ class _MornyeSelectionPillState extends State<MornyeSelectionPill>
       _slideShown = shown;
       _slideTarget = target;
       _landed = true;
-      if (_slide.value != target) _slide.value = target;
+      if (_slide.isAnimating || _slide.value != target) _slide.value = target;
       return;
     }
     if (target == _slideTarget && velocity == null) return;
@@ -191,36 +214,27 @@ class _MornyeSelectionPillState extends State<MornyeSelectionPill>
         _slide.value,
         target,
         velocity ?? _slide.velocity,
+        // Alignment spans two units. This tolerance is at most 0.07 pt
+        // on a 560 pt bar, including between interior slots.
+        tolerance: Tolerance(
+          distance: 0.00025,
+          velocity: 0.01 / MotionPace.timeScale,
+        ),
         snapToEnd: true,
       ),
     );
   }
 
-  /// The pill's alignment on screen. It may bounce between slots, but stops
-  /// at the ends of the bar rather than running past them.
-  double get _shownAlignment => _slide.value.clamp(-1.0, 1.0);
-
   /// The slot stays the same size. A slide moves its painted contents while
   /// the separate press spring changes their shape and glass settings.
-  Widget _movingSlot(int count, Widget child) {
-    final direction = Directionality.of(context) == TextDirection.rtl ? -1 : 1;
+  Widget _movingSlot(int count, Animation<Offset> position, Widget child) {
     return Positioned.fill(
       child: IgnorePointer(
         child: FractionallySizedBox(
           alignment: AlignmentDirectional.centerStart,
           widthFactor: 1 / count,
           heightFactor: 1,
-          child: AnimatedBuilder(
-            animation: _slide,
-            child: child,
-            builder: (_, child) => FractionalTranslation(
-              translation: Offset(
-                direction * (_shownAlignment + 1) * (count - 1) / 2,
-                0,
-              ),
-              child: child,
-            ),
-          ),
+          child: RepaintingSlideTransition(position: position, child: child),
         ),
       ),
     );
@@ -242,6 +256,7 @@ class _MornyeSelectionPillState extends State<MornyeSelectionPill>
 
   @override
   void dispose() {
+    _alignment.dispose();
     _press.dispose();
     _slide.dispose();
     super.dispose();
@@ -291,6 +306,10 @@ class _MornyeSelectionPillState extends State<MornyeSelectionPill>
     // item builder that receives the preview selection needs a new row.
     final needsRebuild =
         !_dragging || (widget.selectionColor == null && _dragIndex != logical);
+    // The lens ticks as it slides onto another item.
+    if (logical != (_dragIndex ?? widget.selectedIndex)) {
+      unawaited(HapticFeedback.selectionClick());
+    }
     _dragIndex = logical;
     _dragging = true;
     _slideTarget = null;
@@ -323,11 +342,39 @@ class _MornyeSelectionPillState extends State<MornyeSelectionPill>
         !(widget.contrastBlocked ?? MediaQuery.highContrastOf(context));
     _lensEnabled = lensEnabled;
     _syncLift();
+    final direction = Directionality.of(context) == TextDirection.rtl ? -1 : 1;
+    final position = _position.drive(
+      Animatable<Offset>.fromCallback(
+        (value) => Offset(direction * (value + 1) * (count - 1) / 2, 0),
+      ),
+    );
     final outlines = MornyeTheme.glassOutlinesOf(context);
     final isDark = scheme.brightness == Brightness.dark;
     final resting =
         widget.restingFill ??
         scheme.onSurface.withValues(alpha: isDark ? 0.12 : 0.08);
+    BoxDecoration fillAt(double opacity) {
+      // A fully lifted lens travels without a fill or shadow.
+      if (opacity == 0) return const BoxDecoration();
+      return BoxDecoration(
+        color: resting.withValues(alpha: resting.a * opacity),
+        borderRadius: BorderRadius.circular(_pillRadius),
+        border: outlines
+            ? Border.all(
+                color: scheme.onSurface.withValues(alpha: 0.05 * opacity),
+                width: 0.5,
+              )
+            : null,
+        boxShadow: [
+          BoxShadow(
+            color: Colors.black.withValues(alpha: 0.08 * opacity),
+            blurRadius: 1,
+            offset: const Offset(0, 0.5),
+          ),
+        ],
+      );
+    }
+
     final content = Listener(
       // An accepted drag can end with a PointerCancelEvent. Do not navigate
       // when the OS interrupts the gesture (e.g. opening system controls).
@@ -405,42 +452,25 @@ class _MornyeSelectionPillState extends State<MornyeSelectionPill>
                 if (selected >= 0 && selected < count)
                   _movingSlot(
                     count,
+                    position,
                     AnimatedBuilder(
                       animation: _press,
-                      builder: (context, _) {
+                      child: widget.refractSelection
+                          ? null
+                          : DecoratedBox(decoration: fillAt(1)),
+                      builder: (context, fill) {
                         final pressProgress = lensEnabled
                             ? _press.value.clamp(0.0, 1.0)
                             : 0.0;
-                        final restingOpacity = 1 - pressProgress;
                         // Keep the fading fill on the same outline as the glass.
                         return Transform.scale(
                           scaleX: 1 + _heldWidthGrowth * pressProgress,
                           scaleY: 1 + _heldHeightGrowth * pressProgress,
-                          child: DecoratedBox(
-                            decoration: BoxDecoration(
-                              color: resting.withValues(
-                                alpha: resting.a * restingOpacity,
+                          child:
+                              fill ??
+                              DecoratedBox(
+                                decoration: fillAt(1 - pressProgress),
                               ),
-                              borderRadius: BorderRadius.circular(_pillRadius),
-                              border: outlines
-                                  ? Border.all(
-                                      color: scheme.onSurface.withValues(
-                                        alpha: 0.05 * restingOpacity,
-                                      ),
-                                      width: 0.5,
-                                    )
-                                  : null,
-                              boxShadow: [
-                                BoxShadow(
-                                  color: Colors.black.withValues(
-                                    alpha: 0.08 * restingOpacity,
-                                  ),
-                                  blurRadius: 1,
-                                  offset: const Offset(0, 0.5),
-                                ),
-                              ],
-                            ),
-                          ),
                         );
                       },
                     ),
@@ -453,8 +483,11 @@ class _MornyeSelectionPillState extends State<MornyeSelectionPill>
                 ),
                 // The lens must sample the foreground as well as the page.
                 // Below the icons it would look like a rim on a flat backdrop.
-                if (lensEnabled && selected >= 0 && selected < count)
-                  _interactionLens(count),
+                if (lensEnabled &&
+                    widget.refractSelection &&
+                    selected >= 0 &&
+                    selected < count)
+                  _interactionLens(count, position),
               ],
             ),
           ),
@@ -495,9 +528,7 @@ class _MornyeSelectionPillState extends State<MornyeSelectionPill>
                   borderRadius: BorderRadius.circular(_pillRadius),
                   // The moving pill supplies press feedback. An ink highlight
                   // would leave a colored patch where the drag started.
-                  splashFactory: widget.selectionColor == null
-                      ? null
-                      : NoSplash.splashFactory,
+                  splashFactory: NoSplash.splashFactory,
                   highlightColor: widget.selectionColor == null
                       ? null
                       : Colors.transparent,
@@ -532,7 +563,7 @@ class _MornyeSelectionPillState extends State<MornyeSelectionPill>
       repaint: _visualChanges,
       rtl: Directionality.of(context) == TextDirection.rtl,
       lensEnabled: lensEnabled,
-      readAlignment: () => _shownAlignment,
+      readAlignment: () => _alignment.value,
       readPress: () => _press.value,
       count: count,
       program: _maskProgram,
@@ -543,8 +574,9 @@ class _MornyeSelectionPillState extends State<MornyeSelectionPill>
     );
   }
 
-  Widget _interactionLens(int count) => _movingSlot(
+  Widget _interactionLens(int count, Animation<Offset> position) => _movingSlot(
     count,
+    position,
     AnimatedBuilder(
       animation: _press,
       builder: (context, _) {
@@ -636,7 +668,16 @@ class _MornyeSelectionForegroundState extends State<MornyeSelectionForeground> {
           width: width * scaleX,
           height: rowHeight * scaleY,
         );
-        local = MatrixUtils.transformRect(row.getTransformTo(box), lens);
+        // Most labels and icons only move by an offset. Invert a matrix
+        // only for transformed foregrounds such as a scaled badge icon.
+        final toRow = box.getTransformTo(row);
+        final offset = MatrixUtils.getAsTranslation(toRow);
+        if (offset != null) {
+          local = lens.shift(-offset);
+        } else {
+          if (toRow.invert() == 0) return false;
+          local = MatrixUtils.transformRect(toRow, lens);
+        }
         // Keep generous AA room, including inverse foreground scaling.
         final padX = 2 * math.max(1.0, local.width / width);
         final padY = 2 * math.max(1.0, local.height / rowHeight);

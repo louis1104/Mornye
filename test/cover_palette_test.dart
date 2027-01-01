@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:io';
 import 'dart:ui' as ui;
 
@@ -5,6 +6,9 @@ import 'package:material_ui/material_ui.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:mornye/theme/cover_palette.dart';
+import 'package:mornye/widgets/cached_cover_image.dart';
+
+import 'support/player_surface.dart';
 
 void main() {
   ByteData pixels(List<(Color, int)> runs) {
@@ -43,6 +47,17 @@ void main() {
     expect(HSLColor.fromColor(color).saturation, lessThan(0.1));
   });
 
+  Future<void> writeCover(File file, Color color) async {
+    final recorder = ui.PictureRecorder();
+    Canvas(recorder).drawColor(color, BlendMode.src);
+    final picture = recorder.endRecording();
+    final image = await picture.toImage(32, 32);
+    final bytes = await image.toByteData(format: ui.ImageByteFormat.png);
+    image.dispose();
+    picture.dispose();
+    await file.writeAsBytes(bytes!.buffer.asUint8List());
+  }
+
   testWidgets(
     'same-path cover replacement refreshes palette and decoded image',
     (tester) async {
@@ -52,21 +67,9 @@ void main() {
         );
         final file = File('${directory.path}/cover.png');
         final cache = PaintingBinding.instance.imageCache;
-        Future<void> write(Color color) async {
-          final recorder = ui.PictureRecorder();
-          Canvas(
-            recorder,
-          ).drawRect(const Rect.fromLTWH(0, 0, 32, 32), Paint()..color = color);
-          final picture = recorder.endRecording();
-          final image = await picture.toImage(32, 32);
-          final bytes = await image.toByteData(format: ui.ImageByteFormat.png);
-          image.dispose();
-          picture.dispose();
-          await file.writeAsBytes(bytes!.buffer.asUint8List());
-        }
 
         try {
-          await write(Colors.blue);
+          await writeCover(file, Colors.blue);
           expect(
             (await CoverPalette.resolveSourceColor(file.path))?.toARGB32(),
             Colors.blue.toARGB32(),
@@ -79,14 +82,14 @@ void main() {
           );
           // The small source-key lookup may evict a file while Flutter still
           // retains its decoded image. A later edit must stay fresh too.
-          for (var index = 0; index < 33; index++) {
+          for (var index = 0; index < 513; index++) {
             await CoverPalette.resolve(
               '${directory.path}/missing-$index.png',
               Brightness.light,
             );
           }
           expect(CoverPalette.peek(file.path, Brightness.light), isNull);
-          await write(Colors.red);
+          await writeCover(file, Colors.red);
           await file.setLastModified(
             DateTime.now().add(const Duration(seconds: 1)),
           );
@@ -115,6 +118,214 @@ void main() {
       });
     },
   );
+
+  test(
+    'a decode finishing off screen waits for a fresh surface to read pixels',
+    () async {
+      await startPlayerSurface(displayed: true);
+      const url = 'https://example.com/surface-cover.png';
+      final sample = ResizeImage(
+        cachedCoverImageProvider(url),
+        width: 112,
+        height: 112,
+        policy: ResizeImagePolicy.fit,
+      );
+      final key = await sample.obtainKey(ImageConfiguration.empty);
+      final cache = PaintingBinding.instance.imageCache;
+      addTearDown(() => cache.evict(key));
+      Future<ImageInfo> solid(Color color) async {
+        final recorder = ui.PictureRecorder();
+        Canvas(recorder).drawColor(color, BlendMode.src);
+        final picture = recorder.endRecording();
+        final image = await picture.toImage(1, 1);
+        picture.dispose();
+        return ImageInfo(image: image);
+      }
+
+      final pending = Completer<ImageInfo>();
+      cache.putIfAbsent(
+        key,
+        () => OneFrameImageStreamCompleter(pending.future),
+      );
+      final color = CoverPalette.resolveSourceColor(url);
+      await Future<void>.delayed(Duration.zero);
+      await displayPlayerSurface(false);
+      pending.complete(await solid(Colors.red));
+      await Future<void>.delayed(Duration.zero);
+
+      // A new surface can have a different decoded image for the same key.
+      cache.evict(key);
+      cache.putIfAbsent(
+        key,
+        () => OneFrameImageStreamCompleter(solid(Colors.blue)),
+      );
+      await displayPlayerSurface(true);
+      expect((await color)?.toARGB32(), Colors.blue.toARGB32());
+    },
+  );
+
+  Future<void> withCover(Future<void> Function(File) use) async {
+    final directory = await Directory.systemTemp.createTemp('palette-shared-');
+    final file = File('${directory.path}/cover.png');
+    try {
+      await writeCover(file, Colors.blue);
+      await use(file);
+    } finally {
+      PaintingBinding.instance.imageCache
+        ..clear()
+        ..clearLiveImages();
+      await directory.delete(recursive: true);
+    }
+  }
+
+  Future<ImageStreamCompleter> sampleOf(File file) async {
+    final key = await ResizeImage(
+      FileImage(file),
+      width: 112,
+      height: 112,
+      policy: ResizeImagePolicy.fit,
+    ).obtainKey(ImageConfiguration.empty);
+    return PaintingBinding.instance.imageCache.putIfAbsent(
+      key,
+      () => fail('the sample should already be decoded'),
+    )!;
+  }
+
+  testWidgets('the palette can reuse the visible source colour sample', (
+    tester,
+  ) async {
+    await tester.runAsync(
+      () => withCover((file) async {
+        final color = await CoverPalette.resolveSourceColor(file.path);
+        expect(color?.toARGB32(), Colors.blue.toARGB32());
+        final first = await sampleOf(file);
+        final scheme = await CoverPalette.resolve(file.path, Brightness.light);
+        expect(scheme, isNotNull);
+        expect(await sampleOf(file), same(first));
+      }),
+    );
+  });
+
+  testWidgets('both brightnesses share one job while the source is available', (
+    tester,
+  ) async {
+    const backend = MethodChannel('com.zarz.mornye/backend');
+    final messenger = tester.binding.defaultBinaryMessenger;
+    addTearDown(() => messenger.setMockMethodCallHandler(backend, null));
+    await tester.runAsync(
+      () => withCover((file) async {
+        final busy = Completer<void>();
+        final release = Completer<void>();
+        var jobs = 0;
+        messenger.setMockMethodCallHandler(backend, (call) async {
+          if (call.method == 'runNativeDataJob') {
+            if (++jobs == 1) busy.complete();
+            await release.future;
+          }
+          throw MissingPluginException();
+        });
+        final light = CoverPalette.resolve(file.path, Brightness.light);
+        try {
+          await busy.future.timeout(const Duration(seconds: 3));
+          final first = await sampleOf(file);
+          final dark = CoverPalette.resolve(
+            file.uri.toString(),
+            Brightness.dark,
+          );
+          // A surface using just the original colour never waits for a scheme.
+          final source = await CoverPalette.resolveSourceColor(
+            file.path,
+          ).timeout(const Duration(seconds: 3));
+          release.complete();
+          final schemes = await Future.wait([light, dark]);
+          expect(source?.toARGB32(), Colors.blue.toARGB32());
+          expect(schemes.first?.brightness, Brightness.light);
+          expect(schemes.last?.brightness, Brightness.dark);
+          expect(jobs, 1);
+          expect(await sampleOf(file), same(first));
+        } finally {
+          if (!release.isCompleted) release.complete();
+        }
+      }),
+    );
+  });
+
+  testWidgets('an edited sample retires the other brightness as well', (
+    tester,
+  ) async {
+    await tester.runAsync(
+      () => withCover((file) async {
+        final first = await CoverPalette.resolve(file.path, Brightness.light);
+        expect(first, isNotNull);
+        final sample = await sampleOf(file);
+        await writeCover(file, Colors.red);
+        await file.setLastModified(
+          DateTime.now().add(const Duration(seconds: 2)),
+        );
+        final dark = await CoverPalette.resolve(file.path, Brightness.dark);
+        expect(dark, isNotNull);
+        expect(await sampleOf(file), isNot(same(sample)));
+        expect(
+          CoverPalette.peekSourceColor(file.path)?.toARGB32(),
+          Colors.red.toARGB32(),
+        );
+        expect(CoverPalette.peek(file.path, Brightness.light), isNot(first));
+        expect(
+          CoverPalette.sourceColor(file.path, Brightness.light),
+          isNot(Colors.blue),
+        );
+        final light = await CoverPalette.resolve(file.path, Brightness.light);
+        expect(light, isNotNull);
+        expect(light, isNot(first));
+        expect(
+          CoverPalette.sourceColor(file.path, Brightness.light)?.toARGB32(),
+          Colors.red.toARGB32(),
+        );
+      }),
+    );
+  });
+
+  testWidgets('an edit discovered while quantizing supersedes the old read', (
+    tester,
+  ) async {
+    const backend = MethodChannel('com.zarz.mornye/backend');
+    final messenger = tester.binding.defaultBinaryMessenger;
+    addTearDown(() => messenger.setMockMethodCallHandler(backend, null));
+    await tester.runAsync(
+      () => withCover((file) async {
+        final busy = Completer<void>();
+        final release = Completer<void>();
+        messenger.setMockMethodCallHandler(backend, (call) async {
+          if (call.method == 'runNativeDataJob' && !busy.isCompleted) {
+            busy.complete();
+            await release.future;
+          }
+          throw MissingPluginException();
+        });
+        final old = CoverPalette.resolve(file.path, Brightness.light);
+        try {
+          await busy.future.timeout(const Duration(seconds: 3));
+          await writeCover(file, Colors.red);
+          await file.setLastModified(
+            DateTime.now().add(const Duration(seconds: 2)),
+          );
+          final fresh = await CoverPalette.resolveSourceColor(file.path);
+          expect(fresh?.toARGB32(), Colors.red.toARGB32());
+          final next = CoverPalette.resolve(file.path, Brightness.light);
+          expect(next, isNot(same(old)));
+          final scheme = await next.timeout(const Duration(seconds: 3));
+          expect(scheme, isNotNull);
+          release.complete();
+          expect(await old, anyOf(isNull, same(scheme)));
+          expect(CoverPalette.peek(file.path, Brightness.light), same(scheme));
+          expect(CoverPalette.peekSourceColor(file.path), fresh);
+        } finally {
+          if (!release.isCompleted) release.complete();
+          await old;
+        }
+      }),
+    );
+  });
 
   testWidgets('palette requests share a small aspect-preserving decode', (
     tester,
@@ -157,6 +368,42 @@ void main() {
       } finally {
         cache.clear();
         cache.clearLiveImages();
+        await directory.delete(recursive: true);
+      }
+    });
+  });
+
+  testWidgets('a page opened again after many others has its colours at once', (
+    tester,
+  ) async {
+    await tester.runAsync(() async {
+      final directory = await Directory.systemTemp.createTemp('palette-kept-');
+      try {
+        Future<String> cover(int index) async {
+          final recorder = ui.PictureRecorder();
+          Canvas(recorder).drawColor(
+            HSVColor.fromAHSV(1, index * 9.0, 0.8, 0.8).toColor(),
+            BlendMode.src,
+          );
+          final picture = recorder.endRecording();
+          final image = await picture.toImage(16, 16);
+          final bytes = await image.toByteData(format: ui.ImageByteFormat.png);
+          image.dispose();
+          picture.dispose();
+          final file = File('${directory.path}/$index.png');
+          await file.writeAsBytes(bytes!.buffer.asUint8List());
+          return file.path;
+        }
+
+        final first = await cover(0);
+        final scheme = await CoverPalette.resolve(first, Brightness.dark);
+        expect(scheme, isNotNull);
+        for (var index = 1; index < 36; index++) {
+          await CoverPalette.resolve(await cover(index), Brightness.dark);
+        }
+        expect(CoverPalette.peek(first, Brightness.dark), scheme);
+      } finally {
+        PaintingBinding.instance.imageCache.clear();
         await directory.delete(recursive: true);
       }
     });
@@ -364,7 +611,8 @@ void main() {
                 : same(CoverPalette.peek(path, Brightness.dark)),
             reason: name,
           );
-          expect(paletteJobs, 2, reason: name);
+          // The second brightness comes from the kept seed.
+          expect(paletteJobs, 1, reason: name);
           paletteJobs = 0;
         }
       } finally {
@@ -414,6 +662,57 @@ void main() {
       );
       expect(built?.toARGB32(), expected, reason: source);
     }
+  });
+
+  testWidgets('a player keeps the last colour until the next is read', (
+    tester,
+  ) async {
+    late Directory directory;
+    Future<String> cover(String name, Color color) async {
+      final recorder = ui.PictureRecorder();
+      Canvas(recorder).drawColor(color, BlendMode.src);
+      final image = await recorder.endRecording().toImage(16, 16);
+      final bytes = await image.toByteData(format: ui.ImageByteFormat.png);
+      final file = File('${directory.path}/$name.png');
+      await file.writeAsBytes(bytes!.buffer.asUint8List());
+      return file.path;
+    }
+
+    late String green, blue;
+    await tester.runAsync(() async {
+      directory = await Directory.systemTemp.createTemp('kept-colour-');
+      green = await cover('green', Colors.green);
+      blue = await cover('blue', Colors.blue);
+      await CoverPalette.resolveSourceColor(green);
+    });
+    addTearDown(() => directory.deleteSync(recursive: true));
+    Color? built;
+    Future<void> show(String source) => tester.pumpWidget(
+      CoverSourceColorBuilder(
+        imageSource: source,
+        keepsLast: true,
+        builder: (context, color) {
+          built = color;
+          return const SizedBox();
+        },
+      ),
+    );
+    Future<void> read(String source, {required Color? before}) async {
+      await tester.runAsync(() async {
+        await show(source);
+        expect(built?.toARGB32(), before?.toARGB32());
+        await CoverPalette.resolveSourceColor(source);
+      });
+      await tester.pump();
+    }
+
+    await show(green);
+    expect(built?.toARGB32(), Colors.green.toARGB32());
+    await read(blue, before: Colors.green);
+    expect(built?.toARGB32(), Colors.blue.toARGB32());
+    // A cover that cannot be read has no colour to keep.
+    await read('${directory.path}/missing.png', before: Colors.blue);
+    expect(built, isNull);
   });
 
   testWidgets('white and near-black artwork keeps a neutral source colour', (

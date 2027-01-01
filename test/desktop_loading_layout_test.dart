@@ -15,6 +15,7 @@ import 'package:mornye/theme/mornye_theme.dart';
 import 'package:mornye/utils/adaptive_layout.dart';
 import 'package:mornye/utils/desktop_platform.dart';
 import 'package:mornye/widgets/animation_utils.dart';
+import 'package:mornye/widgets/collection_hero/album_row.dart';
 import 'package:mornye/widgets/desktop/track_table.dart';
 import 'package:mornye/widgets/error_card.dart';
 import 'package:shared_preferences/shared_preferences.dart';
@@ -198,7 +199,8 @@ void main() {
             }
             // Cover placeholders belong to the real desktop header, so a
             // phone-sized duplicate must not push the rows down while loading.
-            expect(placeholder.top, lessThan(60));
+            // A Material group box adds its 4dp inset above the first row.
+            expect(placeholder.top, lessThan(64));
             expect(tester.takeException(), isNull);
             await tester.pumpWidget(const SizedBox.shrink());
           },
@@ -216,7 +218,10 @@ void main() {
           child: const ArtistScreenSkeleton(showCoverHeader: false),
         );
         final context = tester.element(find.byType(ArtistScreenSkeleton));
-        final side = artistAlbumTileSize(context);
+        // Material opens with the row whose album in turn is the largest.
+        final side = mornye
+            ? artistAlbumTileSize(context)
+            : AlbumRow.sideFor(width - 2 * PageColumn.marginOf(context));
         final covers = find.byWidgetPredicate(
           (widget) =>
               widget is SkeletonBox &&
@@ -230,41 +235,51 @@ void main() {
       });
     }
 
-    testWidgets('collection loading keeps one desktop header, Mornye=$mornye', (
-      tester,
-    ) async {
-      final pending = _PendingMetadata();
-      RustFfiBackend.debugShared = RustFfiBackend(
-        openTransport: () => pending,
-        loadConfig: () async => const DesktopBackendConfig(
-          appSupportDir: '/support',
-          documentsDir: '/documents',
-          tempDir: '/tmp',
-        ),
+    for (final title in ['Album', '']) {
+      testWidgets(
+        'collection loading keeps one desktop header, Mornye=$mornye, title="$title"',
+        (tester) async {
+          final pending = _PendingMetadata();
+          RustFfiBackend.debugShared = RustFfiBackend(
+            openTransport: () => pending,
+            loadConfig: () async => const DesktopBackendConfig(
+              appSupportDir: '/support',
+              documentsDir: '/documents',
+              tempDir: '/tmp',
+            ),
+          );
+          await PlatformBridge.clearTrackCache();
+          await mount(
+            tester,
+            mornye: mornye,
+            width: 900,
+            child: ExtensionAlbumScreen(
+              extensionId: 'example-metadata',
+              albumId: 'loading-$mornye-$title',
+              albumName: title,
+            ),
+          );
+          expect(pending.metadataId, isNotNull);
+          expect(
+            find.text('Album'),
+            title.isEmpty ? findsNothing : findsWidgets,
+          );
+          expect(
+            find.byKey(const ValueKey('collection-title-skeleton')),
+            title.isEmpty ? findsOneWidget : findsNothing,
+          );
+          expect(
+            find.byKey(const ValueKey('track-table-skeleton-row-0')),
+            findsOneWidget,
+          );
+          expect(tester.takeException(), isNull);
+          await tester.pumpWidget(const SizedBox.shrink());
+          pending.complete();
+          await tester.pump();
+          await tester.pump(const Duration(seconds: 1));
+        },
       );
-      await PlatformBridge.clearTrackCache();
-      await mount(
-        tester,
-        mornye: mornye,
-        width: 900,
-        child: ExtensionAlbumScreen(
-          extensionId: 'example-metadata',
-          albumId: 'loading-$mornye',
-          albumName: 'Album',
-        ),
-      );
-      expect(pending.metadataId, isNotNull);
-      expect(find.text('Album'), findsWidgets);
-      expect(
-        find.byKey(const ValueKey('track-table-skeleton-row-0')),
-        findsOneWidget,
-      );
-      expect(tester.takeException(), isNull);
-      await tester.pumpWidget(const SizedBox.shrink());
-      pending.complete();
-      await tester.pump();
-      await tester.pump(const Duration(seconds: 1));
-    });
+    }
 
     testWidgets('a collection that fails says so, Mornye=$mornye', (
       tester,
@@ -293,7 +308,7 @@ void main() {
       pending.complete();
       await tester.pump();
       await tester.pump(const Duration(milliseconds: 100));
-      expect(find.text('No tracks found'), findsOneWidget);
+      expect(find.text('No songs found'), findsOneWidget);
       expect(find.text('Retry'), findsOneWidget);
       // A Mornye computer says it in a gray line, not a red card.
       expect(find.byType(ErrorCard), mornye ? findsNothing : findsOneWidget);

@@ -5,6 +5,39 @@ import 'package:mornye/models/settings.dart';
 import 'package:mornye/services/playback_normalization.dart';
 
 void main() {
+  test('a known played loudness decides instead of the tags', () async {
+    var reads = 0;
+    final cache = PlaybackNormalizationCache(
+      readMetadata: (_, {displayName}) async {
+        reads++;
+        return {'replaygain_track_gain': '-12.00 dB'};
+      },
+      playedLoudness: (path) async => path == 'dolby.m4a' ? -14.0 : null,
+    );
+    // Brought to the -18 LUFS reference: 4 dB down, album mode alike.
+    expect(await cache.volumeFor('dolby.m4a'), closeTo(0.630957, 0.000001));
+    expect(
+      await cache.volumeFor('dolby.m4a', preferAlbumGain: true),
+      closeTo(0.630957, 0.000001),
+    );
+    expect(await cache.volumeFor('dolby.m4a', preampDb: 4), 1.0);
+    expect(reads, 0);
+    // Other songs keep their tags.
+    expect(await cache.volumeFor('song.flac'), closeTo(0.251189, 0.000001));
+  });
+
+  test('a quiet played loudness rises only with boost', () async {
+    final cache = PlaybackNormalizationCache(
+      readMetadata: (_, {displayName}) async => const {},
+      playedLoudness: (_) async => -24.0,
+    );
+    expect(await cache.volumeFor('quiet.m4a'), 1.0);
+    expect(
+      await cache.volumeFor('quiet.m4a', boost: true),
+      closeTo(1.995262, 0.000001),
+    );
+  });
+
   test('updated gain replaces the cached volume for the same URI', () async {
     var gain = '-4.00 dB';
     final cache = PlaybackNormalizationCache(
@@ -32,9 +65,60 @@ void main() {
       cache.invalidate('song');
       await cache.volumeFor('song');
       staleRead.complete({'replaygain_track_gain': '-4.00 dB'});
-      await pending;
+      expect(await pending, closeTo(0.245471, 0.000001));
       expect(await cache.volumeFor('song'), closeTo(0.245471, 0.000001));
       expect(reads, 2);
+    },
+  );
+
+  test(
+    'concurrent gain modes share a read across edits of other songs',
+    () async {
+      final tags = Completer<Map<String, dynamic>>();
+      var reads = 0;
+      final cache = PlaybackNormalizationCache(
+        readMetadata: (_, {displayName}) {
+          reads++;
+          return tags.future;
+        },
+      );
+      final track = cache.volumeFor('first');
+      final album = cache.volumeFor('first', preferAlbumGain: true);
+      cache.invalidate('second');
+      tags.complete({
+        'replaygain_track_gain': '-6 dB',
+        'replaygain_album_gain': '-12 dB',
+      });
+      expect(await track, closeTo(0.501, 0.001));
+      expect(await album, closeTo(0.251, 0.001));
+      expect(await cache.volumeFor('first'), closeTo(0.501, 0.001));
+      expect(reads, 1);
+    },
+  );
+
+  test(
+    'failed SAF reads retry without retaining a filename-only result',
+    () async {
+      const source = 'content://test/document/42';
+      final paths = <String>[];
+      final cache = PlaybackNormalizationCache(
+        readMetadata: (path, {displayName}) async {
+          paths.add(path);
+          if (path != source) throw StateError('not a readable descriptor');
+          if (paths.length == 2) return {'metadataFromFilename': true};
+          return {'replaygain_track_gain': '-6 dB'};
+        },
+      );
+      expect(
+        await cache.volumeFor(
+          '/proc/self/fd/7',
+          cacheKey: source,
+          displayName: 'Song.flac',
+        ),
+        1,
+      );
+      expect(await cache.volumeFor(source), closeTo(0.501, 0.001));
+      expect(paths, ['/proc/self/fd/7', source, source]);
     },
   );
 
@@ -185,11 +269,19 @@ void main() {
     );
   });
 
-  test('untagged files ignore the pre-amp', () async {
+  test('untagged files follow the pre-amp but never rise', () async {
     final cache = PlaybackNormalizationCache(
-      readMetadata: (_, {displayName}) async => {},
+      readMetadata: (_, {displayName}) async => {'format': 'flac'},
     );
-    expect(await cache.volumeFor('song', preampDb: -7), 1.0);
+    expect(
+      await cache.volumeFor('song', preampDb: -7),
+      closeTo(volumeOfGain(-7), 1e-9),
+    );
+    expect(
+      await cache.volumeFor('song', preampDb: -7, untaggedGainDb: -8),
+      closeTo(volumeOfGain(-15), 1e-9),
+    );
+    expect(await cache.volumeFor('song', preampDb: 6, boost: true), 1.0);
   });
 
   test('stored pre-amp and mode are sanitized', () {

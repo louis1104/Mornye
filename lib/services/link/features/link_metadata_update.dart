@@ -5,11 +5,13 @@ import 'package:mornye/models/library_database_models.dart';
 import 'package:mornye/services/link/features/link_save_offline.dart';
 import 'package:mornye/services/link/features/link_track_refs.dart';
 import 'package:mornye/services/link/link_client_api.dart';
-import 'package:mornye/services/metadata_cover_resources.dart';
+import 'package:mornye/services/link/link_protocol.dart'
+    show linkFileLyricsText;
 import 'package:mornye/services/metadata_persistence_service.dart';
 import 'package:mornye/services/network_library_scanner.dart'
     show networkLibraryRow;
 import 'package:mornye/services/network_storage_service.dart';
+import 'package:mornye/services/playback_metadata.dart';
 import 'package:mornye/services/source_metadata_events.dart';
 import 'package:mornye/utils/file_access.dart' show fileExists;
 import 'package:mornye/utils/logger.dart';
@@ -26,7 +28,8 @@ enum LinkMetadataField {
   year('date'),
   trackNumber('track_number'),
   discNumber('disc_number'),
-  isrc('isrc');
+  isrc('isrc'),
+  lyrics('lyrics');
 
   const LinkMetadataField(this.editorKey);
 
@@ -195,6 +198,7 @@ DownloadHistoryItem linkMetadataApplied(
         discNumber: int.tryParse(value),
       ),
       LinkMetadataField.isrc => item.copyWith(isrc: value),
+      LinkMetadataField.lyrics => item.copyWith(hasLyrics: true),
     };
   }
   return item;
@@ -238,7 +242,16 @@ class LinkMetadataCollector {
     required this.copies,
     required this.computerSongs,
     this.exists = fileExists,
+    this.readPhoneLyrics = _embeddedLyrics,
+    this.readComputerLyrics,
   });
+
+  static Future<String> _embeddedLyrics(String path) async =>
+      (await readPlaybackFileMetadataWithRetry(path))['lyrics']?.toString() ??
+      '';
+
+  final Future<String> Function(String path) readPhoneLyrics;
+  final Future<String> Function(String songId)? readComputerLyrics;
 
   final LinkServerRecord server;
 
@@ -256,6 +269,7 @@ class LinkMetadataCollector {
   /// the walk and answers no copies.
   Future<List<LinkMetadataCandidate>> collect({
     bool Function()? cancelled,
+    bool includeLyrics = false,
   }) async {
     final saved = [
       for (final copy in await copies())
@@ -306,16 +320,49 @@ class LinkMetadataCollector {
     );
     if (!await walked.future) return const [];
     final candidates = <LinkMetadataCandidate>[];
-    for (final copy in saved) {
-      final song = matched[copy.id];
-      if (song == null) continue;
-      final differences = linkMetadataDifferences(copy, song);
-      if (differences.isEmpty) continue;
-      if (cancelled?.call() ?? false) return const [];
-      if (!await _exists(copy.filePath)) continue;
-      candidates.add(
-        LinkMetadataCandidate(copy: copy, differences: differences),
+    SubsonicClient? client;
+    Future<String> lyrics(String id) async {
+      if (readComputerLyrics case final read?) return read(id);
+      final network = NetworkStorageService.instance;
+      final host = client ??= network.openSubsonic(
+        await network.connection(server.connectionId),
       );
+      return host.lyrics(SubsonicSong({'id': id}));
+    }
+
+    try {
+      for (final copy in saved) {
+        final song = matched[copy.id];
+        if (song == null) continue;
+        final differences = linkMetadataDifferences(copy, song);
+        if (differences.isEmpty && !includeLyrics) continue;
+        if (cancelled?.call() ?? false) return const [];
+        if (!await _exists(copy.filePath)) continue;
+        final id = linkDesktopSongId(song.filePath, server);
+        if (includeLyrics && id != null) {
+          final remote = linkFileLyricsText(await lyrics(id));
+          if (cancelled?.call() ?? false) return const [];
+          if (remote != null && remote.trim().isNotEmpty) {
+            final local = await readPhoneLyrics(copy.filePath);
+            if (local.trim() != remote.trim()) {
+              differences.add(
+                LinkMetadataDifference(
+                  LinkMetadataField.lyrics,
+                  phone: local,
+                  computer: remote,
+                ),
+              );
+            }
+          }
+        }
+        if (differences.isNotEmpty) {
+          candidates.add(
+            LinkMetadataCandidate(copy: copy, differences: differences),
+          );
+        }
+      }
+    } finally {
+      client?.close();
     }
     return candidates;
   }
@@ -379,7 +426,7 @@ class LinkMetadataApplier {
     required this.artistTagMode,
     Future<MetadataSaveResult> Function(MetadataSaveRequest request)? save,
     Future<void> Function(String path)? publish,
-  }) : save = save ?? _saveWithEditor,
+  }) : save = save ?? MetadataPersistenceService.saveOnce,
        publish = publish ?? SourceMetadataEvents.instance.publish;
 
   /// Saves a copy's new history record, updating the Library.
@@ -389,17 +436,6 @@ class LinkMetadataApplier {
 
   /// Tells the player and open pages a file's tags changed.
   final Future<void> Function(String path) publish;
-
-  static Future<MetadataSaveResult> _saveWithEditor(
-    MetadataSaveRequest request,
-  ) async {
-    final covers = MetadataCoverResources();
-    try {
-      return await MetadataPersistenceService(covers: covers).save(request);
-    } finally {
-      await covers.dispose();
-    }
-  }
 
   /// Updates [updates] one by one; a copy that fails is counted and the
   /// rest go on.

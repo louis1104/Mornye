@@ -171,7 +171,9 @@ class LibraryFileAvailabilityCache {
        _missingRecheckAfter = missingRecheckAfter,
        _maxEntries = maxEntries;
 
-  ValueListenable<bool> listenable(String? filePath) {
+  /// A row listens during build. If it was only laid out to reach a later
+  /// song, it will be gone before the pending checks reach storage.
+  ValueListenable<bool> listenable(String? filePath, {bool forRow = false}) {
     final path = _normalizePath(filePath);
     if (path.isEmpty || _disposed) return _alwaysMissingNotifier;
 
@@ -182,11 +184,11 @@ class LibraryFileAvailabilityCache {
         existingNotifier.value = cached;
       }
       if (cached == null) {
-        _beginProbe(path);
+        _beginProbe(path, forRow: forRow);
       } else if (!cached && _confirmedMissIsStale(path)) {
         // Keep showing the confirmed state while the background recheck runs;
         // it will flip to playable as soon as storage reports the file.
-        _beginProbe(path, force: true);
+        _beginProbe(path, force: true, forRow: forRow);
       }
       return existingNotifier;
     }
@@ -195,9 +197,9 @@ class LibraryFileAvailabilityCache {
     final notifier = _LibraryFileAvailabilityNotifier(cached ?? true);
     _notifiers[path] = notifier;
     if (cached == null) {
-      _beginProbe(path);
+      _beginProbe(path, forRow: forRow);
     } else if (cached ? _foundIsStale(path) : _confirmedMissIsStale(path)) {
-      _beginProbe(path, force: true);
+      _beginProbe(path, force: true, forRow: forRow);
     } else {
       _touchCachedResult(path, cached);
     }
@@ -259,9 +261,20 @@ class LibraryFileAvailabilityCache {
         DateTime.now().difference(checkedAt) >= _foundRecheckAfter;
   }
 
-  void _beginProbe(String path, {bool force = false, bool optimistic = false}) {
-    if (_disposed || (!force && _probingPaths.contains(path))) return;
+  void _beginProbe(
+    String path, {
+    bool force = false,
+    bool optimistic = false,
+    bool forRow = false,
+  }) {
+    if (_disposed) return;
+    if (!force && _probingPaths.contains(path)) {
+      // A direct request for the same file takes precedence over a row.
+      if (!forRow) _notifiers[path]?.onlyForRow = false;
+      return;
+    }
 
+    _notifiers[path]?.onlyForRow = forRow;
     final generation = (_generations[path] ?? 0) + 1;
     _generations[path] = generation;
     _retryTimers.remove(path)?.cancel();
@@ -300,6 +313,15 @@ class LibraryFileAvailabilityCache {
     final singleEntries = <MapEntry<String, ({int generation, int attempt})>>[];
     for (final entry in batch.entries) {
       if (_generations[entry.key] != entry.value.generation) continue;
+      final notifier = _notifiers[entry.key];
+      if (entry.value.attempt == 0 &&
+          notifier != null &&
+          notifier.onlyForRow &&
+          !notifier.hasActiveListeners) {
+        // Leave the path uncached so a returning row will check it again.
+        _probingPaths.remove(entry.key);
+        continue;
+      }
       if (canBatchSaf && isContentUri(entry.key)) {
         safEntries.add(entry);
       } else {
@@ -461,6 +483,7 @@ class LibraryFileAvailabilityCache {
 class _LibraryFileAvailabilityNotifier extends ValueNotifier<bool> {
   _LibraryFileAvailabilityNotifier(super.value);
 
+  bool onlyForRow = false;
   bool get hasActiveListeners => hasListeners;
 }
 
@@ -528,13 +551,11 @@ class CompletionBridgePlayableProbeCache {
     return entry.notifier;
   }
 
-  /// Rechecks cached probes that mention [filePath], including a previously
-  /// missing result from an earlier completion of the same destination.
-  void refreshForPath(String? filePath) {
-    final path = filePath?.trim();
-    if (path == null || path.isEmpty || _disposed) return;
+  /// Restart each affected probe once, even if both destinations changed.
+  void refreshForPaths(Set<String> paths) {
+    if (paths.isEmpty || _disposed) return;
     for (final entry in _entries.values) {
-      if (!entry.candidates.contains(path)) continue;
+      if (!entry.candidates.any(paths.contains)) continue;
       entry.timer?.cancel();
       entry.timer = null;
       entry.generation++;
@@ -609,4 +630,55 @@ class _CompletionBridgeProbeNotifier
     : super(const CompletionBridgePlayableResult.checking());
 
   bool get hasActiveListeners => hasListeners;
+}
+
+/// Paces how often a batch of downloads reads the loaded pages of a list
+/// again: the more of them, the longer the list rests in between.
+class QueueLibraryRefreshPace {
+  QueueLibraryRefreshPace({
+    required int Function() loadedPages,
+    required VoidCallback refresh,
+  }) : _loadedPages = loadedPages,
+       _refresh = refresh;
+
+  final int Function() _loadedPages;
+  final VoidCallback _refresh;
+  Timer? _rest;
+  bool _asked = false;
+
+  static Duration restFor(int pages) => pages <= 2
+      ? Duration.zero
+      : Duration(milliseconds: pages > 16 ? 8000 : pages * 500);
+
+  /// The Library changed. Only the changes of a batch still [downloading]
+  /// wait; they are read together once the rest is over.
+  void changed({required bool downloading}) {
+    if (!downloading) return _read();
+    if (_rest?.isActive ?? false) {
+      _asked = true;
+      return;
+    }
+    _read();
+    final rest = restFor(_loadedPages());
+    if (rest == Duration.zero) return;
+    _rest = Timer(rest, () {
+      if (_asked) changed(downloading: true);
+    });
+  }
+
+  /// Reads what still waits, as the batch is over.
+  void batchEnded() {
+    if (_asked) _read();
+  }
+
+  void _read() {
+    _rest?.cancel();
+    _asked = false;
+    _refresh();
+  }
+
+  void dispose() {
+    _rest?.cancel();
+    _asked = false;
+  }
 }

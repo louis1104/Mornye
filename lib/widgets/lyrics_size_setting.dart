@@ -1,11 +1,14 @@
+import 'dart:async' show unawaited;
 import 'dart:ui' show ImageFilter;
 
 import 'package:material_ui/material_ui.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:mornye/l10n/l10n.dart';
 import 'package:mornye/models/theme_settings.dart';
+import 'package:mornye/providers/lyrics_output_offset_provider.dart';
 import 'package:mornye/providers/song_lyrics_offset_provider.dart';
 import 'package:mornye/providers/theme_provider.dart';
+import 'package:mornye/services/lyrics_output.dart';
 import 'package:mornye/theme/app_tokens.dart';
 import 'package:mornye/theme/mornye_theme.dart';
 import 'package:mornye/utils/desktop_platform.dart';
@@ -18,7 +21,23 @@ import 'package:mornye/widgets/desktop/desktop_sheet_controls.dart';
 import 'package:mornye/widgets/lyrics_text_scale.dart';
 import 'package:mornye/widgets/settings_form.dart';
 import 'package:mornye/widgets/settings_group.dart';
+import 'package:mornye/widgets/slider_hold.dart' show SliderHoldScope;
 import 'package:mornye/widgets/slider_value_header.dart';
+
+/// A slider row's padding; a Material phone keeps the rows' 20 dp edge. In
+/// Mornye the reset button and the slider bring most of the height.
+EdgeInsetsGeometry _sliderRowPadding(BuildContext context) =>
+    settingsRowPadding(
+      context,
+      materialPhoneLayout(context)
+          ? EdgeInsets.symmetric(
+              horizontal: context.tokens.rowPaddingH,
+              vertical: 16,
+            )
+          : context.isMornye
+          ? const EdgeInsets.fromLTRB(16, 6, 16, 4)
+          : const EdgeInsets.all(16),
+    );
 
 class LyricsSizeSetting extends ConsumerWidget {
   const LyricsSizeSetting({super.key});
@@ -36,34 +55,36 @@ class LyricsSizeSetting extends ConsumerWidget {
       icon: const Icon(Icons.restart_alt),
     );
     return Padding(
-      padding: settingsRowPadding(context, const EdgeInsets.all(16)),
-      child: Column(
-        crossAxisAlignment: CrossAxisAlignment.start,
-        children: [
-          SliderValueHeader(
-            title: context.l10n.lyricsTextSize,
-            value: percent,
-            trailing: reset,
-          ),
-          LyricsTextScale(
-            child: Text(
-              context.l10n.lyricsTextPreview,
-              style: Theme.of(context).textTheme.headlineSmall,
+      padding: _sliderRowPadding(context),
+      child: SliderHoldScope(
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            SliderValueHeader(
+              title: context.l10n.lyricsTextSize,
+              value: percent,
+              trailing: reset,
             ),
-          ),
-          AppSlider(
-            value: scale,
-            min: 0.8,
-            max: 1.4,
-            divisions: 12,
-            label: percent,
-            semanticLabel: context.l10n.lyricsTextSize,
-            semanticFormatterCallback: (value) => '${(value * 100).round()}%',
-            onChanged: (value) =>
-                notifier.setLyricsTextScale(value, persist: false),
-            onChangeEnd: notifier.setLyricsTextScale,
-          ),
-        ],
+            LyricsTextScale(
+              child: Text(
+                context.l10n.lyricsTextPreview,
+                style: Theme.of(context).textTheme.headlineSmall,
+              ),
+            ),
+            AppSlider(
+              value: scale,
+              min: 0.8,
+              max: 1.4,
+              divisions: 12,
+              label: percent,
+              semanticLabel: context.l10n.lyricsTextSize,
+              semanticFormatterCallback: (value) => '${(value * 100).round()}%',
+              onChanged: (value) =>
+                  notifier.setLyricsTextScale(value, persist: false),
+              onChangeEnd: notifier.setLyricsTextScale,
+            ),
+          ],
+        ),
       ),
     );
   }
@@ -80,29 +101,113 @@ String lyricsOffsetLabel(AppLocalizations l10n, num value) {
       : l10n.lyricsOffsetEarlier(seconds);
 }
 
+/// What lyrics timing and the equalizer call [output]: its own name, or its
+/// kind for the phone's speaker and an output without a name.
+String lyricsOutputLabel(AppLocalizations l10n, LyricsOutput output) =>
+    output.builtIn || output.name.trim().isEmpty
+    ? l10n.audioInfoDeviceType(output.type)
+    : output.name.trim();
+
+IconData lyricsOutputIcon(String type) => switch (type) {
+  'bluetooth' || 'bluetooth_le' => Icons.bluetooth,
+  'wired_headphones' ||
+  'wired_headset' ||
+  'usb_headset' => Icons.headphones_outlined,
+  'usb' => Icons.usb,
+  'car' => Icons.directions_car,
+  'cast' || 'airplay' => Icons.cast,
+  'hdmi' => Icons.tv,
+  'hearing_aid' => Icons.hearing,
+  _ => Icons.speaker_outlined,
+};
+
 /// How much later (or earlier) synced lyrics follow playback, for audio that
 /// reaches the listener late, such as over Bluetooth. It applies to every
-/// song on this device and never syncs. [title] and [subtitle] default to
-/// the settings page's.
+/// song and never syncs. On a phone each audio output keeps its own, named
+/// below the title: [brief] names only the output, as the player's sheet
+/// does beside This song's title. [title] defaults to the settings page's.
 class LyricsOffsetSetting extends ConsumerWidget {
-  const LyricsOffsetSetting({super.key, this.title, this.subtitle});
+  const LyricsOffsetSetting({super.key, this.title, this.brief = false});
 
   final String? title;
-  final String? subtitle;
+  final bool brief;
 
   @override
   Widget build(BuildContext context, WidgetRef ref) {
+    final l10n = context.l10n;
+    final output = ref.watch(lyricsOutputProvider);
+    final offsetMs = ref.watch(lyricsOutputOffsetMsProvider);
+    final name = output == null ? null : lyricsOutputLabel(l10n, output);
+    return _LyricsOffsetSlider(
+      key: const ValueKey('lyrics-offset-all-songs'),
+      title: title ?? l10n.lyricsOffset,
+      subtitle: switch (name) {
+        null => l10n.lyricsOffsetSubtitle,
+        _ when brief => l10n.lyricsOffsetOutput(name),
+        _ => l10n.lyricsOffsetOutputSubtitle(name),
+      },
+      offsetMs: offsetMs,
+      onChanged: (value, {required persist}) => output == null
+          ? ref
+                .read(themeProvider.notifier)
+                .setLyricsOffsetMs(value, persist: persist)
+          : ref
+                .read(lyricsOutputOffsetsProvider.notifier)
+                .setOffsetMs(output, value, persist: persist),
+    );
+  }
+}
+
+/// An audio output's own lyrics timing in Settings: the output, its timing,
+/// and a button that forgets it, so the output follows the app-wide timing
+/// again.
+class LyricsOutputOffsetItem extends ConsumerWidget {
+  const LyricsOutputOffsetItem({super.key, required this.entry});
+
+  final LyricsOutputOffset entry;
+
+  @override
+  Widget build(BuildContext context, WidgetRef ref) {
+    final l10n = context.l10n;
+    final output = entry.output;
+    return SettingsItem(
+      key: ValueKey('lyrics-output-${output.key}'),
+      icon: lyricsOutputIcon(output.type),
+      title: lyricsOutputLabel(l10n, output),
+      subtitle: lyricsOffsetLabel(l10n, entry.offsetMs),
+      trailing: AppIconButton(
+        tooltip: l10n.dialogRemove,
+        onPressed: () =>
+            ref.read(lyricsOutputOffsetsProvider.notifier).forget(output.key),
+        icon: const Icon(Icons.close),
+      ),
+    );
+  }
+}
+
+/// The app-wide lyrics timing in the per-output list: the timing of every
+/// output without its own, with a reset button.
+class LyricsOtherOutputsItem extends ConsumerWidget {
+  const LyricsOtherOutputsItem({super.key});
+
+  @override
+  Widget build(BuildContext context, WidgetRef ref) {
+    final l10n = context.l10n;
     final offsetMs = ref.watch(
       themeProvider.select((theme) => theme.lyricsOffsetMs),
     );
-    final notifier = ref.read(themeProvider.notifier);
-    return _LyricsOffsetSlider(
-      key: const ValueKey('lyrics-offset-all-songs'),
-      title: title ?? context.l10n.lyricsOffset,
-      subtitle: subtitle ?? context.l10n.lyricsOffsetSubtitle,
-      offsetMs: offsetMs,
-      onChanged: (value, {required persist}) =>
-          notifier.setLyricsOffsetMs(value, persist: persist),
+    return SettingsItem(
+      key: const ValueKey('lyrics-output-other'),
+      icon: Icons.speaker_group_outlined,
+      title: l10n.lyricsOffsetOtherOutputs,
+      subtitle: lyricsOffsetLabel(l10n, offsetMs),
+      trailing: AppIconButton(
+        tooltip: l10n.libraryFilterReset,
+        onPressed: offsetMs == 0
+            ? null
+            : () => ref.read(themeProvider.notifier).setLyricsOffsetMs(0),
+        icon: const Icon(Icons.restart_alt),
+      ),
     );
   }
 }
@@ -114,7 +219,10 @@ class SongLyricsOffsetSetting extends ConsumerWidget {
     super.key,
     required this.songKey,
     this.subtitle,
+    this.title,
   });
+
+  final String? title;
 
   /// The song's [songLyricsOffsetKey].
   final String songKey;
@@ -128,7 +236,7 @@ class SongLyricsOffsetSetting extends ConsumerWidget {
     final notifier = ref.read(songLyricsOffsetsProvider.notifier);
     return _LyricsOffsetSlider(
       key: const ValueKey('lyrics-offset-this-song'),
-      title: context.l10n.lyricsOffsetThisSong,
+      title: title ?? context.l10n.lyricsOffsetThisSong,
       subtitle: subtitle,
       offsetMs: offsetMs,
       onChanged: (value, {required persist}) =>
@@ -172,32 +280,34 @@ class _LyricsOffsetSlider extends StatelessWidget {
       return _desktop(context, value, semanticLabel, format);
     }
     return Padding(
-      padding: settingsRowPadding(context, const EdgeInsets.all(16)),
-      child: Column(
-        crossAxisAlignment: CrossAxisAlignment.start,
-        children: [
-          SliderValueHeader(title: title, value: value, trailing: reset),
-          if (subtitle != null)
-            Text(
-              subtitle!,
-              style: Theme.of(context).textTheme.bodySmall?.copyWith(
-                color: Theme.of(context).colorScheme.onSurfaceVariant,
+      padding: _sliderRowPadding(context),
+      child: SliderHoldScope(
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            SliderValueHeader(title: title, value: value, trailing: reset),
+            if (subtitle != null)
+              Text(
+                subtitle!,
+                style: Theme.of(context).textTheme.bodySmall?.copyWith(
+                  color: Theme.of(context).colorScheme.onSurfaceVariant,
+                ),
               ),
+            AppSlider(
+              value: offsetMs.toDouble(),
+              min: -kMaxLyricsOffsetMs.toDouble(),
+              max: kMaxLyricsOffsetMs.toDouble(),
+              centered: true,
+              label: value,
+              semanticLabel: semanticLabel,
+              semanticFormatterCallback: format,
+              onChanged: (value) =>
+                  onChanged((value / 100).round() * 100, persist: false),
+              onChangeEnd: (value) =>
+                  onChanged((value / 100).round() * 100, persist: true),
             ),
-          AppSlider(
-            value: offsetMs.toDouble(),
-            min: -kMaxLyricsOffsetMs.toDouble(),
-            max: kMaxLyricsOffsetMs.toDouble(),
-            centered: true,
-            label: value,
-            semanticLabel: semanticLabel,
-            semanticFormatterCallback: format,
-            onChanged: (value) =>
-                onChanged((value / 100).round() * 100, persist: false),
-            onChangeEnd: (value) =>
-                onChanged((value / 100).round() * 100, persist: true),
-          ),
-        ],
+          ],
+        ),
       ),
     );
   }
@@ -268,14 +378,17 @@ class _LyricsOffsetSlider extends StatelessWidget {
 
 /// Opens the lyrics timing of the playing song from the player: "This song"
 /// (the song under [songKey], titled [songTitle]) above "All songs" (the
-/// app-wide offset of this device). Without a [songKey] only the second
-/// shows. A sheet on phones, a compact dialog on desktop.
+/// playing output's offset, or the app-wide one on a computer). Without a
+/// [songKey] only the second shows. A sheet on phones, a compact dialog on
+/// desktop.
 Future<void> showLyricsTimingSheet(
   BuildContext context, {
   required String songKey,
   String? songTitle,
 }) {
   final l10n = context.l10n;
+  // The output may have changed without a device coming or going.
+  unawaited(LyricsOutputWatcher.instance.refresh());
   return showAppBottomSheet<void>(
     context: context,
     useRootNavigator: true,
@@ -297,7 +410,10 @@ Future<void> showLyricsTimingSheet(
                         ? null
                         : songTitle,
                   ),
-                LyricsOffsetSetting(title: l10n.lyricsOffsetAllSongs),
+                LyricsOffsetSetting(
+                  title: l10n.lyricsOffsetAllSongs,
+                  brief: true,
+                ),
               ],
             ),
           ),
@@ -329,7 +445,7 @@ class _DesktopLyricsTiming extends StatelessWidget {
             ),
             const DesktopHairline(),
           ],
-          LyricsOffsetSetting(title: l10n.lyricsOffsetAllSongs),
+          LyricsOffsetSetting(title: l10n.lyricsOffsetAllSongs, brief: true),
           DesktopSheetButtons(
             children: [
               DesktopPushButton(
@@ -361,7 +477,7 @@ class LyricsBlurSetting extends ConsumerWidget {
     final style = Theme.of(context).textTheme.headlineSmall;
     final sigma = strength * 2.4;
     return Padding(
-      padding: settingsRowPadding(context, const EdgeInsets.all(16)),
+      padding: _sliderRowPadding(context),
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [

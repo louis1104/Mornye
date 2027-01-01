@@ -3,6 +3,8 @@ import 'dart:math' as math;
 import 'package:material_ui/material_ui.dart';
 import 'package:mornye/utils/string_utils.dart';
 import 'package:mornye/widgets/decorative_phase.dart';
+import 'package:mornye/widgets/desktop/desktop_window.dart'
+    show desktopSoftwareRenderingFor;
 import 'package:mornye/widgets/player_kinds/player_kind_state.dart'
     show formatPlayerClock;
 
@@ -72,7 +74,9 @@ class _MornyePlaybackTimeState extends State<MornyePlaybackTime> {
   @override
   void didChangeDependencies() {
     super.didChangeDependencies();
-    _reduceMotion = MediaQuery.disableAnimationsOf(context);
+    _reduceMotion =
+        MediaQuery.disableAnimationsOf(context) ||
+        desktopSoftwareRenderingFor(context);
     _motionEnabled = !_reduceMotion && TickerMode.valuesOf(context).enabled;
     if (!_motionEnabled) _settle();
   }
@@ -196,26 +200,30 @@ class _MornyePlaybackTimeState extends State<MornyePlaybackTime> {
       return Text(label, style: style);
     }
 
-    return Semantics(
-      label: label,
-      excludeSemantics: true,
-      child: Row(
-        mainAxisSize: MainAxisSize.min,
-        textDirection: TextDirection.ltr,
-        children: [
-          if (widget.remaining) Text('-', style: style),
-          for (var index = 0; index < clock.length; index++)
-            ClipRect(
-              key: ValueKey(clock.length - index),
-              child: Stack(
-                alignment: Alignment.center,
-                children: [
-                  for (final digit in _slots[clock.length - index]!)
-                    _digit(digit, clock[index], style),
-                ],
+    // A rolling digit moves between position reports. Keep those paints
+    // inside this label, away from the seek track and the format plate.
+    return RepaintBoundary(
+      child: Semantics(
+        label: label,
+        excludeSemantics: true,
+        child: Row(
+          mainAxisSize: MainAxisSize.min,
+          textDirection: TextDirection.ltr,
+          children: [
+            if (widget.remaining) Text('-', style: style),
+            for (var index = 0; index < clock.length; index++)
+              ClipRect(
+                key: ValueKey(clock.length - index),
+                child: Stack(
+                  alignment: Alignment.center,
+                  children: [
+                    for (final digit in _slots[clock.length - index]!)
+                      _digit(digit, clock[index], style),
+                  ],
+                ),
               ),
-            ),
-        ],
+          ],
+        ),
       ),
     );
   }

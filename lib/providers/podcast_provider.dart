@@ -1,9 +1,13 @@
 import 'dart:async';
 
 import 'package:flutter/foundation.dart';
+import 'package:flutter/services.dart'
+    show MissingPluginException, PlatformException;
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:mornye/providers/music_player_provider.dart';
 import 'package:mornye/providers/settings_provider.dart';
+import 'package:mornye/services/extension_link_resolver.dart';
+import 'package:mornye/services/platform_bridge.dart';
 import 'package:mornye/services/media_kind.dart';
 import 'package:mornye/services/media_progress.dart';
 import 'package:mornye/services/notification_service.dart';
@@ -25,11 +29,7 @@ export 'package:mornye/services/podcasts/podcast_database.dart'
 export 'package:mornye/services/podcasts/podcast_directory.dart'
     show PodcastSearchResult, PodcastDirectoryException, PodcastDirectoryError;
 export 'package:mornye/services/podcasts/podcast_downloads.dart'
-    show
-        PodcastDownloadState,
-        PodcastDownloadPhase,
-        PodcastDownloadFailure,
-        PodcastDownloadsSummary;
+    show PodcastDownloadState, PodcastDownloadPhase, PodcastDownloadFailure;
 export 'package:mornye/services/podcasts/podcast_feed_parser.dart'
     show PodcastFeedException, PodcastFeedError;
 export 'package:mornye/services/podcasts/podcast_models.dart';
@@ -93,11 +93,18 @@ final podcastDirectoryCountryProvider = Provider<String>((ref) {
 /// Posts the new episode notice.
 final podcastNewEpisodeNoticeProvider =
     Provider<Future<void> Function(List<PodcastNewEpisode> episodes)>(
-      (ref) =>
-          (episodes) => NotificationService().showNewEpisodes([
+      (ref) => (episodes) {
+        final feeds = {for (final found in episodes) found.show.feedUrl};
+        return NotificationService().showNewEpisodes(
+          [
             for (final found in episodes)
               (showTitle: found.show.title, episodeTitle: found.episode.title),
-          ]),
+          ],
+          feedUrl: feeds.length == 1 ? feeds.single : null,
+          episode: episodes.length == 1 ? episodes.single.episode.id : null,
+          covers: {for (final found in episodes) ?found.show.imageUrl}.toList(),
+        );
+      },
     );
 
 // Change signals.
@@ -295,12 +302,17 @@ class PodcastsNotifier extends Notifier<PodcastsState> {
       _reloadAgain = false;
       try {
         final shows = await _database.shows();
+        if (!ref.mounted) return;
+        if (shows.isEmpty) {
+          state = state.copyWith(shows: const [], isLoaded: true);
+          continue;
+        }
         final counts = await _database.counts();
-        final finishedByShow = shows.isEmpty
-            ? const <String, int>{}
-            : await _progress.finishedCountsByCollection(
-                kind: MediaKind.episode,
-              );
+        if (!ref.mounted) return;
+        final finishedByShow = await _progress.finishedCountsByCollection(
+          kind: MediaKind.episode,
+        );
+        if (!ref.mounted) return;
         final summaries = <PodcastShowSummary>[];
         for (final show in shows) {
           final count = counts[show.id] ?? const PodcastShowCounts();
@@ -314,7 +326,6 @@ class PodcastsNotifier extends Notifier<PodcastsState> {
             ),
           );
         }
-        if (!ref.mounted) return;
         state = state.copyWith(
           shows: List.unmodifiable(summaries),
           isLoaded: true,
@@ -345,6 +356,21 @@ class PodcastsNotifier extends Notifier<PodcastsState> {
     _changed();
     await reload();
     return show;
+  }
+
+  /// A shared episode can be newer than a subscription's last refresh.
+  /// Reuse its RSS entry so it can be downloaded without fetching the feed twice.
+  Future<void> _includeLinkedEpisode(PodcastEpisode episode) async {
+    final show = await _database.show(episode.showId);
+    if (show == null || await _database.episode(episode.id) != null) return;
+    await _database.saveFeed(
+      show,
+      [episode],
+      markNew: false,
+      onlyFollowed: true,
+    );
+    _changed();
+    await reload();
   }
 
   /// Stops following [showId] and deletes its downloads and progress.
@@ -447,13 +473,6 @@ final podcastsProvider = NotifierProvider<PodcastsNotifier, PodcastsState>(
   PodcastsNotifier.new,
 );
 
-/// One followed show and its counts, or null.
-final podcastShowProvider = Provider.autoDispose
-    .family<PodcastShowSummary?, String>(
-      (ref, showId) =>
-          ref.watch(podcastsProvider.select((state) => state.byId(showId))),
-    );
-
 // Episodes.
 
 /// An episode with what the app knows about it.
@@ -499,6 +518,21 @@ class PodcastEpisodesQuery {
   final PodcastEpisodeSort sort;
   final PodcastEpisodeFilter filter;
 
+  /// Stored shows and previews both arrive newest first.
+  List<PodcastEpisodeView> arrange(List<PodcastEpisodeView> all) {
+    final newest = sort == PodcastEpisodeSort.newest;
+    if (newest && filter == PodcastEpisodeFilter.all) return all;
+    final ordered = newest ? all : all.reversed;
+    final kept = switch (filter) {
+      PodcastEpisodeFilter.all => ordered,
+      PodcastEpisodeFilter.unplayed => ordered.where((view) => !view.isPlayed),
+      PodcastEpisodeFilter.downloaded => ordered.where(
+        (view) => view.isDownloaded,
+      ),
+    };
+    return newest ? kept.toList() : List.unmodifiable(kept);
+  }
+
   @override
   bool operator ==(Object other) =>
       other is PodcastEpisodesQuery &&
@@ -510,16 +544,6 @@ class PodcastEpisodesQuery {
   int get hashCode => Object.hash(showId, sort, filter);
 }
 
-String? _downloadedPath(
-  PodcastDownloads downloads,
-  PodcastEpisodeRecord record,
-) {
-  final state = downloads.current(record.id);
-  if (state.phase == PodcastDownloadPhase.done) return state.path;
-  if (state.phase != PodcastDownloadPhase.none) return null;
-  return record.downloadState == 'done' ? record.downloadedPath : null;
-}
-
 /// The feed rows for an open show. Playback position is stored separately.
 final podcastEpisodeRecordsProvider = FutureProvider.autoDispose
     .family<({PodcastShow show, List<PodcastEpisodeRecord> records})?, String>((
@@ -527,7 +551,6 @@ final podcastEpisodeRecordsProvider = FutureProvider.autoDispose
       showId,
     ) async {
       ref.watch(podcastStoreRevisionProvider);
-      ref.watch(podcastDownloadsRevisionProvider);
       final database = ref.watch(podcastDatabaseProvider);
       final show = await database.show(showId);
       if (show == null) return null;
@@ -539,6 +562,7 @@ final podcastEpisodeRecordsProvider = FutureProvider.autoDispose
 final podcastEpisodesProvider = FutureProvider.autoDispose
     .family<List<PodcastEpisodeView>, String>((ref, showId) async {
       ref.watch(_podcastShowProgressRevisionProvider(showId));
+      ref.watch(podcastDownloadsRevisionProvider);
       final downloads = ref.watch(podcastDownloadsProvider);
       final store = ref.watch(podcastProgressStoreProvider);
       final feed = await ref.watch(
@@ -546,6 +570,7 @@ final podcastEpisodesProvider = FutureProvider.autoDispose
       );
       if (feed == null) return const [];
       final progress = await store.forCollection(showId);
+      await downloads.load();
       return List.unmodifiable([
         for (final record in feed.records)
           PodcastEpisodeView(
@@ -553,35 +578,91 @@ final podcastEpisodesProvider = FutureProvider.autoDispose
             show: feed.show,
             isNew: record.isNew,
             progress: progress[record.id],
-            downloadedPath: _downloadedPath(downloads, record),
+            downloadedPath: downloads.current(record.id).path,
           ),
       ]);
     });
 
-/// A show's episodes sorted and filtered as [PodcastEpisodesQuery] asks.
-final podcastEpisodeListProvider = FutureProvider.autoDispose
-    .family<List<PodcastEpisodeView>, PodcastEpisodesQuery>((ref, query) async {
-      final all = await ref.watch(podcastEpisodesProvider(query.showId).future);
-      final kept = switch (query.filter) {
-        PodcastEpisodeFilter.all => all,
-        PodcastEpisodeFilter.unplayed => [
-          for (final view in all)
-            if (!view.isPlayed) view,
-        ],
-        PodcastEpisodeFilter.downloaded => [
-          for (final view in all)
-            if (view.isDownloaded) view,
-        ],
-      };
-      return query.sort == PodcastEpisodeSort.newest
-          ? kept
-          : List.unmodifiable(kept.reversed);
-    });
+/// The requested show or episode can only be opened on its public page.
+class PodcastShowWithoutFeed extends PodcastFeedException {
+  const PodcastShowWithoutFeed(
+    this.title,
+    this.page, {
+    this.episodeMissing = false,
+  }) : super(PodcastFeedError.notAFeed);
+  final String title;
+  final Uri page;
+  final bool episodeMissing;
+}
 
 /// A show that is not followed, fetched without saving it.
 final podcastPreviewProvider = FutureProvider.autoDispose
     .family<PodcastFeed, String>(
-      (ref, feedUrl) => ref.watch(podcastRepositoryProvider).preview(feedUrl),
+      (ref, input) async {
+        final repository = ref.watch(podcastRepositoryProvider);
+        Map<String, dynamic>? result;
+        try {
+          if (await PlatformBridge.findURLHandler(input) != null) {
+            result = await PlatformBridge.handleURLWithExtension(input);
+          }
+        } on MissingPluginException {
+          return repository.preview(input);
+        } on PlatformException catch (extensionError) {
+          // A music handler may claim a URL that already serves a working feed.
+          try {
+            return await repository.preview(input);
+          } on PodcastFeedException catch (feedError) {
+            if (feedError.kind == PodcastFeedError.notAFeed) {
+              throw extensionError;
+            }
+            rethrow;
+          }
+        }
+        final url = ExtensionLinkResolver.podcastUrl(result);
+        if (url != null && result?['type'] == 'podcast_website') {
+          final title = result?['name'] as String?;
+          throw PodcastShowWithoutFeed(
+            title == null || title.isEmpty ? url : title,
+            Uri.parse(url),
+          );
+        }
+        if (url == null || result?['type'] != 'podcast_episode') {
+          return repository.preview(url ?? input);
+        }
+        final title = result!['name'] as String;
+        final page =
+            ExtensionLinkResolver.webUrl(result['episode_url']) ??
+            ExtensionLinkResolver.webUrl(input);
+        final date = result['episode_date'];
+        final published = date is String ? DateTime.tryParse(date) : null;
+        // A newly shared episode may be newer than the cached preview.
+        PodcastFeed? linked;
+        try {
+          final feed = await repository.preview(url, useCache: false);
+          linked = feed.forEpisode(title, published: published);
+        } on PodcastFeedException catch (error) {
+          if (page == null ||
+              (error.kind != PodcastFeedError.noEpisodes &&
+                  error.kind != PodcastFeedError.notAFeed)) {
+            rethrow;
+          }
+        }
+        if (linked == null) {
+          if (page == null) {
+            throw const PodcastFeedException(PodcastFeedError.notAFeed);
+          }
+          throw PodcastShowWithoutFeed(title, page, episodeMissing: true);
+        }
+        if (ref.mounted) {
+          await ref
+              .read(podcastsProvider.notifier)
+              ._includeLinkedEpisode(linked.linkedEpisode!);
+        }
+        return linked;
+      },
+      retry: (count, error) => error is PodcastShowWithoutFeed
+          ? null
+          : ProviderContainer.defaultRetry(count, error),
     );
 
 Future<List<PodcastEpisodeView>> _views(
@@ -597,6 +678,7 @@ Future<List<PodcastEpisodeView>> _views(
     for (final record in records)
       if (shows.containsKey(record.episode.showId)) record.episode.showId,
   ]);
+  await downloads.load();
   final views = <PodcastEpisodeView>[];
   for (final record in records) {
     final show = shows[record.episode.showId];
@@ -608,7 +690,7 @@ Future<List<PodcastEpisodeView>> _views(
         show: show,
         isNew: record.isNew,
         progress: ofShow[record.id],
-        downloadedPath: _downloadedPath(downloads, record),
+        downloadedPath: downloads.current(record.id).path,
       ),
     );
   }
@@ -618,6 +700,8 @@ Future<List<PodcastEpisodeView>> _views(
 /// The newest episodes across followed shows.
 final podcastLatestProvider =
     FutureProvider.autoDispose<List<PodcastEpisodeView>>((ref) async {
+      // A page that comes back shows them at once instead of a moment late.
+      ref.keepAlive();
       ref.watch(podcastStoreRevisionProvider);
       ref.watch(podcastProgressRevisionProvider);
       ref.watch(podcastDownloadsRevisionProvider);
@@ -628,8 +712,10 @@ final podcastLatestProvider =
 /// Episodes started and not finished, the latest played first.
 final podcastInProgressProvider =
     FutureProvider.autoDispose<List<PodcastEpisodeView>>((ref) async {
+      ref.keepAlive();
       ref.watch(podcastStoreRevisionProvider);
       ref.watch(podcastProgressRevisionProvider);
+      ref.watch(podcastDownloadsRevisionProvider);
       final unfinished = await ref
           .watch(podcastProgressStoreProvider)
           .unfinished(kind: MediaKind.episode);
@@ -673,16 +759,6 @@ final podcastDownloadStateProvider = Provider.autoDispose
       return listenable.value;
     });
 
-/// All episode downloads together.
-final podcastDownloadsSummaryProvider =
-    Provider.autoDispose<PodcastDownloadsSummary>((ref) {
-      final listenable = ref.watch(podcastDownloadsProvider).summary;
-      void changed() => ref.invalidateSelf();
-      listenable.addListener(changed);
-      ref.onDispose(() => listenable.removeListener(changed));
-      return listenable.value;
-    });
-
 /// Bytes the episode downloads take on disk.
 final podcastDownloadsSizeProvider = FutureProvider.autoDispose<int>((ref) {
   ref.watch(podcastDownloadsRevisionProvider);
@@ -691,11 +767,11 @@ final podcastDownloadsSizeProvider = FutureProvider.autoDispose<int>((ref) {
 
 // Refresh in the background.
 
-/// Refreshes followed shows after startup and on resume. The shell calls
-/// `checkAfterStartup()` and `checkOnResume()`.
+/// Refreshes followed shows after startup, on resume and every few hours.
+/// The shell calls `checkAfterStartup()` and `checkOnResume()`.
 final podcastRefresherProvider = Provider<PodcastRefresher>((ref) {
   final downloads = ref.watch(podcastDownloadsProvider);
-  return PodcastRefresher(
+  final refresher = PodcastRefresher(
     refreshAll: () => ref.read(podcastsProvider.notifier).refreshAll(),
     settings: () {
       final settings = ref.read(settingsProvider);
@@ -717,6 +793,8 @@ final podcastRefresherProvider = Provider<PodcastRefresher>((ref) {
       await downloads.removePlayed();
     },
   );
+  ref.onDispose(refresher.dispose);
+  return refresher;
 });
 
 /// The newest [perShow] of [episodes] of each show, so a feed that
@@ -782,6 +860,17 @@ class PodcastActions {
     };
   }
 
+  /// The downloaded file of the episode [id] on disk, even while the player
+  /// still streams it from before the download.
+  Future<String?> downloadedPath(String id) async {
+    final record = await _repository.database.episode(id);
+    if (record == null) return null;
+    final paths = await _existingDownloadedPaths(record.episode.showId, [
+      record.episode,
+    ]);
+    return paths[id];
+  }
+
   /// Plays [episode] of [show]; with [queue], plays on through it in its
   /// order. The player resumes each where it stopped; [position] is an
   /// explicit start for [episode] (a chapter, or zero to start over).
@@ -808,8 +897,18 @@ class PodcastActions {
     }
   }
 
-  /// Marks [episode] heard or not heard.
-  Future<void> markPlayed(PodcastEpisode episode, bool played) async {
+  /// Marks [episode] heard or not heard. The player follows when it has the
+  /// episode loaded, unless [movePlayer] is false.
+  Future<void> markPlayed(
+    PodcastEpisode episode,
+    bool played, {
+    bool movePlayer = true,
+  }) async {
+    if (movePlayer) {
+      await _ref.read(musicPlayerControllerProvider).followMark({
+        episode.id,
+      }, finished: played);
+    }
     await _progress.setFinished(
       mediaId: episode.id,
       kind: MediaKind.episode,
@@ -832,6 +931,13 @@ class PodcastActions {
           (mediaId: record.id, duration: record.episode.duration),
     ];
     if (unplayed.isNotEmpty) {
+      await _ref
+          .read(musicPlayerControllerProvider)
+          .followMark(
+            {for (final item in unplayed) item.mediaId},
+            finished: true,
+            pause: true,
+          );
       await _progress.setFinishedBatch(
         items: unplayed,
         kind: MediaKind.episode,

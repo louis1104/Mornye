@@ -1,3 +1,5 @@
+import 'dart:async';
+
 import 'package:connectivity_plus/connectivity_plus.dart';
 import 'package:flutter/gestures.dart';
 import 'package:material_ui/material_ui.dart';
@@ -7,6 +9,7 @@ import 'package:mornye/models/track.dart';
 import 'package:mornye/services/platform_bridge.dart';
 import 'package:mornye/providers/extension_provider.dart';
 import 'package:mornye/providers/library_artist_songs_provider.dart';
+import 'package:mornye/providers/library_browse_provider.dart';
 import 'package:mornye/providers/settings_provider.dart';
 import 'package:mornye/routes/mornye_zoom_route.dart';
 import 'package:mornye/screens/artist_screen.dart';
@@ -16,16 +19,117 @@ import 'package:mornye/services/connectivity_monitor.dart';
 import 'package:mornye/screens/album_screen.dart';
 import 'package:mornye/screens/extension_collection_screens.dart'
     show ExtensionArtistScreen, ExtensionAlbumScreen;
+import 'package:mornye/screens/tv/tv_collection.dart';
+import 'package:mornye/screens/tv/tv_collection_page.dart';
 import 'package:mornye/services/shell_navigation_service.dart';
+import 'package:mornye/services/sqlite_helpers.dart' show libraryAlbumKey;
 import 'package:mornye/theme/page_transitions.dart';
+import 'package:mornye/utils/album_track_metadata.dart'
+    show catalogAlbumResults, metadataSearchKey;
+import 'package:mornye/utils/android_tv.dart';
 import 'package:mornye/utils/artist_utils.dart';
 import 'package:mornye/utils/logger.dart';
 import 'package:mornye/utils/string_utils.dart';
+import 'package:mornye/widgets/album_related_shelves.dart'
+    show libraryAlbumPage;
 import 'package:mornye/widgets/app_bottom_sheet.dart';
 import 'package:mornye/widgets/app_loading_indicator.dart';
 import 'package:mornye/widgets/app_snack_bar.dart';
+import 'package:mornye/widgets/tv/tv_page_route.dart';
+import 'package:mornye/widgets/tv/tv_room.dart' show tvRoom;
+import 'package:mornye/widgets/tv_focus_traversal.dart';
+import 'package:mornye/widgets/tv_navigation.dart';
 
 final _log = AppLogger('ClickableMetadata');
+
+Route<dynamic>? _topRoute(NavigatorState navigator) {
+  Route<dynamic>? top;
+  // Read the top route without popping anything or subscribing a whole tab.
+  navigator.popUntil((route) {
+    top = route;
+    return true;
+  });
+  return top;
+}
+
+/// A lookup may outlive the tap, including when a menu uses the root
+/// navigator's context. One tap owns the next source sheet or detail page.
+class MetadataNavigation {
+  MetadataNavigation._(this._context, this._target, this._root, this._tab)
+    : _page = _topRoute(_root),
+      _tabPage = _tab == null
+          ? null
+          : ShellNavigationService.visibleTabPage(_tab);
+
+  static final _pending = Expando<MetadataNavigation>('metadata navigation');
+  final BuildContext _context;
+  final Object _target;
+  final NavigatorState _root;
+  final Route<dynamic>? _page;
+  final NavigatorState? _tab;
+  final Route<dynamic>? _tabPage;
+  ScaffoldFeatureController<SnackBar, SnackBarClosedReason>? _loading;
+  Completer<Null>? _interrupted;
+
+  bool get active =>
+      _context.mounted &&
+      _pending[_root] == this &&
+      _page?.isCurrent != false &&
+      _tab == ShellNavigationService.activeTabNavigator() &&
+      _tabPage?.isCurrent != false;
+
+  static Future<void> run(
+    BuildContext context,
+    Future<void> Function(MetadataNavigation) open, {
+    required Object target,
+  }) async {
+    final root = Navigator.of(context, rootNavigator: true);
+    final previous = _pending[root];
+    if (previous != null && previous._target == target && previous.active) {
+      return;
+    }
+    previous?._stopWaiting();
+    final tap = MetadataNavigation._(
+      context,
+      target,
+      root,
+      ShellNavigationService.activeTabNavigator(),
+    );
+    _pending[root] = tap;
+    try {
+      await open(tap);
+    } finally {
+      if (_pending[root] == tap) _pending[root] = null;
+      tap._stopWaiting();
+    }
+  }
+
+  /// Let the caller release a temporary Library subscription in its finally
+  /// block, even when the provider itself has not finished scanning.
+  Future<T?> waitFor<T>(Future<T> read) {
+    final interrupted = _interrupted ??= Completer<Null>();
+    return Future.any<T?>([read, interrupted.future]);
+  }
+
+  void _stopWaiting() {
+    _interrupted?.complete();
+    _interrupted = null;
+    _hideLoading();
+  }
+
+  void _showLoading(String message) {
+    final notice = _loading = _showLoadingSnackBar(_context, message);
+    notice.closed.then((_) {
+      if (_loading == notice) _loading = null;
+    });
+  }
+
+  void _hideLoading() {
+    final notice = _loading;
+    _loading = null;
+    if (notice != null && _context.mounted) closeAppSnackBar(_context, notice);
+  }
+}
 
 class _MetadataSearchResult {
   final String providerId;
@@ -36,26 +140,51 @@ class _MetadataSearchResult {
 
 Future<_MetadataSearchResult?> _searchMetadataProviders(
   BuildContext context,
+  MetadataNavigation tap,
   String query, {
   required String filter,
+  String? albumArtist,
   int limit = 5,
   String? sourceProviderId,
 }) async {
-  final providerIds = _metadataSearchProviderCandidates(
-    context,
-    sourceProviderId: sourceProviderId,
-  );
+  final container = ProviderScope.containerOf(context, listen: false);
+  final state = container.read(extensionProvider);
+  final providerIds = _lookupProviders(context, sourceProviderId);
+  final byId = {
+    for (final extension in state.extensions) extension.id: extension,
+  };
+  final withArtist = albumArtist?.isNotEmpty == true;
+  final queries = [if (withArtist) '$query $albumArtist', query];
+  final title = filter == 'album' ? metadataSearchKey(query) : '';
 
   for (final providerId in providerIds) {
     try {
-      final items = await _searchMetadataProvider(
-        providerId,
-        query,
-        filter: filter,
-        limit: limit,
-      );
-      if (items.isNotEmpty) {
-        return _MetadataSearchResult(providerId: providerId, items: items);
+      // Each catalog declares its own filter IDs, even for the same kind.
+      final filterId =
+          byId[providerId]?.searchBehavior?.filterIdForKind(filter) ?? filter;
+      for (final term in queries) {
+        if (!tap.active) return null;
+        final results = await PlatformBridge.customSearchWithExtension(
+          providerId,
+          term,
+          options: {'filter': filterId, 'limit': limit},
+        );
+        if (!tap.active) return null;
+        final items = filter == 'album'
+            ? catalogAlbumResults(
+                    results,
+                    artist: albumArtist,
+                    requireArtist: withArtist && term == query,
+                  )
+                  .where((item) {
+                    final name = metadataSearchKey(item['name']);
+                    return title.isEmpty || _nameMatchScore(title, name) >= 0.5;
+                  })
+                  .toList(growable: false)
+            : results;
+        if (items.isNotEmpty) {
+          return _MetadataSearchResult(providerId: providerId, items: items);
+        }
       }
     } catch (e) {
       _log.w(
@@ -67,23 +196,8 @@ Future<_MetadataSearchResult?> _searchMetadataProviders(
   return null;
 }
 
-Future<List<Map<String, dynamic>>> _searchMetadataProvider(
-  String providerId,
-  String query, {
-  required String filter,
-  required int limit,
-}) async {
-  return PlatformBridge.customSearchWithExtension(
-    providerId,
-    query,
-    options: {'filter': filter, 'limit': limit},
-  );
-}
-
-List<String> _metadataSearchProviderCandidates(
-  BuildContext context, {
-  String? sourceProviderId,
-}) {
+/// [metadataLookupOrder] for the extensions installed now.
+List<String> _lookupProviders(BuildContext context, String? sourceProviderId) {
   final container = ProviderScope.containerOf(context, listen: false);
   return metadataLookupOrder(
     extensionState: container.read(extensionProvider),
@@ -163,42 +277,55 @@ Future<void> navigateToArtistCredits(
     _showUnavailable(context, context.l10n.trackArtist);
     return;
   }
-  final selected = artists.length == 1
-      ? artists.single
-      : await showAppBottomSheet<_ArtistTapTarget>(
-          context: context,
-          useRootNavigator: true,
-          title: context.l10n.mornyeGoToArtist,
-          maxHeightFactor: 0.6,
-          builder: (context) => ListView(
-            shrinkWrap: true,
-            padding: const EdgeInsets.only(bottom: 16),
+  if (artists.length == 1) {
+    await navigateToArtist(
+      context,
+      artistName: artists.single.name,
+      artistId: artists.single.artistId,
+      extensionId: extensionId,
+    );
+    return;
+  }
+  await MetadataNavigation.run(context, (tap) async {
+    final selected = await showAppBottomSheet<_ArtistTapTarget>(
+      context: context,
+      useRootNavigator: true,
+      title: context.l10n.mornyeGoToArtist,
+      maxHeightFactor: 0.6,
+      builder: (context) => ListView(
+        shrinkWrap: true,
+        padding: const EdgeInsets.only(bottom: 16),
+        children: [
+          AppSheetOptions(
             children: [
-              AppSheetOptions(
-                children: [
-                  for (final artist in artists)
-                    AppSheetOption(
-                      leading: const Icon(Icons.person_outline),
-                      title: Text(artist.name),
-                      onTap: () => Navigator.pop(context, artist),
-                    ),
-                ],
-              ),
+              for (final artist in artists)
+                AppSheetOption(
+                  leading: const Icon(Icons.person_outline),
+                  title: Text(artist.name),
+                  onTap: () => Navigator.pop(context, artist),
+                ),
             ],
           ),
-        );
-  if (!context.mounted || selected == null) return;
-  await navigateToArtist(
-    context,
-    artistName: selected.name,
-    artistId: selected.artistId,
-    extensionId: extensionId,
-  );
+        ],
+      ),
+    );
+    if (!context.mounted || !tap.active || selected == null) return;
+    await navigateToArtist(
+      context,
+      artistName: selected.name,
+      artistId: selected.artistId,
+      extensionId: extensionId,
+    );
+  }, target: (artistNames, artistIds, extensionId));
 }
 
-/// Opens the artist's page. Without a connection, or when no catalog knows
-/// the artist, the page saved earlier opens, else the Library's own page of
-/// that artist unless [libraryFallback] is off (the caller is that page).
+/// Opens the artist's page. Of an artist with songs in the Library it first
+/// asks whether to open those or the online page, before anything is looked
+/// up; [askFirst] is off for a link that names the online page.
+///
+/// Without a connection, or when no catalog knows the artist, the page saved
+/// earlier opens, else the Library's own page of that artist unless
+/// [libraryFallback] is off (the caller is that page, which never asks).
 Future<void> navigateToArtist(
   BuildContext context, {
   required String artistName,
@@ -206,25 +333,70 @@ Future<void> navigateToArtist(
   String? coverUrl,
   String? extensionId,
   bool libraryFallback = true,
-}) async {
+  bool askFirst = true,
+}) => MetadataNavigation.run(context, (tap) async {
   if (artistName.trim().isEmpty) {
     _showUnavailable(context, context.l10n.trackArtist);
     return;
   }
 
-  // No lookup can answer without a network: skip its wait and its error.
-  if (await _deviceOffline()) {
-    if (!context.mounted) return;
-    await _openArtistWithoutCatalog(context, artistName, libraryFallback);
-    return;
-  }
-  if (!context.mounted) return;
+  final offline = await _deviceOffline();
+  if (!context.mounted || !tap.active) return;
 
   final normalizedArtistId = _normalizeArtistId(artistId);
+  final hasOnlinePage = normalizedArtistId != null && extensionId != null;
+
+  if (askFirst && libraryFallback) {
+    final online =
+        !offline &&
+        (hasOnlinePage || _lookupProviders(context, extensionId).isNotEmpty);
+    // With neither a catalog nor a saved page there is nothing to choose.
+    if (online || await _savedArtistPage(artistName, tap) != null) {
+      if (!context.mounted || !tap.active) return;
+      // A Library busy with a scan must not leave the tap without an answer.
+      final library =
+          await _libraryArtist(
+            ProviderScope.containerOf(context, listen: false),
+            artistName,
+            tap,
+          ).timeout(
+            const Duration(seconds: 1),
+            onTimeout: () {
+              tap._stopWaiting();
+              return null;
+            },
+          );
+      if (!context.mounted || !tap.active) return;
+      if (library != null) {
+        final source = await _askSource(
+          context,
+          title: library.name,
+          songs: library.songs,
+          onlineHint: online
+              ? context.l10n.artistOnlineHint
+              : context.l10n.artistOnlineSavedHint,
+        );
+        if (!context.mounted || !tap.active || source == null) return;
+        if (source == _Source.library) {
+          _pushLibraryArtist(context, library.name);
+          return;
+        }
+        // The Library was just passed over: say so when online has nothing.
+        libraryFallback = false;
+      }
+    }
+    if (!context.mounted || !tap.active) return;
+  }
+
+  // No lookup can answer without a network: skip its wait and its error.
+  if (offline) {
+    await _openArtistWithoutCatalog(context, tap, artistName, libraryFallback);
+    return;
+  }
 
   // An ID opens directly only with the provider it belongs to. Without one
   // (the player, the Library), the lookup follows the Metadata Priority.
-  if (normalizedArtistId != null && extensionId != null) {
+  if (hasOnlinePage) {
     _pushArtistScreen(
       context,
       artistId: normalizedArtistId,
@@ -235,17 +407,18 @@ Future<void> navigateToArtist(
     return;
   }
 
-  _showLoadingSnackBar(context, context.l10n.clickableLookingUpArtist);
+  tap._showLoading(context.l10n.clickableLookingUpArtist);
   try {
     final searchResult = await _searchMetadataProviders(
       context,
+      tap,
       artistName,
       filter: 'artist',
       limit: 20,
       sourceProviderId: extensionId,
     );
-    if (!context.mounted) return;
-    ScaffoldMessenger.of(context).hideCurrentSnackBar();
+    if (!context.mounted || !tap.active) return;
+    tap._hideLoading();
 
     final artistList = searchResult?.items ?? const <Map<String, dynamic>>[];
     // The result carrying the known ID wins over a namesake.
@@ -261,7 +434,12 @@ Future<void> navigateToArtist(
               _pickBestResultByName(artistList, artistName);
     final resolvedId = bestMatch?['id'] as String? ?? '';
     if (bestMatch == null || resolvedId.isEmpty) {
-      await _openArtistWithoutCatalog(context, artistName, libraryFallback);
+      await _openArtistWithoutCatalog(
+        context,
+        tap,
+        artistName,
+        libraryFallback,
+      );
       return;
     }
 
@@ -281,11 +459,11 @@ Future<void> navigateToArtist(
     );
   } catch (e) {
     _log.e('Failed to look up artist "$artistName": $e', e);
-    if (!context.mounted) return;
-    ScaffoldMessenger.of(context).hideCurrentSnackBar();
-    await _openArtistWithoutCatalog(context, artistName, libraryFallback);
+    if (!context.mounted || !tap.active) return;
+    tap._hideLoading();
+    await _openArtistWithoutCatalog(context, tap, artistName, libraryFallback);
   }
-}
+}, target: (artistName, artistId, extensionId, libraryFallback, askFirst));
 
 /// Whether the device has no network at all. Unknown counts as online.
 Future<bool> _deviceOffline() async {
@@ -298,21 +476,27 @@ Future<bool> _deviceOffline() async {
   }
 }
 
+/// An artist of the Library, with how many songs credit them.
+typedef _LibraryArtist = ({String name, int songs});
+
 /// The name the Library knows the artist of [credit] by: the whole credit,
 /// else the first of its names with songs. Null when the Library has none.
-@visibleForTesting
-Future<String?> libraryArtistFor(
+Future<_LibraryArtist?> _libraryArtist(
   ProviderContainer container,
   String credit,
+  MetadataNavigation tap,
 ) async {
   for (final name in _creditNames(credit)) {
+    if (!tap.active) return null;
     // Held while it loads: nothing else listens to this provider here.
     final songs = container.listen(
       libraryArtistSongsProvider(name).future,
       (_, _) {},
     );
     try {
-      if ((await songs.read()).isNotEmpty) return name;
+      final items = await tap.waitFor(songs.read());
+      if (items == null) return null;
+      if (items.isNotEmpty) return (name: name, songs: items.length);
     } on Object catch (error) {
       _log.w('Could not read the Library artist: ${error.runtimeType}');
     } finally {
@@ -322,12 +506,82 @@ Future<String?> libraryArtistFor(
   return null;
 }
 
+enum _Source { library, online }
+
+/// Asks whether to open the songs the Library has or the online page, which
+/// is the copy saved earlier when it cannot be reached now. Null when the
+/// question is closed.
+Future<_Source?> _askSource(
+  BuildContext context, {
+  required String title,
+  required int songs,
+  required String onlineHint,
+}) => showAppBottomSheet<_Source>(
+  context: context,
+  useRootNavigator: true,
+  title: title,
+  maxHeightFactor: 0.6,
+  builder: (context) {
+    final l10n = context.l10n;
+    return ListView(
+      shrinkWrap: true,
+      padding: const EdgeInsets.only(bottom: 16),
+      children: [
+        AppSheetOptions(
+          children: [
+            AppSheetOption(
+              leading: const Icon(Icons.library_music_outlined),
+              title: Text(l10n.artistInYourLibrary),
+              subtitle: Text(l10n.tracksCount(songs)),
+              onTap: () => Navigator.pop(context, _Source.library),
+            ),
+            AppSheetOption(
+              leading: const Icon(Icons.public),
+              title: Text(l10n.artistOnline),
+              subtitle: Text(onlineHint),
+              onTap: () => Navigator.pop(context, _Source.online),
+            ),
+          ],
+        ),
+      ],
+    );
+  },
+);
+
+void _pushLibraryArtist(BuildContext context, String artist) =>
+    pushViaPreferredNavigator(
+      context,
+      (context) => LibraryArtistScreen(artist: artist),
+      television: (_) =>
+          TvCollectionPage(collection: TvArtistCollection.named(artist)),
+    );
+
+/// Opens the Library's page of the artist, or says that the Library has none.
+Future<void> openLibraryArtist(BuildContext context, String artistName) =>
+    MetadataNavigation.run(context, (tap) async {
+      final artist = await _libraryArtist(
+        ProviderScope.containerOf(context, listen: false),
+        artistName,
+        tap,
+      );
+      if (!context.mounted || !tap.active) return;
+      if (artist == null) {
+        _showUnavailable(context, context.l10n.trackArtist);
+        return;
+      }
+      _pushLibraryArtist(context, artist.name);
+    }, target: artistName);
+
 /// The whole credit first, then each of the names it lists.
 Set<String> _creditNames(String credit) =>
     {credit.trim(), ...splitArtistNames(credit)}..remove('');
 
-Future<ArtistSnapshot?> _savedArtistPage(String credit) async {
+Future<ArtistSnapshot?> _savedArtistPage(
+  String credit,
+  MetadataNavigation tap,
+) async {
   for (final name in _creditNames(credit)) {
+    if (!tap.active) return null;
     final saved = await ArtistSnapshotStore.instance.read(name);
     if (saved != null) return saved;
   }
@@ -338,27 +592,26 @@ Future<ArtistSnapshot?> _savedArtistPage(String credit) async {
 /// page of the artist, which needs nothing but the songs on the device.
 Future<void> _openArtistWithoutCatalog(
   BuildContext context,
+  MetadataNavigation tap,
   String artistName,
   bool libraryFallback,
 ) async {
-  final saved = await _savedArtistPage(artistName);
-  if (!context.mounted) return;
+  final saved = await _savedArtistPage(artistName, tap);
+  if (!context.mounted || !tap.active) return;
   if (saved == null) {
     final artist = libraryFallback
-        ? await libraryArtistFor(
+        ? await _libraryArtist(
             ProviderScope.containerOf(context, listen: false),
             artistName,
+            tap,
           )
         : null;
-    if (!context.mounted) return;
+    if (!context.mounted || !tap.active) return;
     if (artist == null) {
       _showUnavailable(context, context.l10n.trackArtist);
       return;
     }
-    pushViaPreferredNavigator(
-      context,
-      (context) => LibraryArtistScreen(artist: artist),
-    );
+    _pushLibraryArtist(context, artist.name);
     return;
   }
   pushViaPreferredNavigator(
@@ -379,48 +632,103 @@ Future<void> _openArtistWithoutCatalog(
   );
 }
 
+Future<LibraryBrowseEntry?> _libraryAlbum(
+  BuildContext context,
+  String album,
+  String artist,
+) async {
+  try {
+    final lookup = ProviderScope.containerOf(
+      context,
+      listen: false,
+    ).read(libraryAlbumLookupProvider);
+    return await lookup(
+      libraryAlbumKey(album, artist, null),
+    ).timeout(const Duration(seconds: 1), onTimeout: () => null);
+  } on Object catch (error) {
+    _log.w('Could not read the Library album: ${error.runtimeType}');
+    return null;
+  }
+}
+
+/// Song actions offer the Library copy. Direct links to a catalog release
+/// keep opening that exact release without looking in the Library.
 Future<void> navigateToAlbum(
   BuildContext context, {
   required String albumName,
   String? albumId,
   String? artistName,
   String? coverUrl,
+  int? previewCacheWidth,
   String? extensionId,
-}) async {
-  if (albumName.trim().isEmpty) {
+  bool askFirst = false,
+}) => MetadataNavigation.run(context, (tap) async {
+  // A song can supply just the ID. Let the album page resolve its title.
+  final hasAlbumId = albumId != null && !_isUnknownResourceId(albumId);
+  if (!hasAlbumId && albumName.trim().isEmpty) {
     _showUnavailable(context, context.l10n.trackAlbum);
     return;
   }
   // Taken before the lookup, so an album card still zooms open after it.
   final card = takeTappedCard();
 
-  if (albumId != null && albumId.isNotEmpty && !_isUnknownResourceId(albumId)) {
+  final artist = artistName?.trim() ?? '';
+  if (askFirst && albumName.trim().isNotEmpty && artist.isNotEmpty) {
+    final library = await _libraryAlbum(context, albumName, artist);
+    if (!context.mounted || !tap.active) return;
+    if (library != null) {
+      final online =
+          (hasAlbumId || _lookupProviders(context, extensionId).isNotEmpty) &&
+          !await _deviceOffline();
+      if (!context.mounted || !tap.active) return;
+      final source = online
+          ? await _askSource(
+              context,
+              title: library.name,
+              songs: library.trackCount,
+              onlineHint: library.artist,
+            )
+          : _Source.library;
+      if (!context.mounted || !tap.active || source == null) return;
+      if (source == _Source.library) {
+        pushViaPreferredNavigator(
+          context,
+          (_) => libraryAlbumPage(library),
+          card: card,
+          television: (_) =>
+              TvCollectionPage(collection: TvAlbumCollection(library)),
+        );
+        return;
+      }
+    }
+  }
+
+  if (hasAlbumId) {
     _pushAlbumScreen(
       context,
       albumId: albumId,
       albumName: albumName,
       coverUrl: coverUrl,
+      previewCacheWidth: previewCacheWidth,
       extensionId: extensionId,
       card: card,
     );
     return;
   }
 
-  _showLoadingSnackBar(context, context.l10n.clickableLookingUpAlbum);
+  tap._showLoading(context.l10n.clickableLookingUpAlbum);
   try {
-    final query = artistName != null && artistName.isNotEmpty
-        ? '$albumName $artistName'
-        : albumName;
-
     final searchResult = await _searchMetadataProviders(
       context,
-      query,
+      tap,
+      albumName,
       filter: 'album',
+      albumArtist: artist,
       limit: 20,
       sourceProviderId: extensionId,
     );
-    if (!context.mounted) return;
-    ScaffoldMessenger.of(context).hideCurrentSnackBar();
+    if (!context.mounted || !tap.active) return;
+    tap._hideLoading();
 
     final albumList = searchResult?.items ?? const <Map<String, dynamic>>[];
     if (albumList.isEmpty) {
@@ -453,30 +761,34 @@ Future<void> navigateToAlbum(
       albumId: resolvedId,
       albumName: resolvedName,
       coverUrl: resolvedImage ?? coverUrl,
+      previewCacheWidth: resolvedImage == null || resolvedImage == coverUrl
+          ? previewCacheWidth
+          : null,
       extensionId: resolvedProviderId,
       card: card,
     );
   } catch (e) {
     _log.e('Failed to look up album "$albumName": $e', e);
-    if (!context.mounted) return;
-    ScaffoldMessenger.of(context).hideCurrentSnackBar();
+    if (!context.mounted || !tap.active) return;
+    tap._hideLoading();
     _showUnavailable(context, context.l10n.trackAlbum);
   }
-}
+}, target: (albumName, albumId, artistName, extensionId, askFirst));
 
 /// Opens the album for a track, enriching sparse search results first when
 /// they do not include album identity. This keeps collection actions generic:
 /// any metadata extension can supply the missing track fields through search.
 Future<void> navigateToTrackAlbum(BuildContext context, Track track) async {
-  final albumName = track.albumName.trim();
+  final albumName = normalizeOptionalString(track.albumName) ?? '';
   final albumId = track.albumId?.trim();
   final hasAlbumId = albumId != null && !_isUnknownResourceId(albumId);
 
   if (albumName.isNotEmpty || hasAlbumId) {
     await navigateToAlbum(
       context,
-      albumName: albumName.isNotEmpty ? albumName : context.l10n.trackAlbum,
+      albumName: albumName,
       albumId: hasAlbumId ? albumId : null,
+      askFirst: true,
       artistName: _preferredAlbumArtist(track),
       coverUrl: _albumCover(track),
       extensionId: track.source,
@@ -484,64 +796,67 @@ Future<void> navigateToTrackAlbum(BuildContext context, Track track) async {
     return;
   }
 
-  final query = [
-    track.name.trim(),
-    track.artistName.trim(),
-  ].where((part) => part.isNotEmpty).join(' ');
-  if (query.isEmpty) {
-    _showUnavailable(context, context.l10n.trackAlbum);
-    return;
-  }
-
-  _showLoadingSnackBar(context, context.l10n.clickableLookingUpAlbum);
-  try {
-    final searchResult = await _searchMetadataProviders(
-      context,
-      query,
-      filter: 'track',
-      limit: 20,
-      sourceProviderId: track.source,
-    );
-    if (!context.mounted) return;
-    ScaffoldMessenger.of(context).hideCurrentSnackBar();
-
-    final matches = searchResult?.items ?? const <Map<String, dynamic>>[];
-    final bestMatch = _pickBestResultByName(matches, track.name);
-    if (bestMatch == null) {
+  await MetadataNavigation.run(context, (tap) async {
+    final query = [
+      track.name.trim(),
+      track.artistName.trim(),
+    ].where((part) => part.isNotEmpty).join(' ');
+    if (query.isEmpty) {
       _showUnavailable(context, context.l10n.trackAlbum);
       return;
     }
 
-    final providerId = _resolveResultProviderId(
-      bestMatch,
-      searchResult?.providerId,
-    );
-    final resolvedTrack = Track.fromBackendMap(bestMatch, source: providerId);
-    final resolvedAlbumName = resolvedTrack.albumName.trim();
-    final resolvedAlbumId = resolvedTrack.albumId?.trim();
-    final hasResolvedAlbumId =
-        resolvedAlbumId != null && !_isUnknownResourceId(resolvedAlbumId);
-    if (resolvedAlbumName.isEmpty && !hasResolvedAlbumId) {
-      _showUnavailable(context, context.l10n.trackAlbum);
-      return;
-    }
+    tap._showLoading(context.l10n.clickableLookingUpAlbum);
+    try {
+      final searchResult = await _searchMetadataProviders(
+        context,
+        tap,
+        query,
+        filter: 'track',
+        limit: 20,
+        sourceProviderId: track.source,
+      );
+      if (!context.mounted || !tap.active) return;
+      tap._hideLoading();
 
-    await navigateToAlbum(
-      context,
-      albumName: resolvedAlbumName.isNotEmpty
-          ? resolvedAlbumName
-          : context.l10n.trackAlbum,
-      albumId: hasResolvedAlbumId ? resolvedAlbumId : null,
-      artistName: _preferredAlbumArtist(resolvedTrack),
-      coverUrl: resolvedTrack.coverUrl ?? _albumCover(track),
-      extensionId: providerId,
-    );
-  } catch (e) {
-    _log.e('Failed to resolve album for track "${track.name}": $e', e);
-    if (!context.mounted) return;
-    ScaffoldMessenger.of(context).hideCurrentSnackBar();
-    _showUnavailable(context, context.l10n.trackAlbum);
-  }
+      final matches = searchResult?.items ?? const <Map<String, dynamic>>[];
+      final bestMatch = _pickBestResultByName(matches, track.name);
+      if (bestMatch == null) {
+        _showUnavailable(context, context.l10n.trackAlbum);
+        return;
+      }
+
+      final providerId = _resolveResultProviderId(
+        bestMatch,
+        searchResult?.providerId,
+      );
+      final resolvedTrack = Track.fromBackendMap(bestMatch, source: providerId);
+      final resolvedAlbumName =
+          normalizeOptionalString(resolvedTrack.albumName) ?? '';
+      final resolvedAlbumId = resolvedTrack.albumId?.trim();
+      final hasResolvedAlbumId =
+          resolvedAlbumId != null && !_isUnknownResourceId(resolvedAlbumId);
+      if (resolvedAlbumName.isEmpty && !hasResolvedAlbumId) {
+        _showUnavailable(context, context.l10n.trackAlbum);
+        return;
+      }
+
+      await navigateToAlbum(
+        context,
+        albumName: resolvedAlbumName,
+        albumId: hasResolvedAlbumId ? resolvedAlbumId : null,
+        askFirst: true,
+        artistName: _preferredAlbumArtist(resolvedTrack),
+        coverUrl: resolvedTrack.coverUrl ?? _albumCover(track),
+        extensionId: providerId,
+      );
+    } catch (e) {
+      _log.e('Failed to resolve album for track "${track.name}": $e', e);
+      if (!context.mounted || !tap.active) return;
+      tap._hideLoading();
+      _showUnavailable(context, context.l10n.trackAlbum);
+    }
+  }, target: (track.id, track.name, track.artistName, track.source));
 }
 
 /// The cover [track] lends its album page: album pages and recents load
@@ -587,6 +902,7 @@ void _pushAlbumScreen(
   required String albumId,
   required String albumName,
   String? coverUrl,
+  int? previewCacheWidth,
   String? extensionId,
   TappedCard? card,
 }) {
@@ -601,6 +917,7 @@ void _pushAlbumScreen(
             albumId: albumId,
             albumName: albumName,
             coverUrl: coverUrl,
+            previewCacheWidth: previewCacheWidth,
           )
         : AlbumScreen(
             albumId: albumId,
@@ -639,28 +956,27 @@ class DetailPage {
   }
 
   static bool _isOnTop(NavigatorState navigator, DetailPage page) {
-    Route<dynamic>? top;
-    // Reads the top route without popping anything.
-    navigator.popUntil((route) {
-      top = route;
-      return true;
-    });
-    final shown = top == null ? null : _routes[top!];
+    final top = _topRoute(navigator);
+    final shown = top == null ? null : _routes[top];
     return shown != null && shown.matches(page);
   }
 }
 
 /// Pushes detail pages into the active tab navigator when invoked from a root
-/// modal such as Now Playing. The root modal is dismissed first so the album
-/// is immediately visible instead of being hidden behind it. A [page] that
+/// modal such as Now Playing. Everything over the tabs is dismissed first,
+/// also Settings under a page of its own, so the album is immediately visible
+/// instead of being hidden behind it. A [page] that
 /// is already on top is not pushed again. A [card] that was tapped in the
-/// same navigator opens the page with a zoom out of it.
+/// same navigator opens the page with a zoom out of it. [television] takes
+/// the place of [builder] in the television's Material interface.
 void pushViaPreferredNavigator(
   BuildContext context,
   WidgetBuilder builder, {
   DetailPage? page,
   TappedCard? card,
+  WidgetBuilder? television,
 }) {
+  final onTv = television != null && tvRoom(context);
   final currentNavigator = Navigator.of(context);
   final rootNavigator = Navigator.of(context, rootNavigator: true);
   final activeTabNavigator = ShellNavigationService.activeTabNavigator();
@@ -668,7 +984,9 @@ void pushViaPreferredNavigator(
   void push(NavigatorState navigator) {
     if (page != null && DetailPage._isOnTop(navigator, page)) return;
     navigator.push(
-      card == null
+      onTv
+          ? TvPageRoute<void>(builder: television)
+          : card == null
           ? SteadyPageRoute<void>(builder: builder)
           : cardPageRoute<void>(navigator, builder, card: card),
     );
@@ -678,7 +996,9 @@ void pushViaPreferredNavigator(
       identical(currentNavigator, rootNavigator) && activeTabNavigator != null;
 
   if (!shouldRouteToTabNavigator) {
-    push(currentNavigator);
+    // A television's Settings opens its pages beside the list, which is no
+    // room for one of these.
+    push(onTv ? activeTabNavigator ?? currentNavigator : currentNavigator);
     return;
   }
 
@@ -687,7 +1007,7 @@ void pushViaPreferredNavigator(
       currentRoute != null && currentRoute.isFirst == false;
 
   if (shouldPopCurrentRoute && currentNavigator.canPop()) {
-    currentNavigator.pop();
+    currentNavigator.popUntil((route) => route.isFirst);
     WidgetsBinding.instance.addPostFrameCallback((_) {
       if (!activeTabNavigator.mounted) return;
       push(activeTabNavigator);
@@ -701,8 +1021,11 @@ void pushViaPreferredNavigator(
 Future<T?> pushPage<T>(BuildContext context, WidgetBuilder builder) =>
     Navigator.push(context, SteadyPageRoute<T>(builder: builder));
 
-void _showLoadingSnackBar(BuildContext context, String message) {
-  showAppSnackBar(
+ScaffoldFeatureController<SnackBar, SnackBarClosedReason> _showLoadingSnackBar(
+  BuildContext context,
+  String message,
+) {
+  return showAppSnackBar(
     context,
     content: Row(
       children: [
@@ -822,6 +1145,24 @@ class _ClickableArtistNameState extends State<ClickableArtistName> {
 
   @override
   Widget build(BuildContext context) {
+    final name = _name(context);
+    // A remote selects a name of its own, as in a page header. The names in
+    // a row stay with the row, whose menu opens the artist.
+    if (!isAndroidTv || _artistTargets.isEmpty || tvInsideItem(context)) {
+      return name;
+    }
+    return TvFocusable(
+      onPressed: () => navigateToArtistCredits(
+        context,
+        artistNames: widget.artistName,
+        artistIds: widget.artistId,
+        extensionId: widget.extensionId,
+      ),
+      child: name,
+    );
+  }
+
+  Widget _name(BuildContext context) {
     if (_artistTargets.isEmpty) {
       return Text(
         widget.artistName,
@@ -963,14 +1304,14 @@ Map<String, dynamic>? _pickBestResultByName(
 ) {
   if (results.isEmpty) return null;
 
-  final normalizedQuery = _normalizeForMatch(query);
+  final normalizedQuery = metadataSearchKey(query);
   if (normalizedQuery.isEmpty) return results.first;
 
   Map<String, dynamic>? best;
   double bestScore = -1;
   for (final result in results) {
     final name = result['name'] as String? ?? '';
-    final normalizedName = _normalizeForMatch(name);
+    final normalizedName = metadataSearchKey(name);
     if (normalizedName.isEmpty) continue;
 
     if (normalizedName == normalizedQuery) {
@@ -1001,14 +1342,6 @@ Map<String, dynamic>? _pickBestResultByName(
     'falling back to first result "${results.first['name']}"',
   );
   return results.first;
-}
-
-String _normalizeForMatch(String value) {
-  return value
-      .toLowerCase()
-      .replaceAll(RegExp(r'[^\p{L}\p{N}\s]', unicode: true), ' ')
-      .replaceAll(RegExp(r'\s+'), ' ')
-      .trim();
 }
 
 /// Returns a similarity score in [0, 1] between two normalized names.
@@ -1066,6 +1399,7 @@ class ClickableAlbumName extends StatelessWidget {
     return GestureDetector(
       onTap: () => navigateToAlbum(
         context,
+        askFirst: true,
         albumName: albumName,
         albumId: albumId,
         artistName: artistName,

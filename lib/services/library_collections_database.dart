@@ -8,12 +8,14 @@ import 'package:shared_preferences/shared_preferences.dart';
 import 'package:sqflite/sqflite.dart';
 import 'package:mornye/models/library_collections.dart';
 import 'package:mornye/models/track.dart';
+import 'package:mornye/services/artwork_repair.dart';
 import 'package:mornye/services/collection_restore_codec.dart';
 import 'package:mornye/services/link/sync/link_collection_sync_schema.dart';
 import 'package:mornye/services/platform_bridge.dart';
 import 'package:mornye/services/collection_track_batch.dart';
 import 'package:mornye/services/sqlite_helpers.dart' as sqlite;
 import 'package:mornye/services/sqlite_native_snapshot.dart';
+import 'package:mornye/utils/isrc_utils.dart';
 import 'package:mornye/utils/logger.dart';
 
 final _log = AppLogger('LibraryCollectionsDb');
@@ -92,6 +94,90 @@ class LibraryCollectionsDatabase {
   @visibleForTesting
   LibraryCollectionsDatabase.withDatabase(Database database)
     : _databaseOverride = database;
+
+  /// Only change the cover in the original JSON. Re-inserting would change
+  /// the rowid that orders tracks imported together, including repetitions.
+  Future<Map<String, Map<String, String>>> fillPlaylistArtwork(
+    ArtworkIndex artwork, {
+    Set<String>? keys,
+  }) async {
+    if (artwork.isEmpty || (keys != null && keys.isEmpty)) return {};
+    final db = await database;
+    final changed = <String, Map<String, String>>{};
+    var after = 0;
+    while (true) {
+      final rows = await db.query(
+        _tablePlaylistTracks,
+        columns: ['rowid', 'playlist_id', 'track_key', 'track_json'],
+        where: keys == null
+            ? 'rowid > ?'
+            : "rowid > ? AND (track_key IN (${List.filled(keys.length, '?').join(',')}) OR track_key GLOB 'occurrence:*')",
+        whereArgs: [after, ...?keys],
+        orderBy: 'rowid',
+        limit: 200,
+      );
+      if (rows.isEmpty) break;
+      after = rows.last['rowid'] as int;
+      final updates =
+          <({Map<String, Object?> row, String json, String cover})>[];
+      for (final row in rows) {
+        if (keys != null) {
+          final key = row['track_key'] as String;
+          if (key.startsWith('occurrence:') &&
+              !keys.contains(
+                key.substring(key.indexOf(':', 'occurrence:'.length) + 1),
+              )) {
+            continue;
+          }
+        }
+        final raw = row['track_json'] as String;
+        try {
+          final data = jsonDecode(raw);
+          if (data is! Map<String, dynamic> ||
+              (data['coverUrl']?.toString().trim() ?? '').isNotEmpty) {
+            continue;
+          }
+          final cover = artwork.lookup(
+            data['id']?.toString(),
+            data['isrc']?.toString(),
+            data['albumName']?.toString(),
+          );
+          if (cover == null) continue;
+          data['coverUrl'] = cover;
+          updates.add((row: row, json: jsonEncode(data), cover: cover));
+        } on FormatException {
+          continue;
+        }
+      }
+      if (updates.isEmpty) continue;
+      final counts = await sqlite.transactionWithBusyRetry(db, (txn) async {
+        final batch = txn.batch();
+        for (final update in updates) {
+          batch.update(
+            _tablePlaylistTracks,
+            {'track_json': update.json},
+            where:
+                'rowid = ? AND playlist_id = ? AND track_key = ? AND track_json = ?',
+            whereArgs: [
+              update.row['rowid'],
+              update.row['playlist_id'],
+              update.row['track_key'],
+              update.row['track_json'],
+            ],
+          );
+        }
+        return batch.commit();
+      });
+      for (var i = 0; i < counts.length; i++) {
+        if (counts[i] != 1) continue;
+        final update = updates[i];
+        final playlist = update.row['playlist_id'] as String;
+        (changed[playlist] ??= {})[update.row['track_key'] as String] =
+            update.cover;
+      }
+    }
+    return changed;
+  }
 
   /// Keeps saved playlists and likes attached to a scanned track after a move.
   /// Occurrence prefixes and ordering survive; ISRC membership keys stay stable.
@@ -179,6 +265,15 @@ class LibraryCollectionsDatabase {
   }
 
   static Future<void> _onOpenDb(Database db) async {
+    // Device-local bindings stay out of exported playlists and Link.
+    await db.execute('''
+      CREATE TABLE IF NOT EXISTS playlist_folders (
+        playlist_id TEXT PRIMARY KEY REFERENCES playlists(id) ON DELETE CASCADE,
+        source_id TEXT,
+        path TEXT NOT NULL,
+        members TEXT NOT NULL
+      )
+    ''');
     await db.execute(
       'CREATE INDEX IF NOT EXISTS idx_${_tablePlaylistTracks}_playlist_added '
       'ON $_tablePlaylistTracks(playlist_id, added_at)',
@@ -686,8 +781,28 @@ class LibraryCollectionsDatabase {
     List<String> requestedTrackKeys,
   ) async => readPlaylistPickerSummaries(await database, requestedTrackKeys);
 
+  Future<Map<String, PlaylistPocketSongs>> loadPlaylistPocketSongs() async =>
+      readPlaylistPocketSongs(await database);
+
   // Media browsers read bounded lists straight from SQLite: the snapshot's
   // native job needs the backend channel an Activity registers.
+
+  /// Whether a song kept in Loved, a playlist or the wishlist names [text].
+  Future<bool> mentions(String text) async {
+    final db = await database;
+    for (final table in const [
+      _tableLoved,
+      _tablePlaylistTracks,
+      _tableWishlist,
+    ]) {
+      final rows = await db.rawQuery(
+        'SELECT 1 FROM $table WHERE instr(track_json, ?) > 0 LIMIT 1',
+        [text],
+      );
+      if (rows.isNotEmpty) return true;
+    }
+    return false;
+  }
 
   /// Loved songs, the most recently loved first.
   Future<List<Track>> loadLovedTracks({int limit = 500}) async => _decodeTracks(
@@ -698,11 +813,43 @@ class LibraryCollectionsDatabase {
     ),
   );
 
-  Future<bool> containsLovedTrack(String trackKey) async =>
-      (await (await database).rawQuery(
-        'SELECT 1 FROM $_tableLoved WHERE track_key = ? LIMIT 1',
-        [trackKey],
-      )).isNotEmpty;
+  /// Every key [track] is loved under, as [LibraryCollectionsState] finds
+  /// them, reading only the songs that share its key, ISRC or title.
+  Future<Set<String>> lovedKeysOf(Track track) async =>
+      readLovedKeysOf(await database, track);
+
+  @visibleForTesting
+  static Future<Set<String>> readLovedKeysOf(
+    DatabaseExecutor db,
+    Track track,
+  ) async {
+    final title = jsonEncode(track.name.trim());
+    // SQLite folds the case of A to Z only.
+    final folds = title.codeUnits.every((unit) => unit < 0x80);
+    final rows = await db.rawQuery(
+      'SELECT track_key, track_json FROM $_tableLoved'
+      '${folds ? ' WHERE track_key IN (?, ?) '
+                'OR instr(lower(track_json), lower(?)) > 0' : ''}',
+      [
+        if (folds) ...[
+          trackCollectionKey(track),
+          'isrc:${normalizeIsrc(track.isrc)}',
+          title.substring(1, title.length - 1),
+        ],
+      ],
+    );
+    return LibraryCollectionsState(
+      loved: [
+        for (final row in rows)
+          if (_decodeTrack(row['track_json']) case final loved?)
+            CollectionTrackEntry(
+              key: row['track_key']! as String,
+              track: loved,
+              addedAt: DateTime(0),
+            ),
+      ],
+    ).lovedKeysOf(track);
+  }
 
   /// Playlists, the newest first, with their song count and the artwork URL
   /// of their first song.
@@ -945,6 +1092,59 @@ class LibraryCollectionsDatabase {
       'created_at': createdAt,
       'updated_at': updatedAt,
     }, conflictAlgorithm: ConflictAlgorithm.replace);
+  }
+
+  Future<List<Map<String, Object?>>> playlistFolders(String sourceId) async =>
+      (await database).query(
+        'playlist_folders',
+        where: 'source_id = ? OR source_id IS NULL',
+        whereArgs: [sourceId],
+      );
+
+  /// Publish the membership delta and its baseline together. A later scan
+  /// can distinguish a removed file from a song added by hand.
+  Future<void> applyPlaylistFolder({
+    required String playlistId,
+    required String? sourceId,
+    required String path,
+    required Map<String, String> members,
+    required List<String> removed,
+    required List<Map<String, String>> added,
+    required String updatedAt,
+  }) async {
+    final db = await database;
+    await sqlite.transactionWithBusyRetry(db, (txn) async {
+      await _deleteTrackKeys(
+        txn,
+        _tablePlaylistTracks,
+        removed,
+        playlistId: playlistId,
+      );
+      for (var start = 0; start < added.length; start += 128) {
+        final batch = txn.batch();
+        for (final row in added.skip(start).take(128)) {
+          batch.insert(_tablePlaylistTracks, {
+            'playlist_id': playlistId,
+            ...row,
+          });
+        }
+        await batch.commit(noResult: true);
+      }
+      await txn.insert('playlist_folders', {
+        'playlist_id': playlistId,
+        'source_id': sourceId,
+        'path': path,
+        'members': jsonEncode(members),
+      }, conflictAlgorithm: ConflictAlgorithm.replace);
+      if (removed.isNotEmpty || added.isNotEmpty) {
+        await txn.update(
+          _tablePlaylists,
+          {'updated_at': updatedAt},
+          where: 'id = ?',
+          whereArgs: [playlistId],
+        );
+      }
+    });
   }
 
   Future<void> renamePlaylist({
@@ -1371,6 +1571,7 @@ Future<List<PlaylistPickerSummary>> readPlaylistPickerSummaries(
         p.id,
         p.name,
         p.cover_image_path,
+        p.created_at,
         COUNT(pt.track_key) AS track_count,
         CASE WHEN p.cover_image_path IS NULL OR p.cover_image_path = '' THEN (
           SELECT preview.track_json
@@ -1431,7 +1632,55 @@ Future<List<PlaylistPickerSummary>> readPlaylistPickerSummaries(
           containsAllRequestedTracks:
               uniqueTrackKeys.isNotEmpty &&
               matchedCountsByPlaylistId[id] == uniqueTrackKeys.length,
+          heldTrackCount: matchedCountsByPlaylistId[id] ?? 0,
+          createdAt: DateTime.tryParse(row['created_at']?.toString() ?? ''),
         );
       })
       .toList(growable: false);
+}
+
+/// The newest [limit] songs of every playlist that holds any, by its id.
+Future<Map<String, PlaylistPocketSongs>> readPlaylistPocketSongs(
+  DatabaseExecutor db, {
+  int limit = 3,
+}) async {
+  // One index seek per playlist, however many songs it has. A window
+  // function would need a newer SQLite than Android 10 has.
+  final rows = await db.rawQuery('''
+      SELECT pt.playlist_id, pt.track_json, pt.added_at
+      FROM $_tablePlaylists p
+      CROSS JOIN $_tablePlaylistTracks pt
+      WHERE pt.rowid IN (
+        SELECT newest.rowid
+        FROM $_tablePlaylistTracks newest
+        WHERE newest.playlist_id = p.id
+        ORDER BY newest.added_at DESC, newest.rowid DESC
+        LIMIT $limit
+      )
+      ORDER BY pt.playlist_id, pt.added_at DESC, pt.rowid DESC
+    ''');
+  final songs = <String, List<Track>>{};
+  final added = <String, DateTime?>{};
+  for (final row in rows) {
+    final id = row['playlist_id']?.toString();
+    if (id == null) continue;
+    added.putIfAbsent(
+      id,
+      () => DateTime.tryParse(row['added_at']?.toString() ?? ''),
+    );
+    final newest = songs.putIfAbsent(id, () => []);
+    try {
+      newest.add(
+        Track.fromJson(
+          jsonDecode(row['track_json'] as String) as Map<String, dynamic>,
+        ),
+      );
+    } catch (_) {
+      // An unreadable song shows no cover.
+    }
+  }
+  return {
+    for (final MapEntry(:key, :value) in songs.entries)
+      key: PlaylistPocketSongs(newest: value, lastAdded: added[key]),
+  };
 }

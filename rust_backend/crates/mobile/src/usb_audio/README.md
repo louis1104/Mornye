@@ -3,32 +3,60 @@
 Android USB host transport for local FLAC/WAV PCM, uncompressed DSF/DSDIFF and
 lossless WavPack DSD.
 The existing Android 14 preferred-mixer path remains available. Direct USB is
-opt-in under Settings > Playback > Hi-res and bit-perfect audio.
+opt-in under Settings > Sound > Output or in Playback on the other layouts.
 
 ## Ownership and playback
 
-- Android asks for USB permission; the engine, not the Activity, owns the
-  connection. Permission denial and absent hardware leave PCM on normal output.
-- One Rust worker owns libusb, its claimed interfaces, four isochronous output
-  transfers, and a separate explicit-feedback transfer. The bounded queue holds
-  approximately 200 ms of audio (minimum 256 KiB). There is no resampling or gain.
+- Android asks for USB permission. The engine owns the connection across
+  Activity changes. Without a DAC, PCM plays on the ordinary output.
+- One Rust worker owns libusb, its claimed interfaces, and the isochronous
+  transfers. The decoded audio queue holds 1.5 seconds (minimum 256 KiB).
+  To cover brief scheduling delays, the worker keeps more than its original
+  four transfers on the bus, extended by complete transfers of music only.
+  An optional PCM attenuator runs just before each transfer is submitted.
+- `queue_fit.rs` decides how much audio that is. A DAC nothing is known about
+  starts at 28 ms. A queue that ran dry with music waiting goes one step
+  deeper (16, 24, 28, 64 ms); one that stopped the phone's USB controller goes
+  below that depth and never back to it. The app keeps both findings for each
+  DAC. A length the user picked only changes when the controller stops. With an
+  explicit feedback endpoint the queue never goes past 28 ms on its own.
+- Exactly 256 packets on the bus are never scheduled. On a phone with
+  Android 17 and a high-speed DAC that count stopped every transfer after one
+  second at 44.1, 96 and 384 kHz, while 128 to 224, 288, 320, 512 and 1024
+  packets all played.
+- With nothing coming back from the bus for 250 ms, or only failed transfers for
+  500 ms, the worker cancels them, sets the interface up again and plays on
+  after the lost piece, up to three times within 30 seconds. A changed depth
+  starts the same way: more packets on a running stream stopped the same
+  controller.
+- With an explicit feedback endpoint, the window starts at four transfers
+  and grows by one per steady reading. A failed reading or rate correction
+  over 1% after expansion brings it back to four for the rest of that run.
+  Already submitted audio plays out. Pause and seek reset the window. Without
+  a valid reading for two seconds the packets keep the last rate.
 - UAC1 fixed rates are verified from descriptors; variable UAC1/UAC2 rates are
   read back from the endpoint/clock. Implicit feedback, ambiguous clocks, and
   multiple configurations fail closed. Endpoint capacities bound packet sizes.
 - Fractional rates and 10.14/16.16 feedback determine packet lengths. Completed
   data frames advance position; silence inserted during an underrun does not.
-- A transfer with a packet the host skipped or failed is a short gap, as in
-  the kernel's own driver: it is counted (`lost_transfers`) and the output
-  goes on. The output ends when the device reports it left, or when no
-  transfer got through for one second.
+- The first failed or short audio transfer limits the queue to four until
+  the next flush, with or without a feedback endpoint. Pending transfers
+  finish in place, without cancellation or replay. Each affected transfer
+  counts once in `lost_transfers`. The output still stops on disconnect
+  or when the restarts above do not help. A partially delivered transfer
+  still counts as a loss but resets the timeout, as does a clean completion
+  in the same event poll.
+- `queue_drains` counts refills where every transfer had completed with music
+  still waiting. It can flag scheduling pressure even with zero lost transfers.
+  It does not measure the audible duration of a gap.
 - Every native transfer is cancelled and acknowledged before its memory is
   freed. The worker joins before Android closes the original USB descriptor.
   Interfaces are released and the kernel driver reattached automatically.
 - Pause/seek discard queued audio and reopen the decoder position at the last
   completed frame. Disconnect pauses playback; it never redirects active USB
   playback to the speaker. Pending permission requests can be cancelled by Next.
-- ReplayGain, AutoMix, software volume and playback-rate processing are bypassed
-  while USB mode is selected. Volume is controlled at the DAC's USB Feature Unit.
+- ReplayGain, AutoMix and playback-rate processing are bypassed while USB
+  mode is selected. The DAC's USB Feature Unit controls volume by default.
 
 ## Hardware volume
 
@@ -43,12 +71,35 @@ opt-in under Settings > Playback > Hi-res and bit-perfect audio.
   on the same attached device, respecting a hardware knob lowered externally.
   Remove remembered levels on detach. This is attenuation, not a guarantee of
   safe acoustic output for every amplifier/headphone combination.
-- The Mornye player slider and Playback settings control verified DAC
-  volume. They never modify DSD/DoP samples or apply software gain. Phone volume
-  buttons may not affect direct USB output.
+- The player slider, output settings and phone volume buttons share the active
+  control. Hardware volume never changes the digital samples.
+- At session end, including after a pause, cancel outstanding transfers and
+  select streaming alternate 0 before restoring the connection level. Skip the
+  increase if either step fails. Keep the control interface until read-back
+  completes and leave the playing level alone between tracks.
 - Warn before enabling the mode. A DAC without verified hardware volume stays
-  paused unless the user explicitly enables fixed-volume output after a second
-  warning. A failure after direct-USB preparation never redirects to the speaker.
+  paused until the listener selects software volume for PCM or explicitly
+  accepts fixed volume. A failure after direct-USB preparation never redirects
+  to the speaker.
+
+## Optional software volume
+
+- Disabled by default. This can also be enabled for a DAC that acknowledges
+  hardware commands without changing its output. Hardware startup limits and
+  handback still apply. Pause and confirm before removing software attenuation.
+- Android stores the selected step in private preferences per vendor, product
+  and hashed serial number. An initial selection starts at -48 dB. Identical
+  dongles without a serial share a profile and reopen no louder than -48 dB
+  after disconnection. Set the next starting level before opening a track.
+- The range is -96 through 0 dB in 0.5 dB steps. The lowest step mutes.
+  At 0 dB the attenuator leaves every byte unchanged. Audio Info still checks
+  the source and resampling before reporting bit-perfect playback.
+- Apply the level before the first frame. Slew live changes over about 5 ms,
+  advancing only after successful USB submissions. The gain acts on outgoing
+  transfers so changes also affect music already in the decoded audio queue.
+- With this control enabled, native DSD and DoP are refused. A mixer fallback
+  would lose the cut, so playback stops. Until Android grants access to the
+  serial, that safeguard applies to any saved profile for the same model.
 
 ## DSD
 
@@ -71,6 +122,10 @@ settings; no product-name match or assumption that PCM support implies DSD:
 | 16d0:071a (Amanero Combo384) | 2 | 019b, 0203 | U32 BE |
 | 2772:0230 (Pro-Ject Pre Box S2 Digital) | 2 | any | U32 BE |
 | 20b1:3089 (Mola-Mola) | 2 | any | U32 BE |
+| 2fc6:f082 (iFi USB Audio SE / Uno) | 4 | any | U32 BE |
+
+On the iFi Uno, alternate 4 must advertise UAC2 Type I RAW_DATA. A PCM-only
+alternate with the same number remains available for PCM and opt-in DoP.
 
 DoP is a separate opt-in for a DAC explicitly known to support it; USB audio
 descriptors do not announce DoP support. Keep it disabled for ordinary USB
@@ -89,7 +144,8 @@ uses the filename for metadata; embedded DSD artwork/tags are not yet imported.
   integer WAV decode/seek after the original SAF descriptor is closed, synthetic
   WavPack DSD byte equality through native/DoP packing, seek and EOF behavior.
 - Hardware volume host tests: UAC1/UAC2 ranges and read-back, failed verification,
-  silence preservation, independent channel attenuation and playback topology.
+  silence preservation, independent channel attenuation, playback topology and
+  the order of stream deactivation and volume restoration.
 - Flutter tests: opt-in settings, transport options, cancellation, stale replies,
   DSD failure without PCM fallback, existing playback/queue/DSP behavior.
 

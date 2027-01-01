@@ -6,6 +6,8 @@ import 'package:material_ui/material_ui.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:material_3_expressive/material_3_expressive.dart'
+    show M3EButton;
 import 'package:shared_preferences/shared_preferences.dart';
 import 'package:sqflite/sqflite.dart';
 import 'package:mornye/l10n/l10n.dart';
@@ -19,10 +21,12 @@ import 'package:mornye/services/album_completeness.dart';
 import 'package:mornye/services/history_database.dart';
 import 'package:mornye/services/library_database.dart';
 import 'package:mornye/theme/app_theme.dart';
+import 'package:mornye/widgets/album_gap_fill_sheet.dart';
 import 'package:mornye/widgets/app_bottom_sheet.dart';
 import 'package:mornye/widgets/app_choice_chip.dart';
 import 'package:mornye/widgets/expressive_button.dart';
 
+import 'support/pump_frames.dart';
 import 'support/tooltip_finder.dart';
 
 String _definition(String file, String table) => RegExp(
@@ -121,6 +125,13 @@ class _Collections extends LibraryCollectionsNotifier {
   @override
   LibraryCollectionsState build() => LibraryCollectionsState(isLoaded: true);
 }
+
+/// A tool of the phone's Library group, found by its tooltip.
+Finder _tool(String tooltip) => find
+    .byWidgetPredicate(
+      (widget) => widget is M3EButton && widget.tooltip == tooltip,
+    )
+    .hitTestable();
 
 Future<void> _waitFor(WidgetTester tester, Finder finder) async {
   for (var attempt = 0; attempt < 40; attempt++) {
@@ -293,6 +304,24 @@ void main() {
     },
   );
 
+  test('one album is assessed as the filter assesses it', () async {
+    Future<(String?, String?)> read(String album, {bool local = true}) async {
+      final answer = await LibraryDatabase.instance.getAlbumCompleteness(
+        '$album|artist',
+        includeLocal: local,
+      );
+      return (answer?.status, answer?.badge);
+    }
+
+    expect(await read('missing'), ('incomplete', '2/4'));
+    expect(await read('local-only'), ('incomplete', '2/3'));
+    expect(await read('mixed'), ('complete', '2/2'));
+    // Without the scanned song only one of the two is there.
+    expect(await read('mixed', local: false), ('incomplete', '1/2'));
+    expect(await read('unknown'), ('unknown', '?'));
+    expect(await read('absent'), (null, null));
+  });
+
   testWidgets(
     'Material sort and filter sheets stay usable above shell navigation',
     (tester) async {
@@ -338,54 +367,50 @@ void main() {
           ),
         ),
       );
-      await _waitFor(tester, find.text('Filters').hitTestable());
+      await _waitFor(tester, _tool('Filters'));
       await _waitFor(tester, find.text('Song 1').hitTestable());
-      await tester.tap(find.text('Latest').hitTestable());
-      await tester.pump();
-      await tester.pump(const Duration(milliseconds: 500));
+      // The name of the order is what opens the choices.
+      final order = findByTooltip('Sort').hitTestable();
+      await tester.tap(order);
+      await pumpFrames(tester);
       expect(find.text('Shell navigation').hitTestable(), findsNothing);
       final sortSheet = find.byType(AppBottomSheet);
-      // Every sort no longer fits a phone: the sheet stops at its cap and
-      // scrolls, leaving the screen above it visible.
-      expect(tester.getSize(sortSheet).height, closeTo(915 * 0.85, 1));
-      expect(find.text('Latest').hitTestable(), findsWidgets);
+      // One row for each order fits a phone without scrolling.
+      expect(tester.getSize(sortSheet).height, lessThan(915 * 0.7));
+      expect(find.text('Date Added').hitTestable(), findsOneWidget);
       final sheetScroll = find.descendant(
         of: sortSheet,
         matching: find.byType(SingleChildScrollView),
       );
       // A downward swipe inside the list closes the sheet at its top edge.
       await tester.drag(sheetScroll, const Offset(0, 450));
-      await tester.pump();
-      await tester.pump(const Duration(milliseconds: 500));
+      await pumpFrames(tester);
       expect(sortSheet, findsNothing);
-      await tester.tap(find.text('Latest').hitTestable());
-      await tester.pump();
-      await tester.pump(const Duration(milliseconds: 500));
-      await tester.drag(sheetScroll, const Offset(0, -450));
+      await tester.tap(order);
+      await pumpFrames(tester);
+      await tester.ensureVisible(find.text('Genre'));
       await tester.pump(const Duration(milliseconds: 400));
-      await tester.tap(find.text('Genre (Z-A)').hitTestable());
+      await tester.tap(find.text('Genre').hitTestable());
       await tester.pump(const Duration(milliseconds: 400));
       await _waitFor(tester, find.text('Shell navigation').hitTestable());
-      expect(find.text('Genre (Z-A)').hitTestable(), findsOneWidget);
-      await tester.tap(find.text('Filters').hitTestable());
-      await tester.pump();
-      await tester.pump(const Duration(milliseconds: 400));
+      await _waitFor(
+        tester,
+        find.descendant(of: order, matching: find.text('Genre (A-Z)')),
+      );
+      await tester.tap(_tool('Filters'));
+      await pumpFrames(tester);
       expect(tester.getSize(sortSheet).height, closeTo(915 * 0.85, 1));
       await tester.drag(sheetScroll, const Offset(0, -200));
-      await tester.pump();
-      await tester.pump(const Duration(milliseconds: 500));
+      await pumpFrames(tester);
       expect(tester.getSize(sortSheet).height, closeTo(915 * 0.95, 1));
       // At full height, return the body to its top before swiping to dismiss.
       await tester.drag(sheetScroll, const Offset(0, 200));
-      await tester.pump();
-      await tester.pump(const Duration(milliseconds: 500));
+      await pumpFrames(tester);
       await tester.drag(sheetScroll, const Offset(0, 450));
-      await tester.pump();
-      await tester.pump(const Duration(milliseconds: 500));
+      await pumpFrames(tester);
       expect(sortSheet, findsNothing);
-      await tester.tap(find.text('Filters').hitTestable());
-      await tester.pump();
-      await tester.pump(const Duration(milliseconds: 500));
+      await tester.tap(_tool('Filters'));
+      await pumpFrames(tester);
       // The handle and reset action stay available after scrolling the body.
       await tester.drag(sheetScroll, const Offset(0, -600));
       await tester.pump(const Duration(milliseconds: 400));
@@ -396,14 +421,12 @@ void main() {
         const Offset(0, 300),
         1000,
       );
-      await tester.pump();
-      await tester.pump(const Duration(milliseconds: 500));
+      await pumpFrames(tester);
       expect(sortSheet, findsNothing);
-      await tester.tap(find.text('Filters').hitTestable());
-      await tester.pump();
-      await tester.pump(const Duration(milliseconds: 500));
+      await tester.tap(_tool('Filters'));
+      await pumpFrames(tester);
       final sortChoices = find
-          .ancestor(of: find.text('Title (A-Z)'), matching: find.byType(Wrap))
+          .ancestor(of: find.text('Title'), matching: find.byType(Wrap))
           .first;
       final chips = find.descendant(
         of: sortChoices,
@@ -448,17 +471,16 @@ void main() {
       expect(find.text('No download history'), findsNothing);
       expect(find.text('Song 1'), findsNothing);
       // Clear filters brings the songs back and keeps the chosen sort.
-      await tester.tap(find.text('Clear filters').hitTestable());
+      final clear = find.text('Clear filters').hitTestable();
+      await _waitFor(tester, clear);
+      await tester.tap(clear);
       await tester.pump(const Duration(milliseconds: 400));
       await _waitFor(tester, find.text('Song 1').hitTestable());
       final sortContainer = ProviderScope.containerOf(
         tester.element(find.byType(QueueTab)),
       );
-      expect(
-        sortContainer.read(settingsProvider).historySortMode,
-        'genre-desc',
-      );
-      await tester.tap(find.text('Filters').hitTestable());
+      expect(sortContainer.read(settingsProvider).historySortMode, 'genre-asc');
+      await tester.tap(_tool('Filters'));
       await tester.pump(const Duration(milliseconds: 400));
       expect(find.text('M4A / MP4'), findsOneWidget);
       expect(find.text('Has ReplayGain'), findsOneWidget);
@@ -471,11 +493,22 @@ void main() {
       await _waitFor(tester, find.text('Apply').hitTestable());
       await tester.tap(find.text('Apply'));
       await tester.pump(const Duration(milliseconds: 400));
-      await _waitFor(tester, find.text('1/12'));
-      expect(find.text('2/4'), findsOneWidget);
-      expect(find.text('2/3'), findsOneWidget);
+      // A phone lists albums as rows, with the count after the artist.
+      await _waitFor(tester, find.textContaining('1/12'));
+      expect(find.textContaining('2/4'), findsOneWidget);
+      expect(find.textContaining('2/3'), findsOneWidget);
       expect(find.text('complete'), findsNothing);
-      expect(findByTooltip('2/4 tracks · 2 missing'), findsOneWidget);
+      // With this filter on, one tap looks up what they all miss.
+      await _waitFor(tester, find.byType(AlbumGapFillButton).hitTestable());
+      // The cell has no badge to hold a tooltip; its label says the rest.
+      expect(
+        find.byWidgetPredicate(
+          (widget) =>
+              widget is Semantics &&
+              (widget.properties.label ?? '').contains('2/4 songs · 2 missing'),
+        ),
+        findsOneWidget,
+      );
       final container = ProviderScope.containerOf(
         tester.element(find.byType(QueueTab)),
       );
@@ -498,22 +531,26 @@ void main() {
       await tester.pump();
       await tester.pump(const Duration(milliseconds: 400));
       expect(container.read(settingsProvider).historyFilterMode, 'albums');
-      await _waitFor(tester, find.text('1/12'));
+      await _waitFor(tester, find.textContaining('1/12'));
 
+      await tester.tap(_tool('Search'));
+      await pumpFrames(tester);
       await tester.enterText(find.byType(TextField), 'one-track');
       await tester.pump(const Duration(milliseconds: 400));
       await _waitFor(tester, find.text('1 album'));
-      expect(find.text('1/12'), findsOneWidget);
-      expect(find.text('2/4'), findsNothing);
-      // Even an empty matching result must retain the filter controls.
+      await _waitFor(tester, find.textContaining('1/12'));
+      expect(find.textContaining('2/4'), findsNothing);
+      // Even with an empty result the filters are a tap away.
       await tester.enterText(find.byType(TextField), 'no-such-album');
       await tester.pump(const Duration(milliseconds: 400));
       await _waitFor(tester, find.text('Nothing matches these filters'));
-      expect(find.text('Filters').hitTestable(), findsOneWidget);
+      await _waitFor(tester, clear);
       await tester.enterText(find.byType(TextField), '');
-      await tester.pump(const Duration(milliseconds: 400));
-      await _waitFor(tester, find.text('1/12'));
-      await tester.tap(find.text('Filters').hitTestable());
+      // An empty field that is left gives the tools back.
+      FocusManager.instance.primaryFocus?.unfocus();
+      await pumpFrames(tester);
+      await _waitFor(tester, find.textContaining('1/12'));
+      await tester.tap(_tool('Filters'));
       await tester.pump(const Duration(milliseconds: 400));
       await _waitFor(tester, find.text('Reset').hitTestable());
       // The section names start at the title's edge.
@@ -539,7 +576,8 @@ void main() {
       await tester.tap(find.text('Apply'));
       await tester.pump(const Duration(milliseconds: 400));
       await _waitFor(tester, find.text('complete'));
-      expect(find.text('1/12'), findsNothing);
+      expect(find.textContaining('1/12'), findsNothing);
+      expect(find.byType(AlbumGapFillButton), findsNothing);
       expect(container.read(settingsProvider).historyFilterMode, 'albums');
       // An actual shell-tab switch still applies the configured All default.
       tabActive.value = false;

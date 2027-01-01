@@ -245,6 +245,26 @@ void main() {
   group('store', () {
     tearDown(() => debugDesktopPlatformOverride = null);
 
+    test(
+      'missing, empty or unreadable saved lyrics leave the song intact',
+      () async {
+        final store = _MemorySidecar();
+        var attempts = 0;
+        Future<ParsedLyrics> broken(String raw) async {
+          attempts++;
+          throw const FormatException('invalid lyrics');
+        }
+
+        expect(await store.readSaved(_source, broken), isNull);
+        store.files[_source] = '  ';
+        expect(await store.readSaved(_source, broken), isNull);
+        expect(attempts, 0);
+        store.files[_source] = 'bad';
+        expect(await store.readSaved(_source, broken), isNull);
+        expect(attempts, 1);
+      },
+    );
+
     test('writes and reads the file next to a local song', () async {
       final dir = await Directory.systemTemp.createTemp('mlrc_store_');
       addTearDown(() => dir.delete(recursive: true));
@@ -392,6 +412,22 @@ void main() {
       await pumpEventQueue();
       expect(metadata.rawLyrics, '[00:01.00]Hola');
       expect(metadata.lyrics.lines.single.translation, 'Hello');
+    });
+
+    test('an item without a source clears the previous sidecar', () async {
+      final metadata = controller(
+        lyrics: '',
+        sidecar: _MemorySidecar()
+          ..files[_source] = '[x-mlrc:2]\n[00:01.00]空\n[x-translated:1000:Sky]',
+        saved: [],
+        events: _Events(),
+      );
+      addTearDown(metadata.dispose);
+      await metadata.load(_item);
+      await pumpEventQueue();
+      expect(metadata.lyrics.lines.single.translation, 'Sky');
+      await metadata.load(const MediaItem(id: 'stream', title: 'Station'));
+      expect(metadata.lyrics.isEmpty, isTrue);
     });
 
     test('shows the .mlrc lyrics of a song without its own', () async {

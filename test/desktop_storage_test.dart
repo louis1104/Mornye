@@ -82,11 +82,11 @@ void main() {
         environment: {'HOME': '/home/test'},
         runProcess: (executable, arguments) async {
           command = [executable, ...arguments];
-          return _process(0, '/home/test/Musik\n');
+          return _process(0, '/home/test/Musique\n');
         },
       );
       expect(command, ['xdg-user-dir', 'MUSIC']);
-      expect(path, '/home/test/Musik');
+      expect(path, '/home/test/Musique');
     });
 
     test('Linux falls back to ~/Music when xdg has no Music entry', () async {
@@ -136,7 +136,7 @@ void main() {
         await resolveDesktopDefaultOutputDirectory(
           operatingSystem: 'windows',
           environment: const {},
-          windowsMusicFolder: () async => r'C:\Users\test\Music',
+          windowsMusicFolder: () async => r'C:\Users/test/Music',
         ),
         r'C:\Users\test\Music\Mornye',
       );
@@ -159,6 +159,24 @@ void main() {
   });
 
   group('desktop picker initial directory', () {
+    test(
+      'late album names stay inside the selected Windows download folder',
+      () {
+        String scope(String root, String output) =>
+            desktopAlbumDownloadScope(root, output, context: p.windows);
+        expect(
+          scope(r'C:\Music', r'C:\Music\Artist\Unknown'),
+          r'C:\Music\Artist',
+        );
+        expect(
+          scope(r'\\nas\share\Music', r'\\nas\share\Music\Unknown'),
+          r'\\nas\share\Music',
+        );
+        expect(scope(r'C:\Music', r'D:\Temp\item'), r'D:\Temp\item');
+        expect(scope('C:\\', r'C:\Unknown'), r'C:\Unknown');
+      },
+    );
+
     late Directory root;
 
     setUp(() async {

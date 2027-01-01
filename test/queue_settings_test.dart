@@ -34,7 +34,11 @@ Future<ProviderContainer> _pumpPage(
         locale: const Locale('en'),
         localizationsDelegates: AppLocalizations.localizationsDelegates,
         supportedLocales: AppLocalizations.supportedLocales,
-        home: const PlaybackSettingsPage(),
+        // Material keeps the queue rows in Up next at every size; Mornye
+        // has one page.
+        home: PlaybackSettingsPage(
+          section: mornye ? null : PlaybackSettingsSection.upNext,
+        ),
       ),
     ),
   );
@@ -57,20 +61,23 @@ Future<void> _scrollTo(WidgetTester tester, Finder finder) async {
 
 void main() {
   for (final mornye in [false, true]) {
-    testWidgets('No duplicates in queue is a Playback switch ($mornye)', (
-      tester,
-    ) async {
-      final container = await _pumpPage(tester, mornye: mornye);
-      final finder = _switch('No duplicates in queue');
-      await _scrollTo(tester, finder);
-      expect(tester.widget<SettingsSwitchItem>(finder).value, isFalse);
+    for (final (title, value) in [
+      ('Queued songs play first', (AppSettings s) => s.queuePlaysFirst),
+      ('No duplicates in queue', (AppSettings s) => s.queueNoDuplicates),
+    ]) {
+      testWidgets('$title is a Playback switch ($mornye)', (tester) async {
+        final container = await _pumpPage(tester, mornye: mornye);
+        final finder = _switch(title);
+        await _scrollTo(tester, finder);
+        expect(tester.widget<SettingsSwitchItem>(finder).value, isFalse);
 
-      await tester.tap(find.text('No duplicates in queue'));
-      await tester.pumpAndSettle();
-      expect(container.read(settingsProvider).queueNoDuplicates, isTrue);
-      expect(tester.widget<SettingsSwitchItem>(finder).value, isTrue);
-      expect(tester.takeException(), isNull);
-    });
+        await tester.tap(find.text(title));
+        await tester.pumpAndSettle();
+        expect(value(container.read(settingsProvider)), isTrue);
+        expect(tester.widget<SettingsSwitchItem>(finder).value, isTrue);
+        expect(tester.takeException(), isNull);
+      });
+    }
   }
 
   testWidgets('settings search lists the queue options', (tester) async {
@@ -86,6 +93,7 @@ void main() {
     final titles = {
       for (final entry in SettingsSearchCatalog(l10n).playback) entry.title,
     };
+    expect(titles, contains(l10n.queuePlaysFirst));
     expect(titles, contains(l10n.queueNoDuplicates));
     expect(titles, contains(l10n.queueLock));
   });

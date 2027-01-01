@@ -19,6 +19,7 @@ class LibraryFolder {
     required this.name,
     required this.path,
     required this.ids,
+    this.sourceId,
   });
 
   final String name;
@@ -26,6 +27,10 @@ class LibraryFolder {
   /// The folder as the user knows it: relative to its storage tree for SAF
   /// documents, otherwise the stored path. Empty for a tree's root.
   final String path;
+
+  /// A picked Library folder belongs to one source. A directory browsed
+  /// above several Library roots may span more than one.
+  final String? sourceId;
 
   /// Library row ids of the folder's tracks.
   final List<String> ids;
@@ -57,41 +62,6 @@ String? libraryFolderPath(String filePath) {
     return folder == '.' ? '' : folder;
   }
   return p.dirname(path);
-}
-
-/// Groups [rows] by folder, sorted by name. A tree root is named after its
-/// Library source in [sourceNames].
-List<LibraryFolder> groupLibraryFolders(
-  List<LibraryFilePathRow> rows, {
-  Map<String, String> sourceNames = const {},
-}) {
-  final groups = <String, ({String sourceId, String path, List<String> ids})>{};
-  for (final row in rows) {
-    final folder = libraryFolderPath(row.filePath);
-    if (folder == null) continue;
-    groups
-        .putIfAbsent(
-          '${row.sourceId}\n$folder',
-          () => (sourceId: row.sourceId, path: folder, ids: <String>[]),
-        )
-        .ids
-        .add(row.id);
-  }
-  final folders = [
-    for (final group in groups.values)
-      LibraryFolder(
-        name: group.path.isEmpty
-            ? sourceNames[group.sourceId] ?? group.sourceId
-            : p.basename(group.path),
-        path: group.path,
-        ids: group.ids,
-      ),
-  ];
-  folders.sort((a, b) {
-    final byName = a.name.toLowerCase().compareTo(b.name.toLowerCase());
-    return byName != 0 ? byName : a.path.compareTo(b.path);
-  });
-  return folders;
 }
 
 p.Context _folderContext(String path, bool tree) =>
@@ -137,10 +107,9 @@ String? _commonFolder(List<String> folders) {
   }
 }
 
-/// Like [groupLibraryFolders], but every folder also holds the tracks of all
-/// its subfolders, and the folders above the ones with tracks are offered
-/// too, up to the top of their Library source. Picking a folder therefore
-/// takes everything nested inside it, on plain paths and SAF trees alike.
+/// Groups tracks by folder and source, sorted by folder name. Each parent up
+/// to the source root includes all nested tracks. A SAF tree root takes its
+/// name from [sourceNames].
 List<LibraryFolder> groupLibraryFolderTree(
   List<LibraryFilePathRow> rows, {
   Map<String, String> sourceNames = const {},
@@ -192,6 +161,7 @@ List<LibraryFolder> groupLibraryFolderTree(
   final folders = [
     for (final group in totals.values)
       LibraryFolder(
+        sourceId: group.sourceId,
         name: group.path.isEmpty
             ? sourceNames[group.sourceId] ?? group.sourceId
             : p.basename(group.path),
@@ -264,16 +234,31 @@ LibraryFolder _folderTree(
 ) => folderTreeOfRows(request.root, request.rows);
 
 /// The [rows] inside [root] and all of its subfolders, as one folder.
-LibraryFolder folderTreeOfRows(String root, List<LibraryFilePathRow> rows) {
-  final base = p.normalize(_visiblePath(root) ?? root);
+LibraryFolder folderTreeOfRows(
+  String root,
+  List<LibraryFilePathRow> rows, {
+  String? sourceId,
+}) {
+  final paths = _folderContext(root, !p.isAbsolute(root));
+  final base = root.isEmpty ? '' : paths.normalize(_visiblePath(root) ?? root);
   final ids = <String>[];
+  final sources = <String>{};
   for (final row in rows) {
+    if (sourceId != null && row.sourceId != sourceId) continue;
     final folder = libraryFolderPath(row.filePath);
     if (folder == null) continue;
-    final dir = p.normalize(folder);
-    if (dir == base || p.isWithin(base, dir)) ids.add(row.id);
+    final dir = paths.normalize(folder);
+    if (base.isEmpty || paths.equals(dir, base) || paths.isWithin(base, dir)) {
+      ids.add(row.id);
+      sources.add(row.sourceId);
+    }
   }
-  return LibraryFolder(name: p.basename(base), path: base, ids: ids);
+  return LibraryFolder(
+    name: paths.basename(base),
+    path: root.startsWith('network://') ? root : base,
+    ids: ids,
+    sourceId: sourceId ?? (sources.length == 1 ? sources.single : null),
+  );
 }
 
 /// The tracks of [folder] and its subfolders: subfolders in path order, each
@@ -473,7 +458,12 @@ Future<({List<Track> tracks, int matched})> matchPlaylistImport(
       tracks.add(entries[i].track);
     } else {
       matched++;
-      tracks.add(_localTrack(LocalLibraryItem.fromJson(row)));
+      final local = _localTrack(LocalLibraryItem.fromJson(row));
+      tracks.add(
+        (local.coverUrl?.trim() ?? '').isEmpty
+            ? local.copyWith(coverUrl: entries[i].track.coverUrl)
+            : local,
+      );
     }
   }
   _log.i(

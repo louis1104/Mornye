@@ -743,13 +743,18 @@ pub(crate) struct StagedFile {
 }
 
 impl StagedFile {
+    /// Its name beside the target until it is published.
+    pub fn name(&self) -> &str {
+        &self.name
+    }
+
     /// Album resolution must not replace a file created by another publisher
     /// after the planner checked the destination. Both names are in this parent.
     pub fn publish_new(mut self, check: &dyn Fn() -> Result<(), String>) -> io::Result<()> {
         self.file.sync_all()?;
         check().map_err(io::Error::other)?;
         #[cfg(any(target_vendor = "apple", target_os = "linux", target_os = "android"))]
-        unix::publish_new(&self.parent, &self.name, &self.target)?;
+        unix::publish_new(&mut self, check)?;
         #[cfg(windows)]
         windows::publish_new(&self.parent, &self.name, &self.target)?;
         #[cfg(not(any(

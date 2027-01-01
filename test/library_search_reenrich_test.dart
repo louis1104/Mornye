@@ -17,7 +17,9 @@ import 'package:mornye/theme/mornye_theme.dart';
 import 'package:mornye/widgets/library_search_results.dart';
 import 'package:mornye/widgets/selection_bottom_bar.dart';
 
+import 'support/empty_library_lyrics.dart';
 import 'support/re_enrich_settings.dart';
+import 'support/selection_actions.dart';
 
 class _Library extends LocalLibraryNotifier {
   @override
@@ -78,6 +80,7 @@ void main() {
               overrides: [
                 settingsProvider.overrideWith(ReEnrichTestSettings.new),
                 localLibraryProvider.overrideWith(_Library.new),
+                ...emptyLibraryLyrics,
                 librarySearchProvider.overrideWith(
                   (ref, request) async =>
                       request.kind == LibrarySearchKind.songs
@@ -122,8 +125,7 @@ void main() {
           for (final id in ['a', 'b']) {
             await tester.longPress(find.text('Song $id'));
             await tester.pumpAndSettle();
-            expect(find.text('Re-enrich (1)'), findsOneWidget);
-            await tester.tap(find.text('Re-enrich (1)'));
+            await tapSelectionAction(tester, 'Re-enrich (1)');
             await tester.pumpAndSettle();
             expect(find.byType(SelectionBottomBar), findsNothing);
             await tester.tap(find.text('Fill missing tags'));

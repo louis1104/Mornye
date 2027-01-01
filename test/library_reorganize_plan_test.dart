@@ -6,9 +6,11 @@ import 'package:flutter/services.dart';
 import 'package:flutter_local_notifications/flutter_local_notifications.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:material_ui/material_ui.dart';
 import 'package:path/path.dart' as p;
 import 'package:shared_preferences/shared_preferences.dart';
 import 'package:sqflite/sqflite.dart';
+import 'package:mornye/l10n/app_localizations.dart';
 import 'package:mornye/models/settings.dart';
 import 'package:mornye/providers/download_queue_provider.dart';
 import 'package:mornye/providers/extension_provider.dart';
@@ -17,8 +19,13 @@ import 'package:mornye/services/app_state_database.dart';
 import 'package:mornye/services/history_database.dart';
 import 'package:mornye/services/library_database.dart';
 import 'package:mornye/services/library_reorganizer.dart';
+import 'package:mornye/services/link/desktop/link_transfer_songs.dart';
+import 'package:mornye/screens/settings/places/settings_place.dart';
+import 'package:mornye/theme/app_theme.dart';
 
 import 'support/fixed_settings.dart';
+import 'support/menu_flow.dart';
+import 'support/settings_part_page.dart';
 
 class _Extensions extends ExtensionNotifier {
   @override
@@ -100,11 +107,16 @@ void main() {
   late Directory root;
   late List<Map<String, Object?>> historyRows;
   late List<Map<String, Object?>> libraryRows;
+  // The UPC in the tags of each file, by its name.
+  late Map<String, String> upcs;
+  late int tagReads;
 
   setUp(() async {
     root = await Directory.systemTemp.createTemp('library-reorganize-plan-');
     historyRows = [];
     libraryRows = [];
+    upcs = {};
+    tagReads = 0;
     addTearDown(() => root.delete(recursive: true));
   });
 
@@ -198,6 +210,12 @@ void main() {
             RegExp(r'[<>:"/\\|?*]'),
             ' ',
           );
+        case 'readAudioMetadata':
+          tagReads++;
+          final upc = upcs[p.basename(args['file_path'] as String)];
+          return upc == null ? null : jsonEncode({'upc': upc});
+        case 'readFileMetadata':
+          throw PlatformException(code: 'ERROR', message: 'Unreadable tags');
       }
       return null;
     });
@@ -223,7 +241,7 @@ void main() {
     return file.writeAsString('audio');
   }
 
-  Future<DownloadQueueNotifier> queueWith(AppSettings settings) async {
+  ProviderContainer containerWith(AppSettings settings) {
     final container = ProviderContainer(
       overrides: [
         settingsProvider.overrideWith(() => FixedSettingsNotifier(settings)),
@@ -233,8 +251,44 @@ void main() {
     addTearDown(container.dispose);
     final queue = container.read(downloadQueueProvider.notifier);
     addTearDown(queue.flushQueuePersistence);
-    return queue;
+    return container;
   }
+
+  Future<DownloadQueueNotifier> queueWith(AppSettings settings) async =>
+      containerWith(settings).read(downloadQueueProvider.notifier);
+
+  test(
+    'incoming Link transfers use the receiver folder and filename rules',
+    () async {
+      final source = await write('received/phone-id.flac');
+      final item = DownloadHistoryItem(
+        id: 'link-song',
+        trackName: 'Song',
+        artistName: 'Artist',
+        albumName: 'Album',
+        trackNumber: 7,
+        filePath: source.path,
+        service: 'Mornye Link',
+        downloadedAt: DateTime(2026),
+      );
+      for (final organized in [false, true]) {
+        final settings = AppSettings(
+          downloadDirectory: root.path,
+          folderOrganization: organized ? 'artist_album' : 'none',
+          filenameFormat: '{track:02} {title}',
+        );
+        final downloads = containerWith(
+          settings,
+        ).read(linkTransferDownloadsProvider);
+        final saved = await downloads.store(item);
+        final dir = organized
+            ? p.join(root.path, 'Artist', 'Album')
+            : root.path;
+        expect(saved.filePath, p.join(dir, '07 Song.flac'));
+        expect(await File(saved.filePath).readAsString(), 'audio');
+      }
+    },
+  );
 
   test(
     'reorganization rejects overlapping runs and releases the queue gate',
@@ -484,4 +538,121 @@ void main() {
       );
     },
   );
+
+  test('a rule with the UPC reads it from the tags of each file', () async {
+    final placed = await write('Artist/Album [0123]/Song A.flac');
+    final loose = await write('Song B.flac');
+    final untagged = await write('Song C.flac');
+    final unreadable = await write('Artist/Album [0123]/Song D.flac');
+    upcs = {'Song A.flac': '0123', 'Song B.flac': '4567', 'Song C.flac': ''};
+    historyRows = [
+      _historyRow('a', placed.path, title: 'Song A', totalTracks: 10),
+      _historyRow('c', untagged.path, title: 'Song C', totalTracks: 10),
+      _historyRow('d', unreadable.path, title: 'Song D', totalTracks: 10),
+    ];
+    libraryRows = [
+      _libraryRow('b', loose.path, title: 'Song B', totalTracks: 10),
+    ];
+    final settings = AppSettings(
+      downloadDirectory: root.path,
+      folderOrganization: 'custom',
+      folderPathTemplate: '{artist}/{album} [{upc}]',
+      filenameFormat: '{title}',
+    );
+    final queue = await queueWith(settings);
+    final plan = await queue.planLibraryReorganization();
+    expect(plan.alreadyOrganized, 1);
+    // A file whose tags cannot be read stays where it is.
+    expect(plan.missing, 1);
+    expect(
+      {for (final m in plan.moves) m.sourceDisplayPath: m.targetDisplayPath},
+      {
+        'Song B.flac': 'Artist/Album [4567]/Song B.flac',
+        // The stand-in formatter keeps the brackets the native one drops.
+        'Song C.flac': 'Artist/Album []/Song C.flac',
+      },
+    );
+
+    tagReads = 0;
+    await (await queueWith(
+      settings.copyWith(folderPathTemplate: '{artist}/{album}'),
+    )).planLibraryReorganization();
+    expect(tagReads, 0);
+  });
+
+  testWidgets('the plan is asked about in one sheet', (tester) async {
+    tester.view
+      ..physicalSize = const Size(390, 4000)
+      ..devicePixelRatio = 1;
+    addTearDown(tester.view.reset);
+    final container = ProviderContainer(
+      overrides: [
+        settingsProvider.overrideWith(
+          () => FixedSettingsNotifier(
+            AppSettings(
+              downloadDirectory: root.path,
+              folderOrganization: 'artist',
+              filenameFormat: '{title}',
+            ),
+          ),
+        ),
+        extensionProvider.overrideWith(_Extensions.new),
+      ],
+    );
+    await tester.pumpWidget(
+      UncontrolledProviderScope(
+        container: container,
+        child: MaterialApp(
+          theme: AppTheme.light(),
+          localizationsDelegates: AppLocalizations.localizationsDelegates,
+          supportedLocales: AppLocalizations.supportedLocales,
+          home: const SettingsPartPage(SettingsPart.files),
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+    // The files are read outside the fake clock.
+    Future<void> work() async {
+      for (var i = 0; i < 20; i++) {
+        await tester.runAsync(
+          () => Future<void>.delayed(const Duration(milliseconds: 5)),
+        );
+        await tester.pump(const Duration(milliseconds: 16));
+      }
+      await tester.pumpAndSettle();
+    }
+
+    Future<void> start() async {
+      await tester.tap(find.text('Apply Rules to Existing Files'));
+      await work();
+    }
+
+    await start();
+    expect(find.text('Already Organized'), findsOneWidget);
+    expect(openSurfaces(), 1);
+    await tester.tap(find.widgetWithText(FilledButton, 'Done'));
+    await tester.pumpAndSettle();
+    expect(openSurfaces(), 0);
+
+    final song = (await tester.runAsync(() => write('Song.flac')))!;
+    historyRows = [_historyRow('a', song.path, title: 'Song')];
+    await start();
+    expect(find.text('Reorganize 1 file?'), findsOneWidget);
+    expect(find.byType(AlertDialog), findsNothing);
+    expect(openSurfaces(), 1);
+    await tester.tap(find.widgetWithText(FilledButton, 'Cancel'));
+    await tester.pumpAndSettle();
+    expect(openSurfaces(), 0);
+    expect(song.existsSync(), isTrue);
+
+    await start();
+    await tester.tap(find.widgetWithText(FilledButton, 'Move Files'));
+    await work();
+    expect(openSurfaces(), 0);
+    // The faked history refuses the new path, so the file stays.
+    expect(find.textContaining('Moved 0 of 1 file'), findsOneWidget);
+    expect(tester.takeException(), isNull);
+    await tester.pumpWidget(const SizedBox());
+    container.dispose();
+  });
 }

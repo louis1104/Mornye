@@ -1,36 +1,48 @@
 import 'dart:async';
 import 'dart:math' as math;
+import 'dart:ui' as ui;
 
 import 'package:audio_service/audio_service.dart';
 import 'package:cupertino_ui/cupertino_ui.dart' show CupertinoIcons;
 import 'package:flutter/foundation.dart' show ValueListenable;
 import 'package:flutter/gestures.dart'
-    show PointerDeviceKind, kPrimaryMouseButton;
+    show PointerDeviceKind, PointerExitEvent, kPrimaryMouseButton;
+import 'package:flutter/physics.dart' show SpringSimulation;
+import 'package:flutter/rendering.dart' show BoxHitTestResult, RenderProxyBox;
 import 'package:material_ui/material_ui.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:mornye/controllers/player_metadata_controller.dart';
 import 'package:mornye/l10n/l10n.dart';
+import 'package:mornye/providers/download_queue_provider.dart';
 import 'package:mornye/providers/music_player_provider.dart';
+import 'package:mornye/providers/runtime_profile_provider.dart';
+import 'package:mornye/providers/settings_provider.dart';
 import 'package:mornye/providers/song_lyrics_offset_provider.dart';
+import 'package:mornye/screens/player_look/player_looks_page.dart'
+    show openPlayerLooks;
 import 'package:mornye/theme/app_tokens.dart';
 import 'package:mornye/theme/material_expressive.dart';
 import 'package:mornye/theme/app_motion.dart';
+import 'package:mornye/theme/cover_palette.dart';
 import 'package:mornye/theme/mornye_icons.dart';
 import 'package:mornye/theme/mornye_theme.dart';
 import 'package:mornye/theme/player_artwork_theme.dart';
 import 'package:mornye/services/cast_output.dart';
 import 'package:mornye/services/link/desktop/link_desktop_host.dart';
-import 'package:mornye/services/playback_deck.dart' show playbackOutputVolume;
 import 'package:mornye/utils/audio_quality_badge_policy.dart';
 import 'package:mornye/utils/lyrics_parser.dart';
 import 'package:mornye/utils/lyrics_timeline.dart';
+import 'package:mornye/utils/page_choices.dart';
 import 'package:mornye/utils/string_utils.dart';
 import 'package:mornye/utils/text_direction.dart';
 import 'package:mornye/widgets/app_icon.dart';
 import 'package:mornye/widgets/app_icon_button.dart';
 import 'package:mornye/widgets/app_loading_indicator.dart';
+import 'package:mornye/widgets/app_menu_button.dart';
 import 'package:mornye/widgets/audio_quality_badges.dart';
+import 'package:mornye/widgets/cached_cover_image.dart';
 import 'package:mornye/widgets/cast_device_picker.dart';
+import 'package:mornye/widgets/desktop/desktop_airplay_button.dart';
 import 'package:mornye/widgets/desktop/desktop_commands.dart';
 import 'package:mornye/widgets/desktop/desktop_cast_button.dart';
 import 'package:mornye/widgets/desktop/desktop_downloads_button.dart';
@@ -38,32 +50,47 @@ import 'package:mornye/widgets/desktop/desktop_inspector.dart';
 import 'package:mornye/widgets/desktop/desktop_now_playing.dart'
     show DesktopPlayerMenuExtra, showDesktopPlayerMoreMenu;
 import 'package:mornye/widgets/desktop/desktop_link_devices_button.dart';
+import 'package:mornye/widgets/desktop/desktop_link_devices_sheet.dart'
+    show showDesktopLinkDevicesSheet;
 import 'package:mornye/widgets/desktop/desktop_row_ink.dart';
 import 'package:mornye/widgets/desktop/track_table.dart'
     show LibraryExplicitBadge;
 import 'package:mornye/widgets/desktop/desktop_window.dart';
 import 'package:mornye/widgets/desktop/desktop_volume_scroll.dart';
-import 'package:mornye/widgets/connected_icon_buttons.dart';
+import 'package:mornye/widgets/expressive_navigation_bar.dart'
+    show FloatingChrome;
 import 'package:mornye/widgets/expressive_playback_transport.dart';
+import 'package:mornye/widgets/expressive_pressable.dart';
 import 'package:mornye/widgets/link/link_devices_sheet.dart';
 import 'package:mornye/widgets/lossless_mark.dart';
+import 'package:mornye/widgets/mini_player_handoff.dart';
 import 'package:mornye/widgets/mornye_chrome.dart';
 import 'package:mornye/widgets/mornye_context_menu.dart' show mornyeMenuAnchor;
 import 'package:mornye/widgets/mornye_playback_button.dart';
 import 'package:mornye/widgets/mornye_player_background.dart';
-import 'package:mornye/widgets/mornye_player_favorite_button.dart'
-    show togglePlayerItemLoved, watchPlayerItemLoved;
+import 'package:mornye/widgets/output_waves_glyph.dart';
 import 'package:mornye/widgets/overflow_marquee.dart';
 import 'package:mornye/widgets/player_artwork.dart';
+import 'package:mornye/widgets/player_collection_actions.dart';
 import 'package:mornye/widgets/player_kinds/player_kind_state.dart';
 import 'package:mornye/widgets/player_kinds/player_kind_widgets.dart';
+import 'package:mornye/widgets/player_lyric_preview.dart'
+    show shouldRefreshLyricPreview;
 import 'package:mornye/widgets/player_lyrics.dart';
+import 'package:mornye/widgets/player_next_artwork_prewarmer.dart';
 import 'package:mornye/widgets/player_playback_controls.dart';
 import 'package:mornye/widgets/player_track_crossfade.dart';
 import 'package:mornye/widgets/player_volume_control.dart';
 import 'package:mornye/widgets/playback_seek_slider.dart';
+import 'package:mornye/widgets/player_kinds/player_sleep_timer.dart';
+import 'package:mornye/widgets/sleep_timer/desk/sleep_timer_host.dart';
+import 'package:mornye/widgets/sleep_timer/sleep_flower.dart';
+import 'package:mornye/widgets/sleep_timer/sleep_timer_dim.dart';
+import 'package:mornye/widgets/sleep_timer/sleep_timer_pill.dart';
+import 'package:mornye/utils/playback_seek_preview.dart';
 
 part 'desktop_mini_player.dart';
+part 'desktop_player_island.dart';
 
 /// An explicit dismiss hides the idle bar. Any active track shows it again.
 final desktopPlayerDismissed = ValueNotifier<bool>(false);
@@ -75,16 +102,29 @@ final desktopPlayerDismissed = ValueNotifier<bool>(false);
 /// Playing in the content pane; lyrics and Up Next toggle the trailing
 /// inspector.
 ///
-/// Material docks an 80dp bar along the bottom of the window, on the
-/// `surfaceContainer` fill of the current artwork's scheme
-/// ([PlayerArtworkTheme]). Mornye draws a glass capsule that the shell
-/// floats over the bottom of the content pane: shuffle and transport, a
-/// center display with the track and its progress, then lyrics, Up Next,
-/// downloads and volume.
-class DesktopPlayerBar extends ConsumerWidget {
+/// The shell floats it over the bottom of the content pane. Material draws
+/// a card in the current artwork's scheme ([PlayerArtworkTheme]) that opens
+/// under the pointer and tucks in as the page scrolls ([_PlayerIsland]).
+/// Mornye draws a glass capsule: shuffle and transport, a center display
+/// with the track and its progress, then lyrics, Up Next, downloads and
+/// volume.
+class DesktopPlayerBar extends ConsumerStatefulWidget {
   const DesktopPlayerBar({super.key});
 
-  static const double materialHeight = 80;
+  /// Height of the Material island.
+  static const double islandHeight = 64;
+
+  /// Space between the Material island and the bottom of the window.
+  static const double islandMargin = 18;
+
+  /// The room over the island for the running sleep timer's pill: its height
+  /// and the gap under it.
+  static const double sleepPillRoom = 44;
+
+  /// The widest the Material island opens, and the least space it leaves
+  /// beside it.
+  static const double islandWidth = 1080;
+  static const double islandSide = 16;
 
   /// Height of the Mornye capsule.
   static const double mornyeHeight = 54;
@@ -93,29 +133,106 @@ class DesktopPlayerBar extends ConsumerWidget {
   static const double floatingMargin = 19;
 
   /// Bottom padding the content pane gives its pages, so their last rows
-  /// scroll clear of the floating capsule with a margin above it.
-  static const double floatingInset = mornyeHeight + floatingMargin + 12;
+  /// scroll clear of the floating player with a margin above it.
+  static double insetOf(BuildContext context) =>
+      (context.isMornye
+          ? mornyeHeight + floatingMargin
+          : islandHeight + islandMargin) +
+      12;
 
-  /// Width of the Mornye capsule in a content pane [paneWidth] wide: a fixed
-  /// 700, as the reference app's edge to edge, never closer than 12 to the
-  /// pane's sides.
+  /// The widest the Mornye capsule grows, as the reference app's edge to
+  /// edge.
+  static const double mornyeWidth = 700;
+
+  /// Width of the Mornye capsule in a content pane [paneWidth] wide, never
+  /// closer than 12 to the pane's sides.
   static double floatingWidth(double paneWidth) =>
-      math.min(700.0, math.max(0.0, paneWidth - 24));
+      math.min(mornyeWidth, math.max(0.0, paneWidth - 24));
 
   @override
-  Widget build(BuildContext context, WidgetRef ref) {
+  ConsumerState<DesktopPlayerBar> createState() => _DesktopPlayerBarState();
+}
+
+class _DesktopPlayerBarState extends ConsumerState<DesktopPlayerBar> {
+  /// The song a dismissed bar still shows while it leaves.
+  MediaItem? _last;
+  Timer? _nextTimer;
+
+  @override
+  void initState() {
+    super.initState();
+    desktopPlayerDismissed.addListener(_followDismissed);
+    ref.listenManual(
+      currentMediaItemProvider.select((item) => item.value?.artUri),
+      (_, cover) => _warm(cover?.toString()),
+    );
+    ref.listenManual(nextQueueArtUriProvider, (_, cover) => _warmNext(cover));
+  }
+
+  @override
+  void didChangeDependencies() {
+    super.didChangeDependencies();
+    _warm(ref.read(currentMediaItemProvider).value?.artUri?.toString());
+    _warmNext(ref.read(nextQueueArtUriProvider));
+  }
+
+  @override
+  void dispose() {
+    desktopPlayerDismissed.removeListener(_followDismissed);
+    _nextTimer?.cancel();
+    super.dispose();
+  }
+
+  void _followDismissed() => setState(() {});
+
+  // Now Playing takes its colours from the cover. Known ahead, it opens and
+  // changes songs on them instead of on gray.
+  void _warm(String? cover) {
+    if (cover == null || cover.isEmpty) return;
+    if (context.isMornye) {
+      unawaited(CoverPalette.resolveSourceColor(cover));
+    } else {
+      PlayerArtworkTheme.warm(cover, Theme.of(context).brightness);
+    }
+  }
+
+  void _warmNext(String? cover) {
+    _nextTimer?.cancel();
+    if (cover == null) return;
+    _nextTimer = Timer(PlayerNextArtworkPrewarmer.settle, () {
+      _warm(cover);
+      // The bar and the row that plays show it at this size.
+      final image = coverImageProvider(
+        cover,
+        cacheWidth: PlayerArtwork.miniCacheWidth,
+      );
+      if (image != null) {
+        unawaited(precacheImage(image, context, onError: (_, _) {}));
+      }
+    });
+  }
+
+  @override
+  Widget build(BuildContext context) {
     if (!ref.watch(playerUiEnabledProvider)) return const SizedBox.shrink();
-    final mediaItem = ref.watch(currentMediaItemProvider).value;
+    final current = ref.watch(currentMediaItemProvider).value;
+    if (current != null || !desktopPlayerDismissed.value) _last = current;
+    final mediaItem = _last;
     return context.isMornye
-        ? _OpaqueLabels(child: _MornyePlayerBar(mediaItem: mediaItem))
-        // The bar takes the track's artwork scheme; the downloads popover
-        // it hosts keeps the app scheme. Only the fill fades: moving the
-        // whole scheme rebuilt the bar on every frame of a song change.
+        ? _OpaqueLabels(
+            child: _MornyePlayerBar(
+              mediaItem: mediaItem,
+              airPlay: ref.watch(desktopAirPlayPlayerProvider),
+            ),
+          )
+        // The island takes the track's artwork scheme; the menus it opens
+        // keep the app scheme. Only the fill fades: moving the whole scheme
+        // rebuilt the player on every frame of a song change.
         : PlayerArtworkTheme(
             artUri: mediaItem?.artUri?.toString(),
             fadesSurfaceOnly: true,
-            background: _barFill,
-            child: _MaterialPlayerBar(
+            background: _islandFill,
+            child: _PlayerIsland(
               mediaItem: mediaItem,
               appTheme: Theme.of(context),
             ),
@@ -149,150 +266,28 @@ class _OpaqueLabels extends StatelessWidget {
   }
 }
 
-/// The fill of the bar and of the mini player, which fades on a song change
-/// while the scheme swaps.
+/// The mini player's fill, which fades on a song change while the scheme
+/// swaps.
 Color _barFill(ColorScheme scheme) => scheme.surfaceContainer;
 
 /// Shows Now Playing in the content pane, or returns to the content when it
 /// is already showing.
-void _toggleNowPlaying() =>
-    desktopNowPlayingOpen.value = !desktopNowPlayingOpen.value;
-
-class _MaterialPlayerBar extends StatelessWidget {
-  const _MaterialPlayerBar({required this.mediaItem, required this.appTheme});
-
-  // Lyrics, queue, mini player, Link, downloads and dismiss each keep their
-  // 48dp target. Reserve both sides equally so transport stays centered.
-  static const double _sideControlsMinWidth = 6 * 48;
-
-  final MediaItem? mediaItem;
-
-  /// The theme outside the bar's artwork scope.
-  final ThemeData appTheme;
-
-  @override
-  Widget build(BuildContext context) {
-    final colorScheme = Theme.of(context).colorScheme;
-    final loaded = mediaItem != null;
-    // Made outside the LayoutBuilder, so a resize frame only lays them out.
-    final summary = _TrackSummary(mediaItem: mediaItem);
-    final center = Column(
-      mainAxisAlignment: MainAxisAlignment.center,
-      children: [
-        _MaterialTransportRow(enabled: loaded),
-        SizedBox(height: 24, child: _SeekRow(mediaItem: mediaItem)),
-      ],
-    );
-    final trailing = _TrailingControls(enabled: loaded, appTheme: appTheme);
-    return PlayerArtworkSurface(
-      surface: colorScheme.surfaceContainer,
-      child: Material(
-        type: MaterialType.transparency,
-        child: SafeArea(
-          top: false,
-          child: SizedBox(
-            height: DesktopPlayerBar.materialHeight,
-            child: Padding(
-              padding: const EdgeInsets.symmetric(horizontal: 12),
-              child: LayoutBuilder(
-                builder: (context, constraints) {
-                  final sideWidth = math.max(
-                    _sideControlsMinWidth,
-                    (constraints.maxWidth - 32) * 0.3,
-                  );
-                  return Row(
-                    children: [
-                      SizedBox(
-                        width: sideWidth,
-                        child: Align(
-                          alignment: AlignmentDirectional.centerStart,
-                          child: summary,
-                        ),
-                      ),
-                      const SizedBox(width: 16),
-                      Expanded(child: center),
-                      const SizedBox(width: 16),
-                      SizedBox(width: sideWidth, child: trailing),
-                    ],
-                  );
-                },
-              ),
-            ),
-          ),
-        ),
-      ),
-    );
-  }
-}
-
-/// Shuffle and repeat as M3E toggle buttons around the transport, which
-/// fill and turn square while on. A narrow center keeps the transport alone.
-class _MaterialTransportRow extends StatelessWidget {
-  const _MaterialTransportRow({required this.enabled});
-
-  static const double _transportWidth = 192;
-  static const double _modeSize = 40;
-  static const double _gap = 8;
-
-  final bool enabled;
-
-  @override
-  Widget build(BuildContext context) {
-    // Made outside the LayoutBuilder, so a resize frame only lays them out.
-    final transport = _Transport(enabled: enabled);
-    final colorScheme = Theme.of(context).colorScheme;
-    Widget mode(PlayerPlaybackMode mode) => PlayerPlaybackModeButton(
-      key: ValueKey('desktop-player-${mode.name}'),
-      mode: mode,
-      colorScheme: colorScheme,
-      secondary: true,
-      size: _modeSize,
-      iconSize: 20,
-      enabled: enabled,
-    );
-    final shuffle = _KindStepButton(
-      next: false,
-      enabled: enabled,
-      size: _modeSize,
-      song: mode(PlayerPlaybackMode.shuffle),
-    );
-    final repeat = _KindStepButton(
-      next: true,
-      enabled: enabled,
-      size: _modeSize,
-      song: mode(PlayerPlaybackMode.repeat),
-    );
-    return LayoutBuilder(
-      builder: (context, constraints) {
-        if (constraints.maxWidth < _transportWidth + 2 * (_modeSize + _gap)) {
-          return transport;
-        }
-        return Directionality(
-          textDirection: TextDirection.ltr,
-          child: Row(
-            mainAxisSize: MainAxisSize.min,
-            children: [
-              shuffle,
-              const SizedBox(width: _gap),
-              transport,
-              const SizedBox(width: _gap),
-              repeat,
-            ],
-          ),
-        );
-      },
-    );
-  }
-}
+void _toggleNowPlaying() => toggleDesktopPlayer();
 
 /// The Mornye capsule: shuffle, transport and repeat, the center display,
 /// then downloads, lyrics, Up Next and a volume button whose slider opens in
 /// a popover. Its buttons take macOS
-/// toolbar sizes rather than touch sizes.
+/// toolbar sizes rather than touch sizes. A narrow window keeps the track
+/// and the transport, as on a phone; the cover opens the rest.
 class _MornyePlayerBar extends StatelessWidget {
-  const _MornyePlayerBar({required this.mediaItem});
+  const _MornyePlayerBar({required this.mediaItem, required this.airPlay});
 
   final MediaItem? mediaItem;
+  final String? airPlay;
+
+  /// The capsule's width below which its display would have no room beside
+  /// every control.
+  static const double _compactWidth = 440;
 
   @override
   Widget build(BuildContext context) {
@@ -317,31 +312,47 @@ class _MornyePlayerBar extends StatelessWidget {
           child: Padding(
             // Shuffle starts 17 pt from the capsule's edge.
             padding: const EdgeInsetsDirectional.fromSTEB(11, 4, 8, 4),
-            child: Row(
-              children: [
-                _KindStepButton(
-                  next: false,
-                  enabled: loaded,
-                  song: _MornyeModeButton(
-                    mode: _MornyeMode.shuffle,
-                    enabled: loaded,
-                  ),
-                ),
-                _Transport(enabled: loaded),
-                _KindStepButton(
-                  next: true,
-                  enabled: loaded,
-                  song: _MornyeModeButton(
-                    mode: _MornyeMode.repeat,
-                    enabled: loaded,
-                  ),
-                ),
-                // The artwork starts 17.5 pt after repeat.
-                const SizedBox(width: 11),
-                Expanded(child: _MornyeLcd(mediaItem: mediaItem)),
-                const SizedBox(width: 8),
-                _TrailingControls(enabled: loaded),
-              ],
+            child: LayoutBuilder(
+              builder: (context, constraints) =>
+                  constraints.maxWidth <
+                      _compactWidth - 19 + (airPlay == null ? 0 : 37)
+                  ? Row(
+                      children: [
+                        Expanded(child: _MornyeLcd(mediaItem: mediaItem)),
+                        const SizedBox(width: 8),
+                        _Transport(enabled: loaded),
+                        if (airPlay != null && constraints.maxWidth >= 320)
+                          DesktopAirPlayButton(playerId: airPlay!),
+                      ],
+                    )
+                  : Row(
+                      children: [
+                        _KindStepButton(
+                          next: false,
+                          enabled: loaded,
+                          song: _MornyeModeButton(
+                            mode: PlayerPlaybackMode.shuffle,
+                            enabled: loaded,
+                          ),
+                        ),
+                        _Transport(enabled: loaded),
+                        _KindStepButton(
+                          next: true,
+                          enabled: loaded,
+                          song: _MornyeModeButton(
+                            mode: PlayerPlaybackMode.repeat,
+                            enabled: loaded,
+                          ),
+                        ),
+                        // The artwork starts 17.5 pt after repeat.
+                        const SizedBox(width: 11),
+                        Expanded(child: _MornyeLcd(mediaItem: mediaItem)),
+                        const SizedBox(width: 8),
+                        _TrailingControls(enabled: loaded),
+                        if (airPlay != null)
+                          DesktopAirPlayButton(playerId: airPlay!),
+                      ],
+                    ),
             ),
           ),
         ),
@@ -350,58 +361,22 @@ class _MornyePlayerBar extends StatelessWidget {
   }
 }
 
-enum _MornyeMode { shuffle, repeat }
-
 /// Shuffle or repeat in the capsule: small secondary glyphs, accent while
 /// on, and dimmed while nothing is loaded.
 class _MornyeModeButton extends ConsumerWidget {
   const _MornyeModeButton({required this.mode, required this.enabled});
 
-  final _MornyeMode mode;
+  final PlayerPlaybackMode mode;
   final bool enabled;
 
   @override
   Widget build(BuildContext context, WidgetRef ref) {
-    final controller = ref.read(musicPlayerControllerProvider);
-    final l10n = context.l10n;
     final colorScheme = Theme.of(context).colorScheme;
-    late final bool selected;
-    late final IconData icon;
-    late final String tooltip;
-    late final VoidCallback onPressed;
-    switch (mode) {
-      case _MornyeMode.shuffle:
-        selected = ref.watch(
-          playbackStateProvider.select(
-            (state) => state.value?.shuffleMode == AudioServiceShuffleMode.all,
-          ),
-        );
-        icon = CupertinoIcons.shuffle;
-        tooltip = selected
-            ? l10n.nowPlayingShuffleOn
-            : l10n.nowPlayingPlayInOrder;
-        onPressed = () => controller.setShuffle(!selected);
-      case _MornyeMode.repeat:
-        final repeatMode = ref.watch(
-          playbackStateProvider.select(
-            (state) => state.value?.repeatMode ?? AudioServiceRepeatMode.none,
-          ),
-        );
-        selected = repeatMode != AudioServiceRepeatMode.none;
-        icon = repeatMode == AudioServiceRepeatMode.one
-            ? CupertinoIcons.repeat_1
-            : CupertinoIcons.repeat;
-        tooltip = switch (repeatMode) {
-          AudioServiceRepeatMode.one => l10n.nowPlayingRepeatOne,
-          AudioServiceRepeatMode.none => l10n.nowPlayingRepeatOff,
-          _ => l10n.nowPlayingRepeatAll,
-        };
-        onPressed = () => controller.setRepeatMode(switch (repeatMode) {
-          AudioServiceRepeatMode.none => AudioServiceRepeatMode.all,
-          AudioServiceRepeatMode.all => AudioServiceRepeatMode.one,
-          _ => AudioServiceRepeatMode.none,
-        });
-    }
+    final (:selected, :icon, :tooltip, :onPressed) = watchPlaybackMode(
+      context,
+      ref,
+      mode,
+    );
     // Narrow 24pt targets, as the reference app's: an accent disc of 24pt
     // marks the active mode, and a press darkens a 30pt one.
     return MergeSemantics(
@@ -430,7 +405,7 @@ class _MornyeModeButton extends ConsumerWidget {
                 ),
               MornyePlaybackButton(
                 key: ValueKey('desktop-player-${mode.name}'),
-                icon: icon,
+                icon: mornyeIconFor(icon),
                 tooltip: tooltip,
                 color: selected
                     ? colorScheme.primary
@@ -449,62 +424,41 @@ class _MornyeModeButton extends ConsumerWidget {
   }
 }
 
-/// Artwork, title and artist for the Material bar. The whole group opens
-/// Now Playing, like tapping the mobile mini player.
-class _TrackSummary extends StatelessWidget {
-  const _TrackSummary({required this.mediaItem});
+class _TitleAndArtist extends StatelessWidget {
+  const _TitleAndArtist({required this.mediaItem, this.twoLines = false});
 
+  /// Null shows that nothing plays.
   final MediaItem? mediaItem;
 
+  /// Shows what this computer follows in place of the artist, where a third
+  /// line has no room.
+  final bool twoLines;
+
   @override
   Widget build(BuildContext context) {
-    final item = mediaItem;
-    final colorScheme = Theme.of(context).colorScheme;
     final textTheme = Theme.of(context).textTheme;
-    final content = Row(
-      mainAxisSize: MainAxisSize.min,
-      children: [
-        _Artwork(mediaItem: item, size: 56, radius: 12),
-        const SizedBox(width: 12),
-        Flexible(
-          child: item == null
-              ? Text(
-                  context.l10n.desktopPlayerIdle,
-                  style: textTheme.titleSmall?.copyWith(
-                    color: colorScheme.onSurfaceVariant,
-                  ),
-                  maxLines: 1,
-                  overflow: TextOverflow.ellipsis,
-                )
-              : _TitleAndArtist(mediaItem: item),
+    final colorScheme = Theme.of(context).colorScheme;
+    final mediaItem = this.mediaItem;
+    final alignment = twoLines
+        ? AlignmentDirectional.centerStart
+        : AlignmentDirectional.topStart;
+    if (mediaItem == null) {
+      return PlayerTrackCrossfade(
+        trackKey: null,
+        alignment: alignment,
+        child: Text(
+          context.l10n.desktopPlayerIdle,
+          style: textTheme.titleSmall?.copyWith(
+            color: colorScheme.onSurfaceVariant,
+          ),
+          maxLines: 1,
+          overflow: TextOverflow.ellipsis,
         ),
-        const SizedBox(width: 8),
-      ],
-    );
-    if (item == null) return content;
-    final press = desktopRowInk(context);
-    return InkWell(
-      borderRadius: BorderRadius.circular(12),
-      onTap: _toggleNowPlaying,
-      splashFactory: press.splashFactory,
-      highlightColor: press.highlightColor,
-      child: Padding(padding: const EdgeInsets.all(4), child: content),
-    );
-  }
-}
-
-class _TitleAndArtist extends StatelessWidget {
-  const _TitleAndArtist({required this.mediaItem});
-
-  final MediaItem mediaItem;
-
-  @override
-  Widget build(BuildContext context) {
-    final textTheme = Theme.of(context).textTheme;
-    final colorScheme = Theme.of(context).colorScheme;
+      );
+    }
     return PlayerTrackCrossfade(
       trackKey: mediaItem.id,
-      alignment: AlignmentDirectional.topStart,
+      alignment: alignment,
       child: Column(
         mainAxisSize: MainAxisSize.min,
         crossAxisAlignment: CrossAxisAlignment.start,
@@ -517,14 +471,22 @@ class _TitleAndArtist extends StatelessWidget {
             overflow: TextOverflow.ellipsis,
           ),
           Consumer(
-            builder: (context, ref, _) => Text(
-              playerSubtitle(context, ref, mediaItem),
-              style: textTheme.bodySmall?.copyWith(
-                color: colorScheme.onSurfaceVariant,
-              ),
-              maxLines: 1,
-              overflow: TextOverflow.ellipsis,
-            ),
+            builder: (context, ref, _) =>
+                twoLines && ref.watch(activeRemotePlaybackProvider) != null
+                ? const SizedBox.shrink()
+                : _SleepPausedLine(
+                    paused:
+                        sleepFlowerLayout(context) &&
+                        ref.watch(playerPausedBySleepProvider),
+                    child: Text(
+                      playerSubtitle(context, ref, mediaItem),
+                      style: textTheme.bodySmall?.copyWith(
+                        color: colorScheme.onSurfaceVariant,
+                      ),
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                    ),
+                  ),
           ),
           // While the desktop follows a phone, the bar shows and drives it.
           LinkPlayingOnText(
@@ -534,6 +496,52 @@ class _TitleAndArtist extends StatelessWidget {
           ),
         ],
       ),
+    );
+  }
+}
+
+/// The artist, or that the sleep timer paused the music while it did.
+class _SleepPausedLine extends StatelessWidget {
+  const _SleepPausedLine({required this.paused, required this.child});
+
+  final bool paused;
+  final Widget child;
+
+  @override
+  Widget build(BuildContext context) {
+    final motion = AppMotion.effects(
+      context,
+      const AppMotionSpec(Duration.zero, Curves.linear),
+    );
+    final color = Theme.of(context).colorScheme.onSurfaceVariant;
+    return AnimatedSwitcher(
+      duration: motion.duration,
+      switchInCurve: motion.curve,
+      switchOutCurve: motion.leaving,
+      layoutBuilder: (current, previous) => Stack(
+        alignment: AlignmentDirectional.centerStart,
+        children: [...previous, ?current],
+      ),
+      child: !paused
+          ? child
+          : Row(
+              key: const ValueKey('desktop-player-sleep-paused'),
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                AppIcon(Icons.bedtime_outlined, size: 13, color: color),
+                const SizedBox(width: 5),
+                Flexible(
+                  child: Text(
+                    context.l10n.nowPlayingSleepTimerPaused,
+                    style: Theme.of(
+                      context,
+                    ).textTheme.bodySmall?.copyWith(color: color),
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                  ),
+                ),
+              ],
+            ),
     );
   }
 }
@@ -560,7 +568,11 @@ class _Artwork extends StatelessWidget {
         child: PlayerArtwork(
           artUri: mediaItem?.artUri?.toString(),
           colorScheme: Theme.of(context).colorScheme,
-          cacheWidth: (size * 2).round(),
+          // The decode a large cover falls back on until its own is there.
+          cacheWidth: math.max(
+            PlayerArtwork.miniCacheWidth,
+            (size * 2).round(),
+          ),
           iconSize: size * 0.4,
           crossfade: playerTrackChangeMotion(context),
         ),
@@ -569,8 +581,76 @@ class _Artwork extends StatelessWidget {
   }
 }
 
-/// Previous, play/pause and next. Material keeps the mini player's filled
-/// play button, round while paused and square while playing.
+/// What the transport's buttons show and do now. Talk skips by seconds on
+/// both sides of play; previous and next move to the slots around it.
+({
+  bool playing,
+  bool loading,
+  ({int back, int forward})? skip,
+  String playTooltip,
+  String previousTooltip,
+  String nextTooltip,
+  Widget? previousIcon,
+  Widget? nextIcon,
+  VoidCallback? onPlayPause,
+  VoidCallback? onPrevious,
+  VoidCallback? onNext,
+})
+_watchTransport(BuildContext context, WidgetRef ref, {required bool enabled}) {
+  final controller = ref.read(musicPlayerControllerProvider);
+  final playing = ref.watch(playbackPlayingProvider);
+  final loading = ref.watch(playbackControlsLoadingProvider);
+  final l10n = context.l10n;
+  final kind = ref.watch(playerMediaKindProvider);
+  final skip = kind.isSpoken ? watchSkipSeconds(ref) : null;
+  return (
+    playing: playing,
+    loading: loading,
+    skip: skip,
+    playTooltip: desktopTooltip(
+      context,
+      playing ? l10n.actionPause : l10n.tooltipPlay,
+      DesktopCommand.playPause,
+    ),
+    previousTooltip: skip != null
+        ? l10n.playerSkipBack(skip.back)
+        : desktopTooltip(
+            context,
+            playerPreviousTooltip(l10n, kind),
+            DesktopCommand.previous,
+          ),
+    nextTooltip: skip != null
+        ? l10n.playerSkipForward(skip.forward)
+        : desktopTooltip(
+            context,
+            playerNextTooltip(l10n, kind),
+            DesktopCommand.next,
+          ),
+    previousIcon: skip == null
+        ? null
+        : SkipSecondsIcon(seconds: skip.back, forward: false),
+    nextIcon: skip == null
+        ? null
+        : SkipSecondsIcon(seconds: skip.forward, forward: true),
+    onPlayPause: enabled && !loading
+        ? () => controller.togglePlayPause(playing)
+        : null,
+    onPrevious: !enabled
+        ? null
+        : skip != null
+        ? controller.skipBack
+        : controller.previous,
+    onNext: !enabled
+        ? null
+        : skip != null
+        ? controller.skipForward
+        : controller.next,
+  );
+}
+
+/// Previous, play/pause and next, for the Mornye capsule and the mini
+/// player. Material keeps the mini player's filled play button, round while
+/// paused and square while playing.
 class _Transport extends ConsumerWidget {
   const _Transport({required this.enabled});
 
@@ -584,47 +664,24 @@ class _Transport extends ConsumerWidget {
   );
 
   Widget _buildControls(BuildContext context, WidgetRef ref) {
-    final controller = ref.read(musicPlayerControllerProvider);
-    final isPlaying = ref.watch(playbackPlayingProvider);
-    final isLoading = ref.watch(playbackLoadingProvider);
     final colorScheme = Theme.of(context).colorScheme;
-    final l10n = context.l10n;
-    // Talk skips by seconds on both sides of play; previous and next move
-    // to the slots around the transport.
-    final kind = ref.watch(playerMediaKindProvider);
-    final skip = kind.isSpoken ? watchSkipSeconds(ref) : null;
-    final playTooltip = desktopTooltip(
+    final (
+      playing: isPlaying,
+      loading: isLoading,
+      :skip,
+      :playTooltip,
+      :previousTooltip,
+      :nextTooltip,
+      :previousIcon,
+      :nextIcon,
+      :onPlayPause,
+      :onPrevious,
+      :onNext,
+    ) = _watchTransport(
       context,
-      isPlaying ? l10n.actionPause : l10n.tooltipPlay,
-      DesktopCommand.playPause,
+      ref,
+      enabled: enabled,
     );
-    final previousTooltip = skip != null
-        ? l10n.playerSkipBack(skip.back)
-        : desktopTooltip(
-            context,
-            playerPreviousTooltip(l10n, kind),
-            DesktopCommand.previous,
-          );
-    final nextTooltip = skip != null
-        ? l10n.playerSkipForward(skip.forward)
-        : desktopTooltip(
-            context,
-            playerNextTooltip(l10n, kind),
-            DesktopCommand.next,
-          );
-    final onPlayPause = enabled && !isLoading
-        ? () => controller.togglePlayPause(isPlaying)
-        : null;
-    final VoidCallback? onPrevious = !enabled
-        ? null
-        : skip != null
-        ? controller.skipBack
-        : controller.previous;
-    final VoidCallback? onNext = !enabled
-        ? null
-        : skip != null
-        ? controller.skipForward
-        : controller.next;
 
     if (context.isMornye) {
       // The transport sizes its own buttons, not the capsule's 37pt ones.
@@ -699,12 +756,6 @@ class _Transport extends ConsumerWidget {
         ),
       );
     }
-    final previousIcon = skip == null
-        ? null
-        : SkipSecondsIcon(seconds: skip.back, forward: false);
-    final nextIcon = skip == null
-        ? null
-        : SkipSecondsIcon(seconds: skip.forward, forward: true);
     if (materialExpressiveEnabled(context)) {
       return SizedBox(
         width: 192,
@@ -822,93 +873,48 @@ class _KindStepButton extends ConsumerWidget {
   }
 }
 
-/// Elapsed time, seek track and duration. Watches the playback position on
-/// its own so the rest of the bar does not rebuild every tick.
-class _SeekRow extends ConsumerWidget {
-  const _SeekRow({required this.mediaItem, this.dense = false});
+/// The thin seek bar of the Mornye LCD and the mini player.
+class _SeekRow extends StatelessWidget {
+  const _SeekRow({required this.mediaItem});
 
   final MediaItem? mediaItem;
 
-  /// The Mornye LCD's thin bar with a small thumb.
-  final bool dense;
-
   // Time runs left to right in right-to-left layouts too.
   @override
-  Widget build(BuildContext context, WidgetRef ref) => RepaintBoundary(
+  Widget build(BuildContext context) => RepaintBoundary(
     child: Directionality(
       textDirection: TextDirection.ltr,
-      child: _buildRow(context, ref),
+      child: _buildRow(context),
     ),
   );
 
-  Widget _buildRow(BuildContext context, WidgetRef ref) {
+  Widget _buildRow(BuildContext context) {
     final item = mediaItem;
     final colorScheme = Theme.of(context).colorScheme;
     final mornye = context.isMornye;
     final kind = mediaKindOf(item);
     // A station has no length to seek in.
     // The LCD keeps its on-air line alone.
-    if (kind.isLive) {
-      if (dense) return const SizedBox.shrink();
-      return Center(child: PlayerLiveMark(color: colorScheme.onSurfaceVariant));
-    }
-    final clock = kind.isSpoken ? formatPlayerClock : formatClock;
-    final duration = item?.duration ?? Duration.zero;
-    final visible = TickerMode.valuesOf(context).enabled;
-    final position = item == null
-        ? Duration.zero
-        : (visible
-              ? ref.watch(playbackPositionProvider)
-              : ref.read(playbackPositionProvider));
-    final playing =
-        (visible
-            ? ref.watch(playbackPlayingProvider)
-            : ref.read(playbackPlayingProvider)) &&
-        !(visible
-            ? ref.watch(playbackLoadingProvider)
-            : ref.read(playbackLoadingProvider));
-    final timeStyle = Theme.of(context).textTheme.labelSmall?.copyWith(
-      color: colorScheme.onSurfaceVariant,
-      fontFeatures: const [FontFeature.tabularFigures()],
-    );
-    final elapsed = position.inSeconds.clamp(0, duration.inSeconds);
-    final slider = SliderTheme(
+    if (kind.isLive) return const SizedBox.shrink();
+    // Room for the bar alone; Now Playing shows the times.
+    return SliderTheme(
       data: SliderTheme.of(context).copyWith(
-        trackHeight: dense ? 3 : 4,
+        trackHeight: 3,
         activeTrackColor: mornye
             ? colorScheme.onSurface.withValues(alpha: 0.85)
             : colorScheme.primary,
         inactiveTrackColor: mornye
             ? colorScheme.onSurface.withValues(alpha: 0.16)
             : colorScheme.secondaryContainer,
-        thumbColor: dense ? colorScheme.onSurface : colorScheme.primary,
-        thumbShape: RoundSliderThumbShape(enabledThumbRadius: dense ? 4 : 6),
-        overlayShape: RoundSliderOverlayShape(overlayRadius: dense ? 8 : 12),
+        thumbColor: colorScheme.onSurface,
+        thumbShape: const RoundSliderThumbShape(enabledThumbRadius: 4),
+        overlayShape: const RoundSliderOverlayShape(overlayRadius: 8),
       ),
-      child: PlaybackSeekSlider(
-        key: ValueKey(item?.id),
-        position: position,
-        duration: duration,
-        playing: playing,
-        hairline: dense,
-        onSeek: ref.read(musicPlayerControllerProvider).seek,
+      child: playerSeekSlider(
+        mediaId: item?.id,
+        duration: item?.duration ?? Duration.zero,
+        hairline: true,
       ),
-    );
-    // The LCD has room for the bar alone; Now Playing shows the times.
-    if (dense) return slider;
-    return Row(
-      children: [
-        Text(clock(elapsed), style: timeStyle),
-        const SizedBox(width: 8),
-        Expanded(child: slider),
-        const SizedBox(width: 8),
-        Text(
-          mornye
-              ? '-${clock(duration.inSeconds - elapsed)}'
-              : clock(duration.inSeconds),
-          style: timeStyle,
-        ),
-      ],
     );
   }
 }
@@ -938,7 +944,13 @@ class _MornyeLcdState extends State<_MornyeLcd> {
   }
 
   @override
-  Widget build(BuildContext context) {
+  Widget build(BuildContext context) => PlayerTrackCrossfade(
+    // The first song fades in over the idle glyph.
+    trackKey: widget.mediaItem == null,
+    child: _content(context),
+  );
+
+  Widget _content(BuildContext context) {
     final item = widget.mediaItem;
     final colorScheme = Theme.of(context).colorScheme;
     if (item == null) {
@@ -1005,10 +1017,7 @@ class _MornyeLcdState extends State<_MornyeLcd> {
           right: 0,
           bottom: -1.5,
           height: 6,
-          child: OverflowBox(
-            maxHeight: 10,
-            child: _SeekRow(mediaItem: item, dense: true),
-          ),
+          child: OverflowBox(maxHeight: 10, child: _SeekRow(mediaItem: item)),
         ),
       ],
     );
@@ -1031,6 +1040,10 @@ class _MornyeLcdTrailing extends ConsumerStatefulWidget {
 
 class _MornyeLcdTrailingState extends ConsumerState<_MornyeLcdTrailing> {
   final _metadata = PlayerMetadataController();
+
+  /// The mark's word, kept from the last song until the next one's file is
+  /// read, so it does not blink between two lossless songs.
+  String? _lossless;
 
   @override
   void initState() {
@@ -1112,26 +1125,51 @@ class _MornyeLcdTrailingState extends ConsumerState<_MornyeLcdTrailing> {
           listenable: _metadata,
           builder: (context, _) {
             final word = _metadata.simpleQualityLabel;
-            if (word != simpleQualityLossless && word != simpleQualityHiRes) {
-              return const SizedBox.shrink();
+            if (word != null || !_metadata.loading) {
+              _lossless =
+                  word == simpleQualityLossless || word == simpleQualityHiRes
+                  ? word
+                  : null;
             }
-            final label = playerQualityBadgeLabel(word)!;
-            return Tooltip(
-              message: label,
-              excludeFromSemantics: true,
-              child: Semantics(
-                label: label,
-                child: Padding(
-                  // The top inset sets its ink 0.5pt lower, on the
-                  // reference's rows.
-                  padding: const EdgeInsetsDirectional.only(top: 1, end: 7.5),
-                  child: LosslessMark(
-                    key: const ValueKey('desktop-player-lossless'),
-                    size: 13,
-                    color: colorScheme.onSurface.withValues(alpha: 0.26),
-                  ),
+            final label = playerQualityBadgeLabel(_lossless);
+            final motion = playerTrackChangeMotion(context);
+            return AnimatedSwitcher(
+              duration: motion.duration,
+              switchInCurve: motion.curve,
+              switchOutCurve: motion.leaving,
+              transitionBuilder: (child, animation) => FadeTransition(
+                opacity: animation,
+                child: SizeTransition(
+                  axis: Axis.horizontal,
+                  alignment: AlignmentDirectional.centerEnd,
+                  sizeFactor: animation,
+                  child: child,
                 ),
               ),
+              child: label == null
+                  ? const SizedBox.shrink()
+                  : Tooltip(
+                      message: label,
+                      excludeFromSemantics: true,
+                      child: Semantics(
+                        label: label,
+                        child: Padding(
+                          // The top inset sets its ink 0.5pt lower, on the
+                          // reference's rows.
+                          padding: const EdgeInsetsDirectional.only(
+                            top: 1,
+                            end: 7.5,
+                          ),
+                          child: LosslessMark(
+                            key: const ValueKey('desktop-player-lossless'),
+                            size: 13,
+                            color: colorScheme.onSurface.withValues(
+                              alpha: 0.26,
+                            ),
+                          ),
+                        ),
+                      ),
+                    ),
             );
           },
         ),
@@ -1241,6 +1279,7 @@ class _MornyeLcdArtworkState extends State<_MornyeLcdArtwork> {
 
 /// The display's title and "artist · album" line, both left-aligned.
 /// A line too long for the capsule scrolls twice, then rests at its start.
+/// When Linux renders on the CPU, reveal the full text on hover instead.
 class _MornyeLcdLines extends ConsumerWidget {
   const _MornyeLcdLines({required this.mediaItem, required this.hovered});
 
@@ -1258,7 +1297,17 @@ class _MornyeLcdLines extends ConsumerWidget {
             mediaItem.album,
           ].where((part) => part != null && part.trim().isNotEmpty).join(' · ')
         : playerSubtitle(context, ref, mediaItem);
-    final playing = ref.watch(playbackPlayingProvider);
+    final software = desktopSoftwareRenderingFor(context);
+    final playing = !software && ref.watch(playbackPlayingProvider);
+    Widget line(String text, {required Widget child}) => software
+        ? Tooltip(message: text, excludeFromSemantics: true, child: child)
+        : OverflowMarquee(
+            resetKey: (mediaItem.id, text),
+            playing: playing,
+            maxCycles: 2,
+            child: child,
+          );
+
     final style = textTheme.bodyMedium?.copyWith(fontSize: 13, height: 1.25);
     return PlayerTrackCrossfade(
       trackKey: mediaItem.id,
@@ -1270,10 +1319,8 @@ class _MornyeLcdLines extends ConsumerWidget {
             mainAxisSize: MainAxisSize.min,
             children: [
               Flexible(
-                child: OverflowMarquee(
-                  resetKey: (mediaItem.id, mediaItem.title),
-                  playing: playing,
-                  maxCycles: 2,
+                child: line(
+                  mediaItem.title,
                   child: ExplicitTrackTitle(
                     title: mediaItem.title,
                     explicit:
@@ -1309,10 +1356,8 @@ class _MornyeLcdLines extends ConsumerWidget {
               glyphSize: 12,
             )
           else if (subtitle.isNotEmpty)
-            OverflowMarquee(
-              resetKey: (mediaItem.id, subtitle),
-              playing: playing,
-              maxCycles: 2,
+            line(
+              subtitle,
               child: Text(
                 subtitle,
                 // As white as the title, as the reference app's measures.
@@ -1337,185 +1382,104 @@ class _MornyeLcdFavorite extends ConsumerWidget {
   final ValueListenable<bool> hovered;
 
   @override
-  Widget build(BuildContext context, WidgetRef ref) {
-    final loved = watchPlayerItemLoved(ref, mediaItem);
-    final l10n = context.l10n;
-    return ValueListenableBuilder<bool>(
-      valueListenable: hovered,
-      builder: (context, hovered, _) {
-        if (!hovered && !loved) return const SizedBox.shrink();
-        return Semantics(
-          button: true,
-          toggled: loved,
-          label: loved
-              ? l10n.trackOptionRemoveFromLoved
-              : l10n.trackOptionAddToLoved,
-          excludeSemantics: true,
-          child: GestureDetector(
-            key: const ValueKey('desktop-player-favorite'),
-            behavior: HitTestBehavior.opaque,
-            onTap: () => togglePlayerItemLoved(context, ref, mediaItem),
-            child: Padding(
-              // Measured: 10pt of ink, 4pt after the title's, its foot on
-              // the baseline.
-              padding: const EdgeInsetsDirectional.only(start: 3.5),
-              child: Icon(
-                loved ? CupertinoIcons.star_fill : CupertinoIcons.star,
-                size: 11,
-                color: Theme.of(
-                  context,
-                ).colorScheme.onSurface.withValues(alpha: 0.25),
+  Widget build(BuildContext context, WidgetRef ref) => PlayerItemLoved(
+    item: mediaItem,
+    builder: (context, loved) {
+      final l10n = context.l10n;
+      return ValueListenableBuilder<bool>(
+        valueListenable: hovered,
+        builder: (context, hovered, _) {
+          if (!hovered && !loved) return const SizedBox.shrink();
+          return Semantics(
+            button: true,
+            toggled: loved,
+            label: loved
+                ? l10n.trackOptionRemoveFromLoved
+                : l10n.trackOptionAddToLoved,
+            excludeSemantics: true,
+            child: GestureDetector(
+              key: const ValueKey('desktop-player-favorite'),
+              behavior: HitTestBehavior.opaque,
+              onTap: () => togglePlayerItemLoved(context, ref, mediaItem),
+              child: Padding(
+                // Measured: 10pt of ink, 4pt after the title's, its foot on
+                // the baseline.
+                padding: const EdgeInsetsDirectional.only(start: 3.5),
+                child: Icon(
+                  loved ? CupertinoIcons.star_fill : CupertinoIcons.star,
+                  size: 11,
+                  color: Theme.of(
+                    context,
+                  ).colorScheme.onSurface.withValues(alpha: 0.25),
+                ),
               ),
             ),
-          ),
-        );
-      },
-    );
-  }
+          );
+        },
+      );
+    },
+  );
 }
 
-/// Lyrics and Up Next, which toggle the trailing inspector, downloads, and
-/// volume. Material fills its third of the bar, with phones and downloads
-/// after Up Next and then the volume slider, and paused local playback adds
-/// a dismiss button. The Mornye capsule, as the reference app's, has only
-/// phones, lyrics, Up Next and a volume button whose slider grows in a pill
-/// over lyrics and Up Next; downloads, the mini player, dismiss and Cast are
-/// in the LCD's More.
+/// The Mornye capsule's trailing controls: phones,
+/// lyrics, Up Next and a volume button whose slider grows in a pill over
+/// lyrics and Up Next; downloads, the mini player, dismiss and Cast are in
+/// the LCD's More.
 /// The phones button shows only while a phone is connected over Mornye Link.
 class _TrailingControls extends ConsumerWidget {
-  const _TrailingControls({required this.enabled, this.appTheme});
-
-  /// Narrowest room in which the Material bar keeps its volume slider.
-  static const double _materialVolumeMinWidth = 140;
-
-  /// Space between the Material bar's button groups.
-  static const double _groupGap = 8;
+  const _TrailingControls({required this.enabled});
 
   final bool enabled;
 
-  /// The Material bar's app theme, for the downloads button and popover.
-  final ThemeData? appTheme;
-
   @override
-  Widget build(BuildContext context, WidgetRef ref) {
-    if (!context.isMornye) {
-      return _buildMaterial(
-        context,
-        ref,
-        enabled && _canDismissDesktopPlayer(ref),
-      );
-    }
-    return Row(
-      mainAxisSize: MainAxisSize.min,
-      children: [
-        const DesktopLinkDevicesButton(),
-        _MornyeVolume(
-          covered: ValueListenableBuilder<DesktopInspectorPanel?>(
-            valueListenable: desktopInspectorPanel,
-            builder: (context, panel, _) => Row(
-              mainAxisSize: MainAxisSize.min,
-              children: _inspectorToggles(
-                context,
-                panel,
-                lyrics: ref.watch(playerMediaKindProvider).isSong,
-              ),
+  Widget build(BuildContext context, WidgetRef ref) => Row(
+    mainAxisSize: MainAxisSize.min,
+    children: [
+      const DesktopLinkDevicesButton(),
+      _MornyeVolume(
+        covered: ValueListenableBuilder<DesktopInspectorPanel?>(
+          valueListenable: desktopInspectorPanel,
+          builder: (context, panel, _) => Row(
+            mainAxisSize: MainAxisSize.min,
+            children: _inspectorToggles(
+              context,
+              panel,
+              kind: ref.watch(playerMediaKindProvider),
+              enabled: enabled,
             ),
           ),
         ),
-      ],
-    );
-  }
-
-  /// Material joins the controls into one connected M3E button group, then
-  /// the volume slider and dismiss on its own. A narrow window drops the
-  /// slider first, then Cast; the volume shortcuts still work.
-  Widget _buildMaterial(BuildContext context, WidgetRef ref, bool canDismiss) {
-    final colorScheme = Theme.of(context).colorScheme;
-    final appTheme = this.appTheme ?? Theme.of(context);
-    final link = ref.watch(linkDevicesAvailableProvider);
-    final lyrics = ref.watch(playerMediaKindProvider).isSong;
-    final buttons =
-        (lyrics ? 3 : 2) +
-        (desktopMiniPlayerSupported ? 1 : 0) +
-        (link ? 1 : 0);
-    Widget group(bool cast) => ValueListenableBuilder<DesktopInspectorPanel?>(
-      valueListenable: desktopInspectorPanel,
-      builder: (context, panel, _) => ConnectedIconButtons(
-        colorScheme: colorScheme,
-        children: [
-          ..._inspectorToggles(context, panel, lyrics: lyrics),
-          if (desktopMiniPlayerSupported) _miniPlayerButton(context),
-          // The menus and sheets these open keep the app scheme.
-          if (link)
-            Theme(data: appTheme, child: const DesktopLinkDevicesButton()),
-          Theme(data: appTheme, child: const DesktopDownloadsButton()),
-          if (cast) Theme(data: appTheme, child: const DesktopCastButton()),
-        ],
       ),
-    );
-    // Kept across resize frames, which only build the row around them again.
-    Widget? withCast;
-    Widget? withoutCast;
-    Widget? volume;
-    final dismiss = canDismiss
-        ? ConnectedIconButtons(
-            colorScheme: colorScheme,
-            children: [_dismissButton(context, ref)],
-          )
-        : null;
-    return LayoutBuilder(
-      builder: (context, constraints) {
-        double width(int count) => ConnectedIconButtons.widthOf(context, count);
-        final fixed = width(buttons) + (canDismiss ? _groupGap + width(1) : 0);
-        final castCost = width(buttons + 1) - width(buttons);
-        final cast = constraints.maxWidth - fixed >= castCost;
-        final slider =
-            constraints.maxWidth - fixed - (cast ? castCost : 0) >=
-            _groupGap + _materialVolumeMinWidth;
-        return Row(
-          mainAxisAlignment: MainAxisAlignment.end,
-          children: [
-            cast ? withCast ??= group(true) : withoutCast ??= group(false),
-            if (slider) ...[
-              const SizedBox(width: _groupGap),
-              Flexible(
-                child: ConstrainedBox(
-                  constraints: const BoxConstraints(maxWidth: 220),
-                  child: volume ??= PlayerVolumeControl(
-                    foreground: colorScheme.onSurface,
-                  ),
-                ),
-              ),
-            ],
-            if (dismiss != null) ...[const SizedBox(width: _groupGap), dismiss],
-          ],
-        );
-      },
-    );
-  }
+    ],
+  );
+}
 
-  List<Widget> _inspectorToggles(
-    BuildContext context,
-    DesktopInspectorPanel? panel, {
-    required bool lyrics,
-  }) {
-    final mornye = context.isMornye;
-    final l10n = context.l10n;
-    return [
-      // A station or talk has no lyrics.
-      if (lyrics)
-        _InspectorToggle(
-          key: const ValueKey('desktop-player-lyrics'),
-          panel: DesktopInspectorPanel.lyrics,
-          selected: panel == DesktopInspectorPanel.lyrics,
-          enabled: enabled,
-          tooltip: desktopTooltip(
-            context,
-            l10n.nowPlayingTabLyrics,
-            DesktopCommand.lyrics,
-          ),
-          icon: mornye ? CupertinoIcons.quote_bubble : Icons.lyrics_outlined,
+/// Lyrics and Up Next, which toggle the trailing inspector.
+List<Widget> _inspectorToggles(
+  BuildContext context,
+  DesktopInspectorPanel? panel, {
+  required MediaKind kind,
+  required bool enabled,
+  bool lyrics = true,
+  bool upNext = true,
+}) {
+  final mornye = context.isMornye;
+  final l10n = context.l10n;
+  return [
+    if (!kind.isLive && lyrics)
+      _InspectorToggle(
+        key: const ValueKey('desktop-player-lyrics'),
+        panel: DesktopInspectorPanel.lyrics,
+        selected: panel == DesktopInspectorPanel.lyrics,
+        enabled: enabled,
+        tooltip: desktopTooltip(
+          context,
+          kind.isSpoken ? l10n.nowPlayingTranscript : l10n.nowPlayingTabLyrics,
+          DesktopCommand.lyrics,
         ),
+        icon: mornye ? CupertinoIcons.quote_bubble : Icons.lyrics_outlined,
+      ),
+    if (upNext)
       _InspectorToggle(
         key: const ValueKey('desktop-player-up-next'),
         panel: DesktopInspectorPanel.upNext,
@@ -1528,26 +1492,219 @@ class _TrailingControls extends ConsumerWidget {
         ),
         icon: mornye ? CupertinoIcons.list_bullet : Icons.queue_music,
       ),
+  ];
+}
+
+/// What the Material island's More menu can hold, in the menu's order.
+enum _BarExtra {
+  shuffle,
+  repeat,
+  stepPrevious,
+  stepNext,
+  lyrics,
+  upNext,
+  sleep,
+  miniPlayer,
+  design,
+  link,
+  downloads,
+  airPlay,
+  cast,
+  dismiss,
+}
+
+/// The Material island's More button, for the rarer controls and the ones a
+/// narrow window has no room for. The menu reads their state as it opens.
+class _BarMoreButton extends ConsumerWidget {
+  const _BarMoreButton({
+    required this.extras,
+    required this.enabled,
+    required this.color,
+    required this.airPlay,
+    required this.onMenu,
+  });
+
+  final List<_BarExtra> extras;
+
+  /// Opens the AirPlay speakers over this button.
+  final DesktopAirPlayMenu airPlay;
+
+  /// Whether a song is loaded, which the playback controls need.
+  final bool enabled;
+
+  /// The glyph's colour; the menu takes the theme around the button.
+  final Color color;
+
+  /// Called as the menu opens and closes.
+  final ValueChanged<bool> onMenu;
+
+  @override
+  Widget build(BuildContext context, WidgetRef ref) => AppIconButton(
+    key: const ValueKey('desktop-player-more'),
+    tooltip: MaterialLocalizations.of(context).moreButtonTooltip,
+    color: color,
+    iconSize: 22,
+    icon: const AppIcon(Icons.more_vert),
+    onPressed: () => _open(context, ref),
+  );
+
+  Future<void> _open(BuildContext context, WidgetRef ref) async {
+    final l10n = context.l10n;
+    final kind = ref.read(playerMediaKindProvider);
+    final state = ref.read(playbackStateProvider).value;
+    final shuffle = state?.shuffleMode == AudioServiceShuffleMode.all;
+    final repeat = state?.repeatMode ?? AudioServiceRepeatMode.none;
+    final chapters = ref.read(playerChaptersProvider).isNotEmpty;
+    final panel = desktopInspectorPanel.value;
+    final cast = CastOutput.instance;
+    // Toggles show a check while on.
+    AppMenuItem<_BarExtra> item(
+      _BarExtra extra,
+      String label,
+      IconData icon, {
+      String? subtitle,
+      bool on = false,
+    }) => AppMenuItem(
+      value: extra,
+      label: label,
+      subtitle: subtitle,
+      leading: AppIcon(icon),
+      selected: on ? true : null,
+    );
+    final items = [
+      for (final extra in extras)
+        ?switch (extra) {
+          _BarExtra.shuffle when enabled => item(
+            extra,
+            l10n.actionShuffle,
+            Icons.shuffle,
+            on: shuffle,
+          ),
+          _BarExtra.repeat when enabled => item(
+            extra,
+            switch (repeat) {
+              AudioServiceRepeatMode.one => l10n.nowPlayingRepeatOne,
+              AudioServiceRepeatMode.none => l10n.nowPlayingRepeatOff,
+              _ => l10n.nowPlayingRepeatAll,
+            },
+            repeat == AudioServiceRepeatMode.one
+                ? Icons.repeat_one
+                : Icons.repeat,
+            on: repeat != AudioServiceRepeatMode.none,
+          ),
+          _BarExtra.stepPrevious when enabled => item(
+            extra,
+            playerPreviousTooltip(l10n, kind, chapters: chapters),
+            Icons.skip_previous,
+          ),
+          _BarExtra.stepNext when enabled => item(
+            extra,
+            playerNextTooltip(l10n, kind, chapters: chapters),
+            Icons.skip_next,
+          ),
+          _BarExtra.lyrics
+              when enabled || panel == DesktopInspectorPanel.lyrics =>
+            item(
+              extra,
+              kind.isSpoken
+                  ? l10n.nowPlayingTranscript
+                  : l10n.nowPlayingTabLyrics,
+              Icons.lyrics_outlined,
+              on: panel == DesktopInspectorPanel.lyrics,
+            ),
+          _BarExtra.upNext
+              when enabled || panel == DesktopInspectorPanel.upNext =>
+            item(
+              extra,
+              l10n.nowPlayingUpNext,
+              Icons.queue_music,
+              on: panel == DesktopInspectorPanel.upNext,
+            ),
+          _BarExtra.sleep when ref.read(sleepTimerAvailableProvider) => item(
+            extra,
+            l10n.nowPlayingSleepTimer,
+            Icons.bedtime_outlined,
+            subtitle: playerSleepTimerSubtitle(
+              context,
+              ref.read(musicPlayerControllerProvider),
+              kind: kind,
+            ),
+          ),
+          _BarExtra.miniPlayer => item(
+            extra,
+            l10n.desktopMenuMiniPlayer,
+            Icons.picture_in_picture_alt_outlined,
+          ),
+          _BarExtra.design => item(
+            extra,
+            l10n.playerLookDesign,
+            Icons.palette_outlined,
+          ),
+          _BarExtra.link => item(extra, l10n.linkDevicesTitle, Icons.phonelink),
+          _BarExtra.downloads => item(
+            extra,
+            l10n.libraryDownloads,
+            Icons.download_rounded,
+          ),
+          _BarExtra.airPlay => AppMenuItem(
+            value: extra,
+            label: desktopAirPlayLabel,
+            leading: const OutputWavesGlyph(),
+          ),
+          _BarExtra.cast => item(
+            extra,
+            cast.connected
+                ? cast.deviceName ?? l10n.audioOutputCast
+                : l10n.audioOutputCast,
+            cast.connected ? Icons.cast_connected : Icons.cast,
+          ),
+          _BarExtra.dismiss => item(extra, l10n.actionDismiss, Icons.close),
+          _ => null,
+        },
     ];
+    onMenu(true);
+    final picked = await showAppMenuPopup<_BarExtra>(
+      context: context,
+      items: items,
+      preferAbove: true,
+    ).whenComplete(() => onMenu(false));
+    if (picked == null || !context.mounted) return;
+    final controller = ref.read(musicPlayerControllerProvider);
+    switch (picked) {
+      case _BarExtra.shuffle:
+        controller.setShuffle(!shuffle);
+      case _BarExtra.repeat:
+        controller.setRepeatMode(switch (repeat) {
+          AudioServiceRepeatMode.none => AudioServiceRepeatMode.all,
+          AudioServiceRepeatMode.all => AudioServiceRepeatMode.one,
+          _ => AudioServiceRepeatMode.none,
+        });
+      case _BarExtra.stepPrevious:
+        controller.previous();
+      case _BarExtra.stepNext:
+        controller.next();
+      case _BarExtra.lyrics:
+        toggleDesktopInspector(DesktopInspectorPanel.lyrics);
+      case _BarExtra.upNext:
+        toggleDesktopInspector(DesktopInspectorPanel.upNext);
+      case _BarExtra.sleep:
+        desktopSleepCard.value = SleepCardOrigin.more;
+      case _BarExtra.miniPlayer:
+        toggleDesktopMiniPlayer();
+      case _BarExtra.design:
+        openPlayerLooks(context);
+      case _BarExtra.link:
+        showDesktopLinkDevicesSheet(context);
+      case _BarExtra.downloads:
+        showDesktopDownloads();
+      case _BarExtra.airPlay:
+        airPlay.open();
+      case _BarExtra.cast:
+        showCastDevicePicker(context, output: cast);
+      case _BarExtra.dismiss:
+        _dismissDesktopPlayer(ref);
+    }
   }
-
-  Widget _miniPlayerButton(BuildContext context) => AppIconButton(
-    key: const ValueKey('desktop-player-mini'),
-    tooltip: desktopTooltip(
-      context,
-      context.l10n.desktopMenuMiniPlayer,
-      DesktopCommand.miniPlayer,
-    ),
-    icon: const AppIcon(Icons.picture_in_picture_alt_outlined),
-    onPressed: toggleDesktopMiniPlayer,
-  );
-
-  Widget _dismissButton(BuildContext context, WidgetRef ref) => AppIconButton(
-    key: const ValueKey('desktop-player-dismiss'),
-    tooltip: context.l10n.actionDismiss,
-    icon: const AppIcon.adaptive(Icons.close),
-    onPressed: () => _dismissDesktopPlayer(ref),
-  );
 }
 
 /// Whether the bar offers to dismiss: local playback that is paused.
@@ -1558,14 +1715,16 @@ bool _canDismissDesktopPlayer(WidgetRef ref) =>
 
 /// Ends paused playback and hides the bar with its panels.
 Future<void> _dismissDesktopPlayer(WidgetRef ref) async {
-  await ref.read(musicPlayerControllerProvider).dismiss();
+  final controller = ref.read(musicPlayerControllerProvider);
+  // Set first: the bar leaves with its song, not after it.
   desktopPlayerDismissed.value = true;
+  await controller.dismiss();
   desktopInspectorPanel.value = null;
   closeDesktopNowPlaying();
 }
 
-/// The level the capsule's speaker muted; unmuting restores it.
-double? _volumeBeforeMute;
+/// The volume the capsule's speaker muted and its level; unmuting restores it.
+({DesktopVolume volume, double level})? _volumeBeforeMute;
 
 /// An exponential ease-out with a 67 ms time constant over 400 ms, fitted
 /// to the reference app's volume pill at 60 fps.
@@ -1660,17 +1819,19 @@ class _MornyeVolumeState extends ConsumerState<_MornyeVolume>
 
   /// A level raised since the mute counts as unmuted.
   void _toggleMute() {
-    final write = ref.read(systemVolumeWriterProvider);
+    final volume = ref.read(desktopVolumeProvider);
     final muted = _volumeBeforeMute;
-    if (muted != null && playbackOutputVolume.value <= 0) {
+    final level = volume.level ?? 0;
+    if (muted != null &&
+        identical(muted.volume.remote, volume.remote) &&
+        level <= 0) {
       _volumeBeforeMute = null;
-      unawaited(write(muted));
+      unawaited(volume.set(muted.level));
       return;
     }
-    final level = playbackOutputVolume.value;
     if (level <= 0) return;
-    _volumeBeforeMute = level;
-    unawaited(write(0));
+    _volumeBeforeMute = (volume: volume, level: level);
+    unawaited(volume.set(0));
   }
 
   @override
@@ -1809,16 +1970,20 @@ class _MornyeVolumeState extends ConsumerState<_MornyeVolume>
   );
 
   Widget _speaker(ColorScheme colorScheme) {
+    final remote = ref.watch(
+      desktopVolumeProvider.select((volume) => volume.remote != null),
+    );
+    IconData glyph(AsyncValue<double> state) => switch (state.value) {
+      null => CupertinoIcons.speaker_2_fill,
+      <= 0 => CupertinoIcons.speaker_slash_fill,
+      < 0.34 => CupertinoIcons.speaker_1_fill,
+      < 0.67 => CupertinoIcons.speaker_2_fill,
+      _ => CupertinoIcons.speaker_3_fill,
+    };
     final icon = ref.watch(
-      systemVolumeProvider.select(
-        (state) => switch (state.value) {
-          null => CupertinoIcons.speaker_2_fill,
-          <= 0 => CupertinoIcons.speaker_slash_fill,
-          < 0.34 => CupertinoIcons.speaker_1_fill,
-          < 0.67 => CupertinoIcons.speaker_2_fill,
-          _ => CupertinoIcons.speaker_3_fill,
-        },
-      ),
+      remote
+          ? activeRemoteVolumeProvider.select(glyph)
+          : systemVolumeProvider.select(glyph),
     );
     final cast = _cast;
     return Listener(
@@ -1955,11 +2120,11 @@ class _InspectorToggle extends StatelessWidget {
         ),
       );
     }
-    // In Material the button is a group segment that fills and rounds
-    // fully while its panel is open.
     return AppIconButton(
       tooltip: tooltip,
       isSelected: selected,
+      color: selected ? colorScheme.primary : colorScheme.onSurfaceVariant,
+      iconSize: 22,
       icon: AppIcon(icon),
       onPressed: onPressed,
     );

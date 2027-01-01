@@ -105,7 +105,10 @@ void main() {
         debugDesktopPlatformOverride = desktop;
         await open(tester, mornye: true);
         expect(find.byType(MornyePlayerDetailsSheet), findsOneWidget);
-        expect(find.byType(AppBottomSheet), findsNothing);
+        expect(
+          find.byType(AppBottomSheet),
+          desktop ? findsNothing : findsOneWidget,
+        );
         // A computer's panel has no handle: gray labels in a column before
         // the values and a Done capsule.
         expect(
@@ -133,6 +136,40 @@ void main() {
     );
   }
 
+  testWidgets('the Mornye sheet groups the facts and names the song once', (
+    tester,
+  ) async {
+    debugDesktopPlatformOverride = false;
+    await open(
+      tester,
+      mornye: true,
+      item: _item.copyWith(
+        extras: {
+          ..._item.extras!,
+          'format': 'flac',
+          'sample_rate': 96000,
+          'bit_depth': 24,
+        },
+      ),
+    );
+    expect(find.text('Metadata'), findsOneWidget);
+    expect(find.text('Audio'), findsOneWidget);
+    // No release facts, so no empty Release group.
+    expect(find.text('Release'), findsNothing);
+    // The header says these two.
+    expect(find.text('A song'), findsOneWidget);
+    expect(find.text('An artist'), findsOneWidget);
+    // A short value shares its label's line, at the group's end.
+    final value = find.text('An album');
+    final row = find.ancestor(
+      of: value,
+      matching: find.byType(MornyeMetadataRow),
+    );
+    expect(tester.getTopRight(value).dx, tester.getTopRight(row).dx);
+    expect(tester.getSize(row).height, lessThan(56));
+    expect(tester.takeException(), isNull);
+  });
+
   testWidgets('the Material sheet ends at its last row', (tester) async {
     await open(tester, mornye: false);
     final list = find.byType(ListView);
@@ -150,6 +187,46 @@ void main() {
       lessThan(48),
     );
   });
+
+  for (final device in ['phone', 'tablet', 'computer']) {
+    testWidgets('a Material $device groups the facts under quiet labels', (
+      tester,
+    ) async {
+      tester.view
+        ..physicalSize = device == 'phone'
+            ? const Size(1080, 2340)
+            : const Size(2560, 1600)
+        ..devicePixelRatio = device == 'phone' ? 2.75 : 2;
+      addTearDown(tester.view.reset);
+      debugDesktopPlatformOverride = device == 'computer';
+      await open(
+        tester,
+        mornye: false,
+        item: _item.copyWith(
+          extras: {
+            ..._item.extras!,
+            'format': 'flac',
+            'sample_rate': 96000,
+            'bit_depth': 24,
+          },
+        ),
+      );
+      expect(find.text('Metadata'), findsOneWidget);
+      expect(find.text('Audio'), findsOneWidget);
+      // No release facts, so no empty Release group.
+      expect(find.text('Release'), findsNothing);
+      expect(
+        tester.getTopLeft(find.text('Metadata')).dy,
+        lessThan(tester.getTopLeft(find.text('An album')).dy),
+      );
+      expect(
+        tester.getTopLeft(find.text('Audio')).dy,
+        greaterThan(tester.getTopLeft(find.text('An album')).dy),
+      );
+      expect(find.text('An album'), findsOneWidget);
+      expect(tester.takeException(), isNull);
+    });
+  }
 
   for (final desktop in [false, true]) {
     testWidgets('the Mornye ${desktop ? 'dialog' : 'sheet'} ends at its '

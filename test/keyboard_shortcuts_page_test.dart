@@ -1,3 +1,4 @@
+import 'package:flutter/services.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -5,9 +6,15 @@ import 'package:mornye/l10n/app_localizations.dart';
 import 'package:mornye/models/settings.dart';
 import 'package:mornye/providers/settings_provider.dart';
 import 'package:mornye/screens/settings/keyboard_shortcuts_page.dart';
+import 'package:mornye/services/linux_global_shortcuts.dart';
 import 'package:mornye/theme/app_theme.dart';
 import 'package:mornye/theme/mornye_theme.dart';
+import 'package:mornye/utils/desktop_platform.dart';
 import 'package:mornye/widgets/desktop/desktop_commands.dart';
+import 'package:mornye/widgets/settings_group.dart';
+import 'package:shared_preferences/shared_preferences.dart';
+
+import 'support/scroll_rebuilds.dart';
 
 class _Settings extends SettingsNotifier {
   @override
@@ -20,6 +27,165 @@ class _ExternalSettings extends SettingsNotifier {
 }
 
 void main() {
+  test('Wayland suggestions use XDG modifiers and key names', () {
+    expect(
+      LinuxGlobalShortcuts.trigger(
+        const SingleActivator(
+          LogicalKeyboardKey.arrowLeft,
+          control: true,
+          alt: true,
+        ),
+      ),
+      'CTRL+ALT+Left',
+    );
+    expect(
+      LinuxGlobalShortcuts.trigger(
+        const SingleActivator(LogicalKeyboardKey.keyL, shift: true, meta: true),
+      ),
+      'SHIFT+LOGO+l',
+    );
+  });
+
+  testWidgets('shortcut controls stay built on scroll and follow pane width', (
+    tester,
+  ) async {
+    debugDesktopPlatformOverride = true;
+    addTearDown(() => debugDesktopPlatformOverride = null);
+    tester.view.physicalSize = const Size(1600, 600);
+    tester.view.devicePixelRatio = 1;
+    addTearDown(tester.view.reset);
+    await tester.pumpWidget(
+      ProviderScope(
+        overrides: [settingsProvider.overrideWith(_Settings.new)],
+        child: MaterialApp(
+          theme: AppTheme.light(),
+          localizationsDelegates: AppLocalizations.localizationsDelegates,
+          supportedLocales: AppLocalizations.supportedLocales,
+          home: const KeyboardShortcutsPage(platform: TargetPlatform.windows),
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+    final choice = find.byType(SettingsSegmentedChoice<bool>);
+    await expectStableWidgetsWhileScrolling(tester, [choice]);
+
+    final left = tester.getTopLeft(choice).dx;
+    tester.view.physicalSize = const Size(800, 600);
+    await tester.pump();
+    expect(tester.getTopLeft(choice).dx, lessThan(left));
+  });
+
+  testWidgets('record, clear, restore and reset a local binding', (
+    tester,
+  ) async {
+    SharedPreferences.setMockInitialValues({});
+    final prefs = await SharedPreferences.getInstance();
+    tester.view.physicalSize = const Size(1200, 2800);
+    tester.view.devicePixelRatio = 1;
+    addTearDown(tester.view.reset);
+    addTearDown(() async {
+      await prefs.clear();
+      desktopBindings.restore(prefs);
+    });
+    await tester.pumpWidget(
+      ProviderScope(
+        overrides: [settingsProvider.overrideWith(_Settings.new)],
+        child: MaterialApp(
+          theme: MornyeTheme.build(Brightness.light),
+          localizationsDelegates: AppLocalizations.localizationsDelegates,
+          supportedLocales: AppLocalizations.supportedLocales,
+          home: const KeyboardShortcutsPage(platform: TargetPlatform.windows),
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+    Future<void> tap(String text) async {
+      await tester.tap(find.text(text));
+      await tester.pumpAndSettle();
+    }
+
+    await tap('Play/Pause');
+    await tester.sendKeyEvent(LogicalKeyboardKey.f7);
+    await tester.pumpAndSettle();
+    await tap('Save');
+    const action = DesktopCommand.playPause;
+    expect(desktopCommandShortcut(action)?.trigger, LogicalKeyboardKey.f7);
+    expect(desktopBindings.recording, isFalse);
+    await tap('Play/Pause');
+    await tap('Clear');
+    expect(desktopCommandShortcut(action), isNull);
+    desktopBindings.restore(prefs);
+    expect(desktopCommandShortcut(action), isNull);
+    await tester.pumpAndSettle();
+    await tap('Play/Pause');
+    await tap('Reset');
+    expect(desktopCommandShortcut(action)?.trigger, LogicalKeyboardKey.space);
+    await tap('Global hotkeys');
+    expect(
+      find.text('Unassigned'),
+      findsNWidgets(desktopPlayerCommands.length),
+    );
+    await tap('Play/Pause');
+    await tester.sendKeyEvent(LogicalKeyboardKey.escape);
+    await tester.pumpAndSettle();
+    expect(desktopBindings.recording, isFalse);
+    expect(desktopBindings.globalKey(action), isNull);
+  });
+
+  for (final mornye in [false, true]) {
+    testWidgets('Tab reaches the buttons of the recorder ($mornye)', (
+      tester,
+    ) async {
+      debugDesktopPlatformOverride = true;
+      addTearDown(() => debugDesktopPlatformOverride = null);
+      SharedPreferences.setMockInitialValues({});
+      final prefs = await SharedPreferences.getInstance();
+      tester.view.physicalSize = const Size(1200, 2800);
+      tester.view.devicePixelRatio = 1;
+      addTearDown(tester.view.reset);
+      addTearDown(() async {
+        await prefs.clear();
+        desktopBindings.restore(prefs);
+      });
+      await tester.pumpWidget(
+        ProviderScope(
+          overrides: [settingsProvider.overrideWith(_Settings.new)],
+          child: MaterialApp(
+            theme: mornye
+                ? MornyeTheme.build(Brightness.light)
+                : AppTheme.light(),
+            localizationsDelegates: AppLocalizations.localizationsDelegates,
+            supportedLocales: AppLocalizations.supportedLocales,
+            home: const KeyboardShortcutsPage(platform: TargetPlatform.windows),
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('Play/Pause'));
+      await tester.pumpAndSettle();
+      bool onClear() {
+        final focus = FocusManager.instance.primaryFocus?.context;
+        if (focus == null) return false;
+        final texts = find.descendant(
+          of: find.byElementPredicate((e) => e == focus),
+          matching: find.byType(Text),
+        );
+        return texts.evaluate().length == 1 &&
+            tester.widget<Text>(texts).data == 'Clear';
+      }
+
+      for (var i = 0; i < 6 && !onClear(); i++) {
+        await tester.sendKeyEvent(LogicalKeyboardKey.tab);
+        await tester.pump();
+      }
+      expect(onClear(), isTrue);
+      await tester.sendKeyEvent(LogicalKeyboardKey.space);
+      await tester.pumpAndSettle();
+      expect(find.text('Clear'), findsNothing);
+      expect(desktopCommandShortcut(DesktopCommand.playPause), isNull);
+    });
+  }
+
   testWidgets('another app leaves out the keys of the player', (tester) async {
     tester.view.physicalSize = const Size(1200, 3000);
     tester.view.devicePixelRatio = 1;
@@ -81,6 +247,7 @@ void main() {
           showStore: const AppSettings().showExtensionStore,
           showRadio: const AppSettings().showsRadioTab,
         ).length;
+        expect(find.text('Show or hide sidebar'), findsOneWidget);
         final bound = desktopShortcutBindings(platform).keys;
         for (final activator in bound.cast<SingleActivator>()) {
           // Unused destination numbers have no page to describe.

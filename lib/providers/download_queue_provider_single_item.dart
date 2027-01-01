@@ -116,13 +116,13 @@ class _DownloadRun {
   String? copyright;
 
   late DownloadResult result;
+  List<String> durationRetryExclude = const [];
 
   String? filePath;
   bool wasExisting = false;
+  bool redirectedByHook = false;
   String actualQuality = '';
   String? resultOutputExt;
-  bool shouldPreserveNativeM4a = false;
-  bool forceContainerConversion = false;
 
   /// Filled by the SAF embed op from the local temp so the final quality
   /// probe doesn't have to copy the published file back out of SAF.
@@ -135,9 +135,9 @@ class _DownloadRun {
   String? fakeHiResOriginalPath;
 
   Future<void> _run() async {
-    final normalizedService = n._normalizeQueuedService(item.service);
-    if (normalizedService != item.service) {
-      item = item.copyWith(service: normalizedService);
+    final selection = n._queuedDownload(item);
+    if (selection != null && selection.service != item.service) {
+      item = item.copyWith(service: selection.service);
       n.state = n.state.copyWith(
         items: [
           for (final existing in n.state.items)
@@ -150,7 +150,7 @@ class _DownloadRun {
       n._saveQueueToStorage();
     }
 
-    if (!isNetworkDownload && !n._hasActiveDownloadProvider(item.service)) {
+    if (!isNetworkDownload && selection == null) {
       _log.w('No active download provider "${item.service}" for ${item.id}');
       n._recordFailedDownload(
         item.id,
@@ -194,17 +194,20 @@ class _DownloadRun {
             Map<String, dynamic>.from(prepared['result'] as Map),
           );
           filePath = prepared['localPath'] as String;
-          actualQuality = prepared['quality'] as String;
+          // A staged retry skips provider selection and output planning.
+          quality = prepared['quality'] as String;
+          actualQuality = quality;
           externalLrcWritten = prepared['externalLrcWritten'] == true;
           networkRelativeDir = prepared['relativeDir'] as String;
           await _persistCompletionAndNotify();
           return;
         }
-        if (!n._hasActiveDownloadProvider(item.service)) {
-          throw StateError('Download provider is no longer available');
-        }
       }
 
+      if (selection == null) {
+        throw StateError('Download provider is no longer available');
+      }
+      quality = selection.quality;
       if (!await _enrichDeezerTrackIfNeeded()) return;
 
       trackToDownload = await n._resolveDownloadAlbumCredit(
@@ -254,27 +257,54 @@ class _DownloadRun {
         copyright = extendedMetadata.copyright;
       }
 
-      final resultFilePath = result.filePath;
-      final resultFileToCleanup = (resultFilePath != null && result.success)
-          ? resultFilePath
-          : null;
-      if (await _shouldAbort(
-        'after result',
-        deleteFileOnAbort: resultFileToCleanup,
-      )) {
-        return;
-      }
-
-      if (result.success) {
+      final requestedTrack = trackToDownload;
+      final requestedDirectory = effectiveOutputDir;
+      while (result.success) {
+        if (await _shouldAbort(
+          'after result',
+          deleteFileOnAbort: result.alreadyExists ? null : result.filePath,
+        )) {
+          return;
+        }
         final resolvedDirectory = result.resolvedSafDirectory;
         if (effectiveSafMode && resolvedDirectory != null) {
           effectiveOutputDir = n._sanitizeSafRelativeDir(resolvedDirectory);
           _log.d('Resolved output dir: $effectiveOutputDir');
         }
-        if (!await _handleDownloadSuccess()) return;
-      } else {
-        if (!await _handleBackendFailure()) return;
+        try {
+          if (!await _handleDownloadSuccess()) return;
+          break;
+        } on DownloadDurationMismatch catch (error) {
+          n._purgeAlbumRgEntry(trackToDownload);
+          _log.w('${result.service}: $error');
+          final excluded = result['duration_retry_exclude'];
+          if (wasExisting || redirectedByHook || !await deleteFile(filePath)) {
+            rethrow;
+          }
+          if (!n.state.autoFallback ||
+              excluded is! List ||
+              excluded.length <= durationRetryExclude.length ||
+              !excluded.contains(result.service)) {
+            n._recordFailedDownload(
+              item.id,
+              error: error.toString(),
+              errorType: DownloadErrorType.notFound,
+              service: result.service,
+            );
+            return;
+          }
+          if (await _shouldAbort('before duration fallback')) return;
+          durationRetryExclude = excluded.cast<String>();
+          trackToDownload = requestedTrack;
+          effectiveOutputDir = requestedDirectory;
+          finalSafFileName = null;
+          probedFinalMetadata = null;
+          fakeHiResChecked = false;
+          n.updateItemStatus(item.id, DownloadStatus.downloading, progress: 0);
+          if (!await _downloadAndMaybeFallback()) return;
+        }
       }
+      if (!result.success && !await _handleBackendFailure()) return;
 
       n._downloadCount++;
       // The HTTP pool expires idle connections itself. Keep warm connections
@@ -339,8 +369,6 @@ class _DownloadRun {
   }
 
   Future<void> _resolveOutputTarget() async {
-    quality = item.qualityOverride ?? n.state.audioQuality;
-    if (quality == 'DEFAULT') quality = n.state.audioQuality;
     customFolderPath = await n._resolveCustomFolderPath(
       trackToDownload,
       item,
@@ -512,14 +540,6 @@ class _DownloadRun {
       );
     }
 
-    if (!useSaf) {
-      await n._ensureDirExists(outputDir, label: 'Output folder');
-      if (!_directoryScopes.containsKey(outputDir)) {
-        _directoryScopes[outputDir] =
-            await PlatformBridge.acquireDownloadDirectory(outputDir);
-      }
-    }
-
     _log.d('Output dir: $outputDir');
 
     final payload = n._buildDownloadRequestPayload(
@@ -541,11 +561,24 @@ class _DownloadRun {
       qualityVariantCollisionOnly: qualityVariantCollisionOnly,
     );
 
+    if (!useSaf) {
+      await n._ensureDirExists(outputDir, label: 'Output folder');
+      final scope = isDesktopPlatform && payload.albumFolderTemplate.isNotEmpty
+          ? desktopAlbumDownloadScope(n.state.outputDir, outputDir)
+          : outputDir;
+      if (!_directoryScopes.containsKey(scope)) {
+        _directoryScopes[scope] = await PlatformBridge.acquireDownloadDirectory(
+          scope,
+        );
+      }
+    }
+
     return DownloadResult.fromMap(
       await PlatformBridge.downloadByStrategy(
         payload: payload,
         useExtensions: shouldUseExtensions,
         useFallback: shouldUseFallback,
+        durationRetryExclude: durationRetryExclude,
       ),
     );
   }
@@ -629,6 +662,7 @@ class _DownloadRun {
     }
 
     wasExisting = result.alreadyExists;
+    redirectedByHook = false;
     _log.i('Download completed (existing=$wasExisting)');
 
     final actualBitDepth = result.actualBitDepth;
@@ -646,28 +680,9 @@ class _DownloadRun {
     }
 
     final actualService =
-        result.service?.toLowerCase() ?? item.service.toLowerCase();
+        normalizeOptionalString(result.service)?.toLowerCase() ??
+        item.service.toLowerCase();
     resultOutputExt = result.outputExtension(path: filePath);
-    final resultAudioFormat = normalizeAudioFormatValue(result.audioCodec);
-    final resultIsKnownLossyAudio =
-        isLossyAudioFormat(resultAudioFormat) &&
-        !isInconclusiveAudioCodec(resultAudioFormat);
-    forceContainerConversion =
-        result.requiresContainerConversion ||
-        (!resultIsKnownLossyAudio &&
-            n._shouldRequestContainerConversion(actualService, safOutputExt));
-    final preferredOutputExt = n._extensionPreferredOutputExt(actualService);
-    shouldPreserveNativeM4a =
-        // M4A/MP4 may contain FLAC. A requested FLAC output must reach the
-        // codec probe even if the extension did not ask for conversion.
-        safOutputExt != '.flac' &&
-        !forceContainerConversion &&
-        (resultOutputExt == '.m4a' ||
-            resultOutputExt == '.mp4' ||
-            preferredOutputExt == '.m4a' ||
-            preferredOutputExt == '.mp4' ||
-            n._extensionPreservesNativeOutputExt(actualService, '.m4a') ||
-            n._extensionPreservesNativeOutputExt(actualService, '.mp4'));
     final requestTrack = trackToDownload;
     trackToDownload = buildTrackForMetadataEmbedding(
       trackToDownload,
@@ -695,7 +710,7 @@ class _DownloadRun {
 
     if (await _shouldAbort(
       'during finalization',
-      deleteFileOnAbort: filePath,
+      deleteFileOnAbort: wasExisting ? null : filePath,
     )) {
       return false;
     }
@@ -731,6 +746,9 @@ class _DownloadRun {
         item.id,
       );
       if (postProcessedPath != null && postProcessedPath.isNotEmpty) {
+        probedFinalMetadata = null;
+        redirectedByHook =
+            !deferredSafPublish && postProcessedPath != hookInput;
         if (deferredSafPublish && postProcessedPath != hookInput) {
           final output = File(postProcessedPath);
           if (!await output.exists() || await output.length() <= 0) {
@@ -788,6 +806,21 @@ class _DownloadRun {
     stageCompleted('automatic conversion');
 
     final variantInput = filePath;
+    // Encrypted downloads may only become measurable after conversion.
+    // Reuse this probe for naming, SAF publication and the history row.
+    if (variantInput != null && !wasExisting) {
+      final audio = await resolveDownloadCompletionAudio(
+        result: result,
+        filePath: variantInput,
+        fileName: finalSafFileName ?? result.fileName,
+        quality: actualQuality,
+        metadata: probedFinalMetadata,
+        readMetadata: PlatformBridge.readFileMetadata,
+        debug: _log.d,
+      );
+      probedFinalMetadata = audio.metadata;
+      checkDownloadDuration(requestTrack.duration, probedFinalMetadata);
+    }
     if (variantInput != null && item.preserveQualityVariant) {
       final variantOutcome = await n._finalizeQualityVariantFilename(
         item: item,
@@ -797,6 +830,7 @@ class _DownloadRun {
         downloadTreeUri: settings.downloadTreeUri,
         safRelativeDir: effectiveOutputDir,
         fileName: finalSafFileName ?? safFileName,
+        metadata: probedFinalMetadata,
         collisionOnly: qualityVariantCollisionOnly,
       );
       filePath = variantOutcome.filePath;
@@ -974,17 +1008,35 @@ class _DownloadRun {
     }
 
     if (isM4aFile || shouldForceDashSafM4aHandling) {
+      final format = normalizeAudioFormatValue(result.audioCodec);
+      final knownLossy =
+          isLossyAudioFormat(format) && !isInconclusiveAudioCodec(format);
+      final policy = DownloadContainerPolicy(
+        requestedService: item.service,
+        requestedExtension: safOutputExt,
+        result: result,
+        requestRequiresConversion:
+            !knownLossy &&
+            n._shouldRequestContainerConversion(item.service, safOutputExt),
+      );
+      final shouldPreserveNativeM4a =
+          !policy.shouldProbe &&
+          (resultOutputExt == '.m4a' ||
+              resultOutputExt == '.mp4' ||
+              n._extensionPreferredOutputExt(actualService) == '.m4a' ||
+              n._extensionPreservesNativeOutputExt(actualService, '.m4a') ||
+              n._extensionPreservesNativeOutputExt(actualService, '.mp4'));
       if (isContentUriPath && effectiveSafMode) {
         if (shouldPreserveNativeM4a) {
           await _preserveSafNativeM4a(path);
         } else {
-          await _convertSafM4aToFlac(path);
+          await _convertSafM4aToFlac(path, policy);
         }
       } else {
         if (shouldPreserveNativeM4a) {
           await _preserveLocalNativeM4a(path);
         } else {
-          await _convertLocalM4aToFlac(path);
+          await _convertLocalM4aToFlac(path, policy);
         }
       }
     } else if (metadataEmbeddingEnabled &&
@@ -1153,6 +1205,9 @@ class _DownloadRun {
     result['file_name'] = publishedName;
     result['saf_deferred_published'] = true;
     if (alreadyExists) {
+      // The winning document may differ from the discarded staging file.
+      probedFinalMetadata = null;
+      result.remove('actual_duration');
       result['already_exists'] = true;
       result['message'] = 'File already exists';
     }
@@ -1202,8 +1257,11 @@ class _DownloadRun {
     }
   }
 
-  Future<void> _convertSafM4aToFlac(String currentFilePath) async {
-    _log.d('M4A file detected (SAF), converting to FLAC...');
+  Future<void> _convertSafM4aToFlac(
+    String currentFilePath,
+    DownloadContainerPolicy policy,
+  ) async {
+    _log.d('Checking audio codec in SAF container...');
     String? branch;
     String? producedFileName;
     try {
@@ -1221,12 +1279,7 @@ class _DownloadRun {
           final codec = await FFmpegProbe.audioCodec(tempPath);
           final isAlreadyNativeFlac =
               codec == 'flac' && await FFmpegProbe.isNativeFlacFile(tempPath);
-          final shouldAttemptConversion =
-              shouldAttemptLosslessContainerConversion(
-                forceConversion: forceContainerConversion,
-                probedCodec: codec,
-              );
-          if (!shouldAttemptConversion) {
+          if (!policy.shouldConvert(codec)) {
             _log.d(
               'Preserving native container; audio codec is ${codec ?? 'unknown'}, '
               'no FLAC container conversion needed.',
@@ -1343,8 +1396,11 @@ class _DownloadRun {
     }
   }
 
-  Future<void> _convertLocalM4aToFlac(String currentFilePath) async {
-    _log.d('M4A file detected, attempting conversion to FLAC...');
+  Future<void> _convertLocalM4aToFlac(
+    String currentFilePath,
+    DownloadContainerPolicy policy,
+  ) async {
+    _log.d('Checking audio codec in local container...');
 
     try {
       final file = File(currentFilePath);
@@ -1363,12 +1419,7 @@ class _DownloadRun {
           final isAlreadyNativeFlac =
               codec == 'flac' &&
               await FFmpegProbe.isNativeFlacFile(currentFilePath);
-          final shouldAttemptConversion =
-              shouldAttemptLosslessContainerConversion(
-                forceConversion: forceContainerConversion,
-                probedCodec: codec,
-              );
-          if (!shouldAttemptConversion) {
+          if (!policy.shouldConvert(codec)) {
             _log.d(
               'Preserving native container; audio codec is ${codec ?? 'unknown'}, '
               'no FLAC container conversion needed.',
@@ -1603,6 +1654,8 @@ class _DownloadRun {
       );
       actualQuality = audio.quality;
       probedFinalMetadata = audio.metadata;
+      final duration = measuredAudioDuration(audio.metadata);
+      if (duration != null) result['actual_duration'] = duration;
       final backendGenre = result['genre'] as String?;
       final backendLabel = result['label'] as String?;
       final backendCopyright = result['copyright'] as String?;
@@ -1717,12 +1770,14 @@ class _DownloadRun {
                   replayGainMetadataScanVersion:
                       lyricsAvailability.replayGainScanVersion,
                 ),
+                requestedTrack: item.track,
                 preserveTrackVariant: item.preserveQualityVariant,
                 existingFile: wasExisting,
               );
         },
         publish: () {
           n._completedInSession++;
+          n._runSongs.end(item.id, item.track, failed: false);
           n.updateItemStatus(
             item.id,
             DownloadStatus.completed,
@@ -1743,8 +1798,10 @@ class _DownloadRun {
           trackName: item.track.name,
           artistName: item.track.artistName,
           completedCount: n._completedInSession,
-          totalCount: n._totalQueuedAtStart,
+          // Songs added since the start belong to the run too.
+          totalCount: n._run.total,
           alreadyInLibrary: wasExisting,
+          cover: item.track.coverUrl ?? '',
         );
       } catch (e) {
         // Audio and history are already committed. A notification failure
@@ -1797,12 +1854,18 @@ class _DownloadRun {
       return false;
     }
     if (errorType == DownloadErrorType.rateLimit &&
-        await n._handleRateLimitedDownload(item, errorMsg)) {
+        failure.allowsQueueRetry &&
+        await n._handleRateLimitedDownload(
+          item,
+          errorMsg,
+          service: failure.service,
+        )) {
       return false;
     }
 
+    n._providerCooldown.record(item.service, failure);
     _log.e(
-      'Download failed: $errorMsg (type: $errorTypeStr, '
+      'Download failed (type: $errorTypeStr, '
       'providers tried: ${failure.providersTried ?? 'unknown'})',
     );
     n._recordFailedDownload(
@@ -1813,6 +1876,7 @@ class _DownloadRun {
       service: failure.service,
     );
 
+    if (!failure.allowsQueueRetry) return true;
     try {
       await PlatformBridge.cleanupConnections();
     } catch (e) {
@@ -1884,6 +1948,11 @@ class _DownloadRun {
       return;
     }
 
+    if (errorType == DownloadErrorType.rateLimit ||
+        errorType == DownloadErrorType.network ||
+        errorType == DownloadErrorType.unknown) {
+      n._providerCooldown.recordError(item.service, errorMsg);
+    }
     n._recordFailedDownload(item.id, error: errorMsg, errorType: errorType);
 
     try {

@@ -21,11 +21,17 @@ internal object SharedEngineChannels {
         engine.plugins.add(LocalNetworkPlugin())
         engine.plugins.add(CastOutputPlugin())
         engine.plugins.add(LinkHostPlugin())
+        engine.plugins.add(DlnaHostPlugin())
         engine.plugins.add(UsbBitPerfectPlugin())
         engine.plugins.add(Media3PlayerPlugin())
         engine.plugins.add(MusicHapticsPlugin())
         engine.plugins.add(LockScreenStatePlugin())
+        engine.plugins.add(LyricsAccessibilityPlugin())
+        engine.plugins.add(CodeScannerPlugin())
         PlayerWidgetBridge.attach(context, engine)
+        AppActionBridge.attach(context, engine)
+        OutsideNotices.attach(context, engine)
+        LockPlayer.attach(context, engine)
         registerPlaybackBackend(context, MethodChannel(engine.dartExecutor.binaryMessenger, BACKEND_CHANNEL))
         MethodChannel(engine.dartExecutor.binaryMessenger, COVERS_CHANNEL).setMethodCallHandler { call, result ->
             if (call.method == "provider") {
@@ -48,9 +54,14 @@ internal object SharedEngineChannels {
                     when (call.method) {
                         "safExists" -> context.handleSafExists(call, result)
                         "safExistsBatch" -> context.handleSafExistsBatch(call, result)
+                        "inspectSafFiles" -> context.handleInspectSafFiles(call, result)
+                        "safCopyToTemp" -> context.handleSafCopyToTemp(call, result, createCoreBackend(context))
                         "safOpenPlaybackLease" -> context.handleSafOpenPlaybackLease(call, result)
                         "safClosePlaybackLease" -> handleSafClosePlaybackLease(call, result)
                         "readFileMetadata" -> context.handleReadFileMetadata(call, result, createCoreBackend(context))
+                        // The lyrics files beside a song.
+                        "findSafSiblings" -> context.handleFindSafSiblings(call, result)
+                        "readSafText" -> context.handleReadSafText(call, result)
                         else -> result.notImplemented()
                     }
                 } catch (e: Exception) {

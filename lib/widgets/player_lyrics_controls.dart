@@ -1,5 +1,64 @@
+import 'package:flutter/rendering.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:mornye/theme/app_motion.dart';
+import 'package:mornye/widgets/player_panel_transition.dart';
+
+/// Tells [extent] how far the screen goes on under the top of the player's
+/// footer: the footer's height plus [below]. Mornye's lyrics run that far
+/// behind the footer while it is hidden.
+class PlayerFooterExtent extends SingleChildRenderObjectWidget {
+  const PlayerFooterExtent({
+    super.key,
+    required this.extent,
+    this.below = 0,
+    required Widget super.child,
+  });
+
+  final ValueNotifier<double> extent;
+
+  /// The room under the footer, down to the edge of the screen.
+  final double below;
+
+  @override
+  RenderObject createRenderObject(BuildContext context) =>
+      _RenderPlayerFooterExtent(extent, below);
+
+  @override
+  void updateRenderObject(BuildContext context, RenderObject renderObject) =>
+      (renderObject as _RenderPlayerFooterExtent)
+        ..extent = extent
+        ..below = below;
+}
+
+class _RenderPlayerFooterExtent extends RenderProxyBox {
+  _RenderPlayerFooterExtent(this.extent, this._below);
+
+  ValueNotifier<double> extent;
+  double _below;
+  bool _scheduled = false;
+
+  set below(double value) {
+    if (_below == value) return;
+    _below = value;
+    _report();
+  }
+
+  @override
+  void performLayout() {
+    super.performLayout();
+    _report();
+  }
+
+  // Listeners lay themselves out again, which has to wait for this frame.
+  void _report() {
+    if (_scheduled || !hasSize || extent.value == size.height + _below) return;
+    _scheduled = true;
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      _scheduled = false;
+      if (attached && hasSize) extent.value = size.height + _below;
+    });
+  }
+}
 
 /// Material's immersive lyrics: fades the controls and folds their height
 /// away, sliding them down, so the lyrics take the room they leave. The
@@ -16,8 +75,7 @@ class PlayerLyricsControlsCollapse extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    // The slow spatial spring is critically damped: the fold never
-    // overshoots into a gap below the controls.
+    // The same bounded progress folds the row and fades its contents.
     final motion = AppMotion.spatialSlow(
       context,
       AppMotionSpec(
@@ -31,18 +89,26 @@ class PlayerLyricsControlsCollapse extends StatelessWidget {
       ignoring: hidden,
       child: ExcludeSemantics(
         excluding: hidden,
-        child: TweenAnimationBuilder<double>(
-          tween: Tween(end: hidden ? 0 : 1),
-          duration: motion.duration,
-          curve: motion.curve,
-          builder: (context, shown, child) => ClipRect(
-            child: Align(
-              alignment: Alignment.topCenter,
-              heightFactor: shown.clamp(0, 1),
-              child: Opacity(opacity: shown.clamp(0, 1), child: child),
+        child: PlayerPanelTransition(
+          open: !hidden,
+          motion: motion,
+          builder: (context, shown) => AnimatedBuilder(
+            animation: shown,
+            builder: (context, child) => ClipRect(
+              // Only while it folds: an opening player moves the controls
+              // through this box's edges.
+              clipBehavior: shown.value < 1 ? Clip.hardEdge : Clip.none,
+              child: Align(
+                alignment: Alignment.topCenter,
+                heightFactor: shown.value,
+                child: child,
+              ),
+            ),
+            child: FadeTransition(
+              opacity: shown,
+              child: TickerMode(enabled: !hidden, child: child),
             ),
           ),
-          child: TickerMode(enabled: !hidden, child: child),
         ),
       ),
     );
@@ -81,11 +147,13 @@ class PlayerLyricsControlsVisibility extends StatelessWidget {
       ignoring: hidden,
       child: ExcludeSemantics(
         excluding: hidden,
-        child: AnimatedOpacity(
-          opacity: hidden ? 0 : 1,
-          duration: fade.duration,
-          curve: fade.curve,
-          child: TickerMode(enabled: !hidden, child: child),
+        child: PlayerPanelTransition(
+          open: !hidden,
+          motion: fade,
+          builder: (context, shown) => FadeTransition(
+            opacity: shown,
+            child: TickerMode(enabled: !hidden, child: child),
+          ),
         ),
       ),
     );

@@ -67,7 +67,7 @@ extension _EditMetadataSheetAutoFill on _EditMetadataSheetState {
         );
 
     if (!mounted || selectedId == null) return;
-    _setState(() {
+    _autoFill.update(() {
       _selectedMetadataProviderId = selectedId.id.isEmpty
           ? null
           : selectedId.id;
@@ -91,14 +91,14 @@ extension _EditMetadataSheetAutoFill on _EditMetadataSheetState {
   }
 
   void _selectAllFields() {
-    _setState(() {
+    _autoFill.update(() {
       _invalidateAutoFillPreview();
       _form.autoFillFields.addAll(MetadataEditorController.fieldKeys);
     });
   }
 
   void _selectEmptyFields() {
-    _setState(() {
+    _autoFill.update(() {
       _invalidateAutoFillPreview();
       _form.selectEmptyFields(
         hasCover: _hasValue(_currentCoverPath) || _hasValue(_selectedCoverPath),
@@ -107,7 +107,7 @@ extension _EditMetadataSheetAutoFill on _EditMetadataSheetState {
   }
 
   void _selectNoFields() {
-    _setState(() {
+    _autoFill.update(() {
       _invalidateAutoFillPreview();
       _form.autoFillFields.clear();
     });
@@ -192,10 +192,8 @@ extension _EditMetadataSheetAutoFill on _EditMetadataSheetState {
     bool isCurrent() => mounted && _form.isCurrent(generation);
     final currentValues = _form.values;
     final fields = Set<String>.of(_form.autoFillFields);
-    final settingsNotifier = ProviderScope.containerOf(
-      context,
-      listen: false,
-    ).read(settingsProvider.notifier);
+    final container = ProviderScope.containerOf(context, listen: false);
+    final settingsNotifier = container.read(settingsProvider.notifier);
 
     try {
       final title = currentValues['title']!.trim();
@@ -205,10 +203,7 @@ extension _EditMetadataSheetAutoFill on _EditMetadataSheetState {
       final searchArtist = primaryArtistName(artist, albumArtist: albumArtist);
       final currentIsrc = currentValues['isrc']!.trim().toUpperCase();
       final configuredProviderId = _selectedMetadataProviderId?.trim();
-      final extensionState = ProviderScope.containerOf(
-        context,
-        listen: false,
-      ).read(extensionProvider);
+      final extensionState = container.read(extensionProvider);
       final selectedProvider = configuredProviderId == null
           ? null
           : extensionState.extensions
@@ -227,8 +222,10 @@ extension _EditMetadataSheetAutoFill on _EditMetadataSheetState {
           configuredProviderId == null ||
               !MetadataAutofillService.lyricsOnly(fields)
           ? null
-          : _autofill
-                .lyricsProviders(extensionState)
+          : extensionState
+                .lyricsExtensions(
+                  container.read(settingsProvider).lyricsProviders,
+                )
                 .where((extension) => extension.id == configuredProviderId)
                 .firstOrNull
                 ?.id;
@@ -459,7 +456,7 @@ extension _EditMetadataSheetAutoFill on _EditMetadataSheetState {
   }
 
   void _setAutoFillField(String key, bool selected) {
-    _setState(() {
+    _autoFill.update(() {
       _invalidateAutoFillPreview();
       if (selected) {
         _form.autoFillFields.add(key);
@@ -484,10 +481,10 @@ extension _EditMetadataSheetAutoFill on _EditMetadataSheetState {
       colorScheme: widget.colorScheme,
       icon: Icons.travel_explore,
       title: context.l10n.editMetadataAutoFill,
-      onHeaderTap: () => _setState(() => _showAutoFill = !_showAutoFill),
-      expanded: _showAutoFill,
+      onHeaderTap: _autoFill.toggle,
+      expanded: _autoFill.expanded,
       children: [
-        if (_showAutoFill) ...[
+        if (_autoFill.expanded) ...[
           Text(
             context.l10n.editMetadataAutoFillDesc,
             style: desktopInfoNoteStyle(context),
@@ -498,7 +495,11 @@ extension _EditMetadataSheetAutoFill on _EditMetadataSheetState {
               final extensionState = ref.watch(extensionProvider);
               final providers =
                   MetadataAutofillService.lyricsOnly(_form.autoFillFields)
-                  ? _autofill.lyricsProviders(extensionState)
+                  ? extensionState.lyricsExtensions(
+                      ref.watch(
+                        settingsProvider.select((s) => s.lyricsProviders),
+                      ),
+                    )
                   : _autofill.orderedProviders(extensionState);
               final selectedId =
                   providers.any(
@@ -591,27 +592,87 @@ extension _EditMetadataSheetAutoFill on _EditMetadataSheetState {
 
   Widget _buildAutoFillSection(ColorScheme cs) {
     if (desktopInfoLayout(context)) return _buildDesktopAutoFillSection(cs);
+    final phone = materialPhoneLayout(context);
+    late final description = Text(
+      context.l10n.editMetadataAutoFillDesc,
+      style: Theme.of(
+        context,
+      ).textTheme.bodySmall?.copyWith(color: cs.onSurfaceVariant),
+    );
+    late final quickSelect = Wrap(
+      spacing: 8,
+      runSpacing: 8,
+      children: [
+        MetadataEditorQuickSelectButton(
+          label: context.l10n.editMetadataSelectAll,
+          onTap: _selectAllFields,
+          cs: cs,
+          fetching: _fetching,
+        ),
+        MetadataEditorQuickSelectButton(
+          label: context.l10n.editMetadataSelectEmpty,
+          onTap: _selectEmptyFields,
+          cs: cs,
+          fetching: _fetching,
+        ),
+        MetadataEditorQuickSelectButton(
+          label: context.l10n.editMetadataSelectNone,
+          onTap: _selectNoFields,
+          cs: cs,
+          fetching: _fetching,
+        ),
+      ],
+    );
+    late final fieldChips = Wrap(
+      spacing: 8,
+      runSpacing: 8,
+      children: MetadataEditorController.fieldKeys.map((key) {
+        final selected = _form.autoFillFields.contains(key);
+        if (context.isMornye) {
+          return MornyeFilterChip(
+            label: _fieldLabel(key),
+            selected: selected,
+            icon: selected
+                ? CupertinoIcons.checkmark_circle_fill
+                : CupertinoIcons.circle,
+            onTap: _fetching ? null : () => _setAutoFillField(key, !selected),
+          );
+        }
+        return AppChoiceChip(
+          label: Text(_fieldLabel(key)),
+          selected: selected,
+          onSelected: _fetching ? null : (val) => _setAutoFillField(key, val),
+        );
+      }).toList(),
+    );
     return MetadataEditorSectionCard(
       colorScheme: widget.colorScheme,
       icon: Icons.travel_explore,
       title: context.l10n.editMetadataAutoFill,
-      onHeaderTap: () => _setState(() => _showAutoFill = !_showAutoFill),
-      expanded: _showAutoFill,
+      onHeaderTap: _autoFill.toggle,
+      expanded: _autoFill.expanded,
+      boxed: true,
       children: [
-        if (_showAutoFill) ...[
-          Text(
-            context.l10n.editMetadataAutoFillDesc,
-            style: Theme.of(
-              context,
-            ).textTheme.bodySmall?.copyWith(color: cs.onSurfaceVariant),
-          ),
+        if (_autoFill.expanded) ...[
+          if (phone)
+            // Lined up with the section label above.
+            Padding(
+              padding: const EdgeInsets.symmetric(horizontal: 16),
+              child: description,
+            )
+          else
+            description,
           const SizedBox(height: 12),
           Consumer(
             builder: (context, ref, _) {
               final extensionState = ref.watch(extensionProvider);
               final providers =
                   MetadataAutofillService.lyricsOnly(_form.autoFillFields)
-                  ? _autofill.lyricsProviders(extensionState)
+                  ? extensionState.lyricsExtensions(
+                      ref.watch(
+                        settingsProvider.select((s) => s.lyricsProviders),
+                      ),
+                    )
                   : _autofill.orderedProviders(extensionState);
               final selectedProviderIsAvailable = providers.any(
                 (extension) => extension.id == _selectedMetadataProviderId,
@@ -628,78 +689,38 @@ extension _EditMetadataSheetAutoFill on _EditMetadataSheetState {
               );
             },
           ),
-          Wrap(
-            spacing: 8,
-            runSpacing: 8,
-            children: [
-              MetadataEditorQuickSelectButton(
-                label: context.l10n.editMetadataSelectAll,
-                onTap: _selectAllFields,
-                cs: cs,
-                fetching: _fetching,
-              ),
-              MetadataEditorQuickSelectButton(
-                label: context.l10n.editMetadataSelectEmpty,
-                onTap: _selectEmptyFields,
-                cs: cs,
-                fetching: _fetching,
-              ),
-              MetadataEditorQuickSelectButton(
-                label: context.l10n.editMetadataSelectNone,
-                onTap: _selectNoFields,
-                cs: cs,
-                fetching: _fetching,
-              ),
-            ],
-          ),
-          const SizedBox(height: 12),
-          Wrap(
-            spacing: 8,
-            runSpacing: 8,
-            children: MetadataEditorController.fieldKeys.map((key) {
-              final selected = _form.autoFillFields.contains(key);
-              if (context.isMornye) {
-                return MornyeFilterChip(
-                  label: _fieldLabel(key),
-                  selected: selected,
-                  icon: selected
-                      ? CupertinoIcons.checkmark_circle_fill
-                      : CupertinoIcons.circle,
-                  onTap: _fetching
-                      ? null
-                      : () => _setState(() {
-                          _invalidateAutoFillPreview();
-                          if (selected) {
-                            _form.autoFillFields.remove(key);
-                          } else {
-                            _form.autoFillFields.add(key);
-                          }
-                        }),
-                );
-              }
-              return AppChoiceChip(
-                label: Text(_fieldLabel(key)),
-                selected: selected,
-                onSelected: _fetching
-                    ? null
-                    : (val) {
-                        _setState(() {
-                          _invalidateAutoFillPreview();
-                          if (val) {
-                            _form.autoFillFields.add(key);
-                          } else {
-                            _form.autoFillFields.remove(key);
-                          }
-                        });
-                      },
-              );
-            }).toList(),
-          ),
+          if (phone)
+            // The neutral chips need the group's fill to show on a sheet.
+            SettingsGroup(
+              connected: true,
+              margin: EdgeInsets.zero,
+              children: [
+                Container(
+                  width: double.infinity,
+                  padding: const EdgeInsets.all(16),
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      quickSelect,
+                      const SizedBox(height: 12),
+                      fieldChips,
+                    ],
+                  ),
+                ),
+              ],
+            )
+          else ...[
+            quickSelect,
+            const SizedBox(height: 12),
+            fieldChips,
+          ],
           const SizedBox(height: 14),
           SizedBox(
             width: double.infinity,
             child: AppActionButton(
               glass: false,
+              // A phone keeps the one filled button for Save.
+              tonal: phone,
               // With no field chosen a tap says to choose one.
               onPressed: (_fetching || _saving) ? null : _fetchAutoFillPreview,
               style: FilledButton.styleFrom(
@@ -716,7 +737,7 @@ extension _EditMetadataSheetAutoFill on _EditMetadataSheetState {
                       strokeWidth: 2,
                       color: cs.onSurfaceVariant,
                     )
-                  : const Icon(Icons.auto_fix_high),
+                  : Icon(context.adaptiveIcon(Icons.auto_fix_high)),
               label: Text(
                 _fetching
                     ? context.l10n.editMetadataAutoFillSearching
@@ -739,7 +760,7 @@ extension _EditMetadataSheetAutoFill on _EditMetadataSheetState {
                   ? null
                   : _fetchFromMusicBrainz,
               style: OutlinedButton.styleFrom(
-                backgroundColor: cs.surfaceContainerHigh,
+                backgroundColor: phone ? null : cs.surfaceContainerHigh,
                 padding: const EdgeInsets.symmetric(vertical: 12),
                 shape: RoundedRectangleBorder(
                   borderRadius: BorderRadius.circular(12),
@@ -747,7 +768,7 @@ extension _EditMetadataSheetAutoFill on _EditMetadataSheetState {
               ),
               icon: _fetchingMusicBrainz
                   ? const AppLoadingIndicator(size: 16, strokeWidth: 2)
-                  : const Icon(Icons.library_music_outlined),
+                  : Icon(context.adaptiveIcon(Icons.library_music_outlined)),
               label: Text(context.l10n.editMetadataMusicBrainzButton),
             ),
           ),
@@ -879,7 +900,11 @@ extension _EditMetadataSheetAutoFill on _EditMetadataSheetState {
         children: [
           Row(
             children: [
-              Icon(Icons.fact_check_outlined, size: 18, color: cs.primary),
+              Icon(
+                context.adaptiveIcon(Icons.fact_check_outlined),
+                size: 18,
+                color: cs.primary,
+              ),
               const SizedBox(width: 8),
               Expanded(
                 child: Text(

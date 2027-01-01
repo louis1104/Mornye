@@ -3,6 +3,7 @@ import 'dart:ui' as ui;
 
 import 'package:audio_service/audio_service.dart';
 import 'package:clock/clock.dart';
+import 'package:cupertino_ui/cupertino_ui.dart' show CupertinoIcons;
 import 'package:material_ui/material_ui.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
@@ -15,13 +16,18 @@ import 'package:mornye/providers/theme_provider.dart';
 import 'package:mornye/services/shell_navigation_service.dart';
 import 'package:mornye/theme/app_theme.dart';
 import 'package:mornye/theme/mornye_theme.dart';
+import 'package:mornye/utils/adaptive_layout.dart';
 import 'package:mornye/utils/desktop_platform.dart';
 import 'package:mornye/utils/lyrics_parser.dart';
+import 'package:mornye/utils/page_choices.dart';
 import 'package:mornye/widgets/desktop/desktop_commands.dart';
 import 'package:mornye/widgets/desktop/desktop_navigation.dart';
 import 'package:mornye/widgets/desktop/desktop_player_bar.dart';
 import 'package:mornye/widgets/desktop/desktop_window.dart';
+import 'package:mornye/widgets/mornye_playback_button.dart';
 import 'package:mornye/widgets/player_lyrics.dart';
+
+import 'support/tooltip_finder.dart';
 
 const _track = MediaItem(
   id: 'track',
@@ -45,6 +51,19 @@ const _ttml =
     '</div></body></tt>';
 
 const _channel = MethodChannel('com.zarz.mornye/window');
+
+class _Player extends MusicPlayerController {
+  int toggles = 0;
+
+  @override
+  Future<void> togglePlayPause(bool isPlaying) async => toggles++;
+}
+
+/// Matches a rectangle with [inner] wholly inside it.
+Matcher _covers(Rect inner) => predicate<Rect>(
+  (outer) => outer.contains(inner.topLeft) && outer.contains(inner.bottomRight),
+  'covers $inner',
+);
 
 Future<List<int>> _wordPixels(WidgetTester tester) async {
   final paint = find.descendant(
@@ -228,6 +247,7 @@ void main() {
     addTearDown(tester.view.resetDevicePixelRatio);
     final playback = StreamController<PlaybackState>();
     addTearDown(playback.close);
+    final player = _Player();
     // Playing from the start; no further report arrives while it plays.
     playback.add(
       PlaybackState(processingState: AudioProcessingState.ready, playing: true),
@@ -241,6 +261,7 @@ void main() {
             (ref, notifier) => Stream.value(_track),
           ),
           playbackStateProvider.overrideWith((ref) => playback.stream),
+          musicPlayerControllerProvider.overrideWithValue(player),
         ],
         child: MaterialApp(
           theme: AppTheme.light(),
@@ -275,6 +296,39 @@ void main() {
           .text,
       'Third words',
     );
+
+    // A rewind can wait on bytes from the phone past the next line.
+    playback.add(
+      PlaybackState(
+        playing: true,
+        processingState: AudioProcessingState.buffering,
+        updatePosition: const Duration(seconds: 1),
+      ),
+    );
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 500));
+    await tester.pump(const Duration(seconds: 6));
+    expect(
+      tester
+          .widget<WordTimedLyricLine>(find.byType(WordTimedLyricLine))
+          .line
+          .text,
+      'First words',
+    );
+    await tester.tap(findByTooltip(RegExp('^Pause')));
+    expect(player.toggles, 1);
+    playback.add(
+      PlaybackState(
+        playing: true,
+        processingState: AudioProcessingState.ready,
+        updatePosition: const Duration(seconds: 2),
+      ),
+    );
+    await tester.pump();
+    await tester.pump(const Duration(seconds: 4));
+    await tester.pump(const Duration(milliseconds: 500));
+    expect(find.textContaining('First'), findsNothing);
+    expect(find.textContaining('Third'), findsOneWidget);
   });
 
   for (final mornye in [false, true]) {
@@ -504,6 +558,100 @@ void main() {
       });
     }
 
+    // A tiling desktop gives the window the size of its tile and ignores
+    // the one asked for.
+    for (final (tile, interfaceSize) in const [
+      (Size(1000, 640), 1.0),
+      (Size(694, 334), 1.1),
+      (Size(450, 175), 1.1),
+      (Size(360, 700), 1.0),
+      (Size(240, 90), 1.0),
+    ]) {
+      testWidgets('$style mini player works in a tile of ${tile.width} x '
+          '${tile.height} at Interface size $interfaceSize', (tester) async {
+        tester.view.physicalSize = tile;
+        tester.view.devicePixelRatio = 1;
+        addTearDown(tester.view.reset);
+        final player = _Player();
+        await tester.pumpWidget(
+          ProviderScope(
+            overrides: [
+              currentMediaItemProvider.overrideWithBuild(
+                (ref, notifier) => Stream.value(_track),
+              ),
+              playbackStateProvider.overrideWith(
+                (ref) => Stream.value(PlaybackState()),
+              ),
+              musicPlayerControllerProvider.overrideWithValue(player),
+            ],
+            child: MaterialApp(
+              theme: mornye
+                  ? MornyeTheme.build(Brightness.light)
+                  : AppTheme.light(),
+              localizationsDelegates: AppLocalizations.localizationsDelegates,
+              supportedLocales: AppLocalizations.supportedLocales,
+              builder: (context, child) =>
+                  AdaptiveUiScaler(userScale: interfaceSize, child: child!),
+              home: Scaffold(
+                body: DesktopShellLayout(
+                  destinations: const [
+                    DesktopDestination(
+                      tab: ShellTab.home,
+                      icon: Icons.home,
+                      selectedIcon: Icons.home,
+                      label: 'Home',
+                    ),
+                  ],
+                  selected: ShellTab.home,
+                  onSelected: (_) {},
+                  body: const Center(child: Text('Page')),
+                ),
+              ),
+            ),
+          ),
+        );
+        await tester.pump();
+        unawaited(toggleDesktopMiniPlayer());
+        await tester.pump();
+        await tester.pump(const Duration(milliseconds: 400));
+        await tester.pump(const Duration(milliseconds: 400));
+        final asked =
+            calls.lastWhere((call) => call.method == 'openMiniPlayer').arguments
+                as Map;
+        expect(asked['width'], closeTo(360 * interfaceSize, 0.01));
+        expect(asked['height'], closeTo(140 * interfaceSize, 0.01));
+        expect(find.text('Page').hitTestable(), findsNothing);
+        expect(tester.takeException(), isNull);
+
+        final play = mornye
+            ? find.byWidgetPredicate(
+                (w) =>
+                    w is MornyePlaybackButton &&
+                    w.icon == CupertinoIcons.play_fill,
+              )
+            : findByTooltip(RegExp('^Play'));
+        final expand = find.byKey(const ValueKey('desktop-mini-player-expand'));
+        for (final part in [
+          expand,
+          find.byKey(const ValueKey('desktop-mini-player-lyrics')),
+          play,
+        ]) {
+          final rect = tester.getRect(part);
+          expect(Offset.zero & tile, _covers(rect));
+        }
+        await tester.tap(play);
+        await tester.pump();
+        expect(player.toggles, 1);
+        await tester.tap(expand);
+        await tester.pump();
+        await tester.pump(const Duration(milliseconds: 400));
+        expect(desktopMiniPlayerOpen.value, isFalse);
+        expect(calls.last.method, 'closeMiniPlayer');
+        await tester.pumpWidget(const SizedBox.shrink());
+        await tester.pump(const Duration(seconds: 1));
+      });
+    }
+
     testWidgets('$style switches the retained shell through native resizing', (
       tester,
     ) async {
@@ -575,12 +723,8 @@ void main() {
           .widget<Opacity>(find.byKey(ValueKey(key), skipOffstage: false))
           .opacity;
       for (var attempt = 0; attempt < 3; attempt++) {
-        // The idle capsule has no More; its mini player is a menu command.
-        if (mornye) {
-          unawaited(toggleDesktopMiniPlayer());
-        } else {
-          await tester.tap(find.byKey(const ValueKey('desktop-player-mini')));
-        }
+        // The menu command, which needs no song as the player's More does.
+        unawaited(toggleDesktopMiniPlayer());
         await tester.pump();
         expect(opacity('desktop-mini-player-fade'), 0);
         expect(opacity('desktop-mini-player-shell-fade'), 1);
@@ -686,12 +830,15 @@ void main() {
       await tester.pumpAndSettle();
       expect(find.text('A song'), findsOneWidget);
       expect(find.text('Second line'), findsNothing);
+      PageChoices.restore(await SharedPreferences.getInstance());
+      addTearDown(PageChoices.debugReset);
 
       await tester.tap(
         find.byKey(const ValueKey('desktop-mini-player-lyrics')),
       );
       await tester.pumpAndSettle();
       expect(desktopMiniPlayerLyrics.value, isTrue);
+      expect(PageChoices.miniPlayerLyrics, isTrue);
       expect(calls.last.arguments, {'width': 360.0, 'height': 248.0});
       expect(find.text('Second line'), findsOneWidget);
       expect(find.text('Third line'), findsOneWidget);

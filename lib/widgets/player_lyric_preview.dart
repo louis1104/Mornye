@@ -8,19 +8,36 @@ import 'package:flutter/services.dart' show HapticFeedback;
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:mornye/controllers/player_metadata_controller.dart';
 import 'package:mornye/l10n/l10n.dart';
+import 'package:mornye/providers/lyrics_output_offset_provider.dart';
 import 'package:mornye/providers/lyrics_translation_provider.dart';
 import 'package:mornye/providers/music_player_provider.dart';
 import 'package:mornye/providers/settings_provider.dart';
 import 'package:mornye/providers/song_lyrics_offset_provider.dart';
-import 'package:mornye/providers/theme_provider.dart';
+import 'package:mornye/providers/word_timing_provider.dart';
 import 'package:mornye/theme/app_motion.dart';
 import 'package:mornye/theme/mornye_theme.dart';
 import 'package:mornye/utils/lyrics_parser.dart';
 import 'package:mornye/utils/lyrics_timeline.dart';
 import 'package:mornye/utils/synced_lyrics_scroll.dart';
 import 'package:mornye/utils/text_direction.dart';
+import 'package:mornye/widgets/expressive_pressable.dart' show PhonePressable;
 import 'package:mornye/widgets/lyric_line_scroller.dart';
 import 'package:mornye/widgets/player_lyrics.dart';
+
+/// Both lyric previews time the next line themselves. Only transport
+/// changes, seeks and clock jumps need a fresh line before then.
+bool shouldRefreshLyricPreview(PlaybackState? previous, PlaybackState? next) {
+  if (previous == null || next == null) return previous != next;
+  if (previous.playing != next.playing ||
+      previous.processingState != next.processingState ||
+      previous.speed != next.speed ||
+      previous.queueIndex != next.queueIndex) {
+    return true;
+  }
+  if (!next.playing) return previous.updatePosition != next.updatePosition;
+  return (next.position - previous.position).abs() >
+      const Duration(milliseconds: 350);
+}
 
 /// The synced line being sung, under the track title on the player. Tapping
 /// it opens the full lyrics. Off unless `playerShowLyricSnippet` is on, and
@@ -156,13 +173,18 @@ class _LyricPreviewLineState extends ConsumerState<_LyricPreviewLine> {
     if (!identical(lyrics, _timelineSource) || offsetMs != _timelineOffsetMs) {
       _timelineSource = lyrics;
       _timelineOffsetMs = offsetMs;
-      _timeline = lyrics.synced && lyrics.lines.isNotEmpty
-          ? lyricsWithDisplayEnds(
-              lyricsTimelineWithGaps(
-                lyricsShiftedBy(lyrics.lines, Duration(milliseconds: offsetMs)),
-              ),
-            )
-          : const [];
+      if (lyrics.synced && lyrics.lines.isNotEmpty) {
+        final shifted = lyricsShiftedBy(
+          lyrics.lines,
+          Duration(milliseconds: offsetMs),
+        );
+        // Exclude backing vocals before computing gaps and the next line's
+        // start, so an echo cannot replace the lead or cut its scroll short.
+        final leads = shifted.where((line) => !line.isBackground);
+        _timeline = lyricsWithDisplayEnds(lyricsTimelineWithGaps(leads));
+      } else {
+        _timeline = const [];
+      }
     }
     return _timeline;
   }
@@ -201,26 +223,6 @@ class _LyricPreviewLineState extends ConsumerState<_LyricPreviewLine> {
     );
   }
 
-  /// Steady position reports are already followed by [_nextLine]; only
-  /// transport changes, seeks and clock jumps rebuild the line.
-  static bool _shouldRebuildForPlayback(
-    PlaybackState? previous,
-    PlaybackState? next,
-  ) {
-    if (previous == null || next == null) return previous != next;
-    if (previous.playing != next.playing ||
-        previous.processingState != next.processingState ||
-        previous.speed != next.speed ||
-        previous.queueIndex != next.queueIndex) {
-      return true;
-    }
-    if (!next.playing) {
-      return previous.updatePosition != next.updatePosition;
-    }
-    return (next.position - previous.position).abs() >
-        const Duration(milliseconds: 350);
-  }
-
   @override
   Widget build(BuildContext context) {
     // The line reads as sung unless its own setting asks for the
@@ -230,9 +232,7 @@ class _LyricPreviewLineState extends ConsumerState<_LyricPreviewLine> {
         (settings) => settings.playerLyricSnippetTranslation,
       ),
     );
-    final appOffsetMs = ref.watch(
-      themeProvider.select((theme) => theme.lyricsOffsetMs),
-    );
+    final outputOffsetMs = ref.watch(lyricsOutputOffsetMsProvider);
     // The song is only known inside the builder below, which follows the
     // metadata; a change of any song's offset is rare.
     final songOffsets = ref.watch(songLyricsOffsetsProvider);
@@ -256,7 +256,7 @@ class _LyricPreviewLineState extends ConsumerState<_LyricPreviewLine> {
         previous,
         next,
       ) {
-        if (_shouldRebuildForPlayback(previous?.value, next.value)) {
+        if (shouldRefreshLyricPreview(previous?.value, next.value)) {
           _refresh();
         }
       });
@@ -267,8 +267,9 @@ class _LyricPreviewLineState extends ConsumerState<_LyricPreviewLine> {
       listenable: widget.metadata,
       builder: (context, _) {
         final metadata = widget.metadata;
+        if (visible) ref.read(wordTimingProvider.notifier).seen(metadata);
         final track = metadata.item?.id;
-        final pending = metadata.loading || metadata.searchingOnline;
+        final pending = metadata.loading;
         ParsedLyrics? lyrics;
         if (!metadata.loading && metadata.lyrics.synced) {
           lyrics = metadata.lyrics;
@@ -281,7 +282,7 @@ class _LyricPreviewLineState extends ConsumerState<_LyricPreviewLine> {
           _heldLyrics = null;
         }
         final offsetMs =
-            appOffsetMs +
+            outputOffsetMs +
             (songOffsets[songLyricsOffsetKeyOf(metadata.item)]?.offsetMs ?? 0);
         final lines = lyrics == null
             ? const <LyricLine>[]
@@ -359,9 +360,8 @@ class _LyricPreviewLineState extends ConsumerState<_LyricPreviewLine> {
       reduceMotion ? Duration.zero : Duration(milliseconds: milliseconds),
       curve,
     );
-    // Size is spatial and stops at its target: an overshoot would move the
-    // cover and title past their place and back. Opacity uses the effects
-    // springs, and a line leaves faster than the next one arrives.
+    // The cover and title move with the preview. A line fades out faster
+    // than the next one fades in.
     final resize = AppMotion.spatialSlow(
       context,
       eased(300, Curves.easeInOutCubic),
@@ -376,6 +376,7 @@ class _LyricPreviewLineState extends ConsumerState<_LyricPreviewLine> {
     final style = Theme.of(context).textTheme.bodyLarge!.copyWith(
       fontWeight: FontWeight.w500,
       color: textColor,
+      fontFeatures: lyricFontFeatures,
     );
     final translated = line?.translation?.trim() ?? '';
     // A shown translation is the line, with its own word timing if it has
@@ -475,62 +476,83 @@ class _LyricPreviewLineState extends ConsumerState<_LyricPreviewLine> {
           value: text,
           excludeSemantics: true,
           onTap: onTap,
-          child: InkWell(
-            onTap: onTap == null
-                ? null
-                : () {
-                    HapticFeedback.selectionClick();
-                    onTap();
-                  },
-            borderRadius: BorderRadius.circular(8),
-            child: Padding(
-              // No leading inset: the line starts under the title's edge.
-              padding: const EdgeInsetsDirectional.fromSTEB(0, 3, 4, 3),
-              child: Row(
-                mainAxisSize: MainAxisSize.min,
-                children: [
-                  Flexible(
-                    child: AnimatedSwitcher(
-                      duration: enter.duration,
-                      reverseDuration: exit.duration,
-                      switchInCurve: enter.curve,
-                      switchOutCurve: exit.leaving,
-                      layoutBuilder: (current, previous) => Stack(
-                        alignment: AlignmentDirectional.centerStart,
-                        children: [...previous, ?current],
-                      ),
-                      // The arriving line rises into place as it fades in.
-                      // The one it replaces fades where it is: sliding it
-                      // back down read as the row bouncing.
-                      transitionBuilder: (child, animation) => FadeTransition(
-                        opacity: animation,
-                        child: SlideTransition(
-                          position: child.key == shownKey
-                              ? Tween<Offset>(
-                                  begin: const Offset(0, 0.25),
-                                  end: Offset.zero,
-                                ).animate(animation)
-                              : const AlwaysStoppedAnimation(Offset.zero),
-                          child: child,
+          child: PhonePressable(
+            builder: (context, onPress) => InkWell(
+              onTap: onTap == null
+                  ? null
+                  : () {
+                      HapticFeedback.selectionClick();
+                      onTap();
+                    },
+              onHighlightChanged: onPress,
+              borderRadius: BorderRadius.circular(8),
+              child: Padding(
+                // No leading inset: the line starts under the title's edge.
+                padding: const EdgeInsetsDirectional.fromSTEB(0, 3, 4, 3),
+                child: Row(
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    Flexible(
+                      child: AnimatedSwitcher(
+                        duration: enter.duration,
+                        reverseDuration: exit.duration,
+                        switchInCurve: enter.curve,
+                        switchOutCurve: exit.leaving,
+                        // Only the incoming line sets the width. Otherwise a
+                        // longer fading line holds the chevron at its old end.
+                        layoutBuilder: (current, previous) => AnimatedSize(
+                          alignment: AlignmentDirectional.centerStart,
+                          duration: enter.duration,
+                          curve: enter.curve,
+                          child: Stack(
+                            alignment: AlignmentDirectional.centerStart,
+                            children: [
+                              for (final outgoing in previous)
+                                Positioned.fill(
+                                  child: Align(
+                                    alignment: AlignmentDirectional.centerStart,
+                                    child: outgoing,
+                                  ),
+                                ),
+                              ?current,
+                            ],
+                          ),
                         ),
+                        // The arriving line rises into place as it fades in.
+                        // The one it replaces fades where it is: sliding it
+                        // back down read as the row bouncing.
+                        transitionBuilder: (child, animation) => FadeTransition(
+                          opacity: animation,
+                          child: SlideTransition(
+                            position: child.key == shownKey
+                                ? Tween<Offset>(
+                                    begin: const Offset(0, 0.25),
+                                    end: Offset.zero,
+                                  ).animate(animation)
+                                : const AlwaysStoppedAnimation(Offset.zero),
+                            child: child,
+                          ),
+                        ),
+                        child: child,
                       ),
-                      child: child,
                     ),
-                  ),
-                  const SizedBox(width: 4),
-                  AnimatedOpacity(
-                    opacity: blank ? 0 : 1,
-                    duration: blank ? exit.duration : enter.duration,
-                    curve: blank ? exit.curve : enter.curve,
-                    child: Icon(
-                      mornye ? CupertinoIcons.forward : Icons.chevron_right,
-                      size: mornye ? 14 : 16,
-                      color: mornye
-                          ? colorScheme.onSurface.withValues(alpha: 0.55)
-                          : colorScheme.onSurfaceVariant.withValues(alpha: 0.7),
+                    const SizedBox(width: 4),
+                    AnimatedOpacity(
+                      opacity: blank ? 0 : 1,
+                      duration: blank ? exit.duration : enter.duration,
+                      curve: blank ? exit.curve : enter.curve,
+                      child: Icon(
+                        mornye ? CupertinoIcons.forward : Icons.chevron_right,
+                        size: mornye ? 14 : 16,
+                        color: mornye
+                            ? colorScheme.onSurface.withValues(alpha: 0.55)
+                            : colorScheme.onSurfaceVariant.withValues(
+                                alpha: 0.7,
+                              ),
+                      ),
                     ),
-                  ),
-                ],
+                  ],
+                ),
               ),
             ),
           ),

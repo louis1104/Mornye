@@ -13,6 +13,7 @@ import 'package:path_provider/path_provider.dart';
 import 'package:mornye/providers/music_player_provider.dart';
 import 'package:mornye/theme/app_motion.dart';
 import 'package:mornye/theme/app_tokens.dart';
+import 'package:mornye/theme/mornye_icons.dart';
 import 'package:mornye/theme/mornye_theme.dart';
 import 'package:mornye/services/audio_analysis_jobs.dart';
 import 'package:mornye/services/audio_analysis_cache.dart';
@@ -24,6 +25,8 @@ import 'package:mornye/services/audio_compare_engine.dart';
 import 'package:mornye/services/audio_file_open_service.dart'
     show openAudioExtensions;
 import 'package:mornye/services/network_audio_analysis_input.dart';
+import 'package:mornye/utils/desktop_platform.dart';
+import 'package:mornye/widgets/track_card.dart' show RowChevron;
 import 'package:mornye/widgets/desktop/desktop_info_section.dart';
 import 'package:mornye/widgets/desktop/desktop_page_controls.dart';
 import 'package:mornye/widgets/desktop/desktop_sheet_controls.dart';
@@ -41,7 +44,9 @@ import 'package:mornye/widgets/app_icon.dart';
 import 'package:mornye/widgets/app_icon_button.dart';
 import 'package:mornye/widgets/app_loading_indicator.dart';
 import 'package:mornye/widgets/expressive_button.dart';
+import 'package:mornye/widgets/expressive_pressable.dart';
 import 'package:mornye/widgets/mornye_chrome.dart';
+import 'package:mornye/widgets/motion/step_swap.dart';
 import 'package:mornye/l10n/l10n.dart';
 import 'package:mornye/utils/android_tv.dart';
 import 'package:mornye/utils/string_utils.dart';
@@ -61,11 +66,18 @@ class AudioAnalysisCard extends StatefulWidget {
   /// it the name comes from [filePath].
   final String? exportName;
 
+  /// A finished analysis of [filePath] and its spectrogram, where the caller
+  /// has them: shown at once instead of after a look at the kept results.
+  final AudioAnalysisData? data;
+  final ui.Image? image;
+
   const AudioAnalysisCard({
     super.key,
     required this.filePath,
     this.codecHint,
     this.exportName,
+    this.data,
+    this.image,
   });
 
   @override
@@ -75,7 +87,6 @@ class AudioAnalysisCard extends StatefulWidget {
 class _AudioAnalysisCardState extends State<AudioAnalysisCard> {
   AudioAnalysisData? _data;
   bool _analyzing = false;
-  bool _checkingCache = true;
   String? _error;
   ui.Image? _spectrogramImage;
   int _spectrogramChannel = -1;
@@ -123,12 +134,12 @@ class _AudioAnalysisCardState extends State<AudioAnalysisCard> {
   void initState() {
     super.initState();
     _unsupportedCodec = unsupportedAudioAnalysisCodecLabel(widget.codecHint);
-    if (_isSupported) {
-      if (_unsupportedCodec == null) {
-        _tryLoadFromCache();
-      } else {
-        _checkingCache = false;
-      }
+    if (!_isSupported || _unsupportedCodec != null) return;
+    if ((widget.data, widget.image) case (final data?, final image?)) {
+      _data = data;
+      _spectrogramImage = image.clone();
+    } else {
+      unawaited(_tryLoadFromCache());
     }
   }
 
@@ -150,9 +161,8 @@ class _AudioAnalysisCardState extends State<AudioAnalysisCard> {
     _error = null;
     _analyzing = false;
     _unsupportedCodec = unsupportedAudioAnalysisCodecLabel(widget.codecHint);
-    _checkingCache = _isSupported && _unsupportedCodec == null;
 
-    if (_checkingCache) {
+    if (_isSupported && _unsupportedCodec == null) {
       unawaited(_tryLoadFromCache());
     }
   }
@@ -186,26 +196,25 @@ class _AudioAnalysisCardState extends State<AudioAnalysisCard> {
         if (unsupported != null) {
           await AudioAnalysisDiskCache.clearCache(expectedPath);
           if (isCurrentRequest()) {
-            setState(() {
-              _unsupportedCodec = unsupported;
-              _checkingCache = false;
-            });
+            setState(() => _unsupportedCodec = unsupported);
           }
           return;
         }
-        setState(() {
-          _data = cached;
-          _checkingCache = false;
-        });
         var image = await AudioAnalysisDiskCache.loadSpectrogramFromCache(
           expectedPath,
           channel: _spectrogramChannel,
         );
-        if (image == null &&
-            NetworkAudioAnalysisInput.isNetwork(expectedPath)) {
+        if (!isCurrentRequest()) return image?.dispose();
+        // A kept picture comes with its numbers, in one piece.
+        setState(() {
+          _data = cached;
+          _spectrogramImage = image;
+        });
+        if (image != null) return;
+        if (NetworkAudioAnalysisInput.isNetwork(expectedPath)) {
           return; // Opening metadata must not fetch the complete remote audio.
         }
-        image ??= await _generateAndCacheSpectrogram(
+        image = await _generateAndCacheSpectrogram(
           filePath: expectedPath,
           analysisData: cached,
           requestId: requestId,
@@ -225,9 +234,6 @@ class _AudioAnalysisCardState extends State<AudioAnalysisCard> {
     } finally {
       releaseCache();
       unawaited(AudioAnalysisDiskCache.trimCache());
-    }
-    if (isCurrentRequest()) {
-      setState(() => _checkingCache = false);
     }
   }
 
@@ -423,61 +429,20 @@ class _AudioAnalysisCardState extends State<AudioAnalysisCard> {
     }
   }
 
-  /// Renders the spectrogram with its axes and legend, then asks where to
-  /// save it: the save panel on desktop, the system file picker on mobile.
   Future<void> _saveSpectrogram() async {
     final data = _data;
     final shown = _spectrogramImage;
     if (data == null || shown == null || _savingSpectrogram) return;
-    final l10n = context.l10n;
-    final channel = _spectrogramChannel;
-    final baseName = audioSpectrogramExportBaseName(
-      widget.filePath,
-      exportName: widget.exportName,
-    );
-    final fileName = channel < 0
-        ? '${baseName}_spectrogram.png'
-        : '${baseName}_spectrogram_ch${channel + 1}.png';
-    // A channel switch disposes the shown image while this still renders.
-    final image = shown.clone();
     setState(() => _savingSpectrogram = true);
-    try {
-      final bytes = await renderAudioSpectrogramPng(
-        image: image,
-        title: baseName,
-        sampleRate: data.sampleRate,
-        duration: data.duration,
-        details: [
-          '${l10n.audioAnalysisSampleRate}: ${data.sampleRate} Hz',
-          '${l10n.audioAnalysisNyquist}: '
-              '${(data.sampleRate / 2000).toStringAsFixed(1)} kHz',
-          if (channel >= 0) 'Ch ${channel + 1}',
-        ],
-      );
-      final saved = await FilePicker.saveFile(
-        fileName: fileName,
-        bytes: bytes,
-        mimeType: 'image/png',
-        dialogTitle: l10n.audioAnalysisSaveSpectrogram,
-      );
-      if (saved == null || !mounted) return;
-      final savedName = saved.scheme == 'file'
-          ? p.basename(saved.toFilePath())
-          : fileName;
-      showAppSnackBar(
-        context,
-        content: Text(l10n.audioAnalysisSpectrogramSaved(savedName)),
-      );
-    } catch (e) {
-      if (!mounted) return;
-      showAppSnackBar(
-        context,
-        content: Text(l10n.trackSaveFailed(context.friendlyError(e))),
-      );
-    } finally {
-      image.dispose();
-      if (mounted) setState(() => _savingSpectrogram = false);
-    }
+    await saveAudioSpectrogram(
+      context,
+      image: shown,
+      data: data,
+      filePath: widget.filePath,
+      exportName: widget.exportName,
+      channel: _spectrogramChannel,
+    );
+    if (mounted) setState(() => _savingSpectrogram = false);
   }
 
   /// The desktop info layout's group before a result: its title as a link
@@ -534,8 +499,6 @@ class _AudioAnalysisCardState extends State<AudioAnalysisCard> {
     final cs = Theme.of(context).colorScheme;
     final l10n = context.l10n;
 
-    if (_checkingCache) return const SizedBox.shrink();
-
     final info = desktopInfoLayout(context);
     if (info &&
         (_unsupportedCodec != null ||
@@ -544,15 +507,66 @@ class _AudioAnalysisCardState extends State<AudioAnalysisCard> {
             _data == null)) {
       return _buildDesktopEntry(context);
     }
+    final card = _buildCard(context, cs, l10n, info);
+    // The card eases between idle, working and its result.
+    final resize = AppMotion.surface(context);
+    final fade = AppMotion.effects(
+      context,
+      const AppMotionSpec(Duration.zero, Curves.linear),
+      mornye: MornyeMotion.effects,
+    );
+    final swap = AnimatedSwitcher(
+      duration: fade.duration,
+      switchInCurve: fade.curve,
+      switchOutCurve: fade.leaving,
+      layoutBuilder: (current, previous) => Stack(
+        alignment: Alignment.topCenter,
+        children: [...previous, ?current],
+      ),
+      child: KeyedSubtree(
+        key: ValueKey(
+          _unsupportedCodec != null
+              ? 'unsupported'
+              : _analyzing
+              ? 'analyzing'
+              : _error != null
+              ? 'error'
+              : _data == null
+              ? 'idle'
+              : 'result',
+        ),
+        child: card,
+      ),
+    );
+    // A zero-length AnimatedSize re-dirties itself during layout.
+    if (resize.duration == Duration.zero) return swap;
+    return AnimatedSize(
+      duration: resize.duration,
+      curve: resize.curve,
+      alignment: Alignment.topCenter,
+      child: swap,
+    );
+  }
+
+  Widget _buildCard(
+    BuildContext context,
+    ColorScheme cs,
+    AppLocalizations l10n,
+    bool info,
+  ) {
+    // A Material box matches the groups around it, without an outline.
+    final shape = RoundedRectangleBorder(
+      borderRadius: BorderRadius.circular(20),
+      side: materialRefreshedLayout(context)
+          ? BorderSide.none
+          : BorderSide(color: cs.outlineVariant.withValues(alpha: 0.5)),
+    );
 
     if (_unsupportedCodec != null) {
       return AppContentCard(
         elevation: 0,
         color: settingsGroupColor(context),
-        shape: RoundedRectangleBorder(
-          borderRadius: BorderRadius.circular(20),
-          side: BorderSide(color: cs.outlineVariant.withValues(alpha: 0.5)),
-        ),
+        shape: shape,
         child: Padding(
           padding: const EdgeInsets.all(20),
           child: Row(
@@ -593,10 +607,7 @@ class _AudioAnalysisCardState extends State<AudioAnalysisCard> {
       return AppContentCard(
         elevation: 0,
         color: settingsGroupColor(context),
-        shape: RoundedRectangleBorder(
-          borderRadius: BorderRadius.circular(20),
-          side: BorderSide(color: cs.outlineVariant.withValues(alpha: 0.5)),
-        ),
+        shape: shape,
         child: Padding(
           padding: const EdgeInsets.all(24),
           child: Center(
@@ -626,7 +637,10 @@ class _AudioAnalysisCardState extends State<AudioAnalysisCard> {
           padding: const EdgeInsets.all(16),
           child: Row(
             children: [
-              Icon(Icons.error_outline, color: cs.onErrorContainer),
+              Icon(
+                context.adaptiveIcon(Icons.error_outline),
+                color: cs.onErrorContainer,
+              ),
               const SizedBox(width: 12),
               Expanded(
                 child: Text(
@@ -650,18 +664,17 @@ class _AudioAnalysisCardState extends State<AudioAnalysisCard> {
     }
 
     if (_data == null) {
-      return AppContentCard(
+      // The card that starts the analysis gives under a press in Material.
+      Widget idle([ValueChanged<bool>? onHighlightChanged]) => AppContentCard(
         elevation: 0,
         color: settingsGroupColor(context),
-        shape: RoundedRectangleBorder(
-          borderRadius: BorderRadius.circular(20),
-          side: BorderSide(color: cs.outlineVariant.withValues(alpha: 0.5)),
-        ),
+        shape: shape,
         child: InkWell(
           onTap: _analyze,
+          onHighlightChanged: onHighlightChanged,
           borderRadius: BorderRadius.circular(20),
           child: Padding(
-            padding: const EdgeInsets.all(20),
+            padding: EdgeInsets.all(context.isMornye ? 16 : 20),
             child: Row(
               children: [
                 Expanded(
@@ -687,12 +700,24 @@ class _AudioAnalysisCardState extends State<AudioAnalysisCard> {
                     ],
                   ),
                 ),
-                Icon(Icons.chevron_right, color: cs.onSurfaceVariant),
+                if (context.isMornye && !isDesktopPlatform)
+                  const RowChevron()
+                else
+                  Icon(
+                    context.adaptiveIcon(Icons.chevron_right),
+                    color: cs.onSurfaceVariant,
+                  ),
               ],
             ),
           ),
         ),
       );
+      return materialRefreshedLayout(context)
+          ? ExpressivePressable.builder(
+              builder: (context, onHighlightChanged) =>
+                  idle(onHighlightChanged),
+            )
+          : idle();
     }
 
     final data = _data!;

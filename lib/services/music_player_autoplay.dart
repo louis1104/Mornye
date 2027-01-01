@@ -536,6 +536,7 @@ class _MusicAutoplay {
 
   bool get enabled =>
       handler._settings.autoplay &&
+      handler._pendingQueue == null &&
       handler._repeatMode == AudioServiceRepeatMode.none;
 
   int get manualInsertIndex {
@@ -554,10 +555,13 @@ class _MusicAutoplay {
 
   void dismiss(PlayableMedia item) => _dismissed.add(item.source);
 
+  /// Takes back [dismiss] for a song the listener put back.
+  void allow(PlayableMedia item) => _dismissed.remove(item.source);
+
   // Queue resets and shuffle must not erase which songs were just offered.
   void remember(PlayableMedia item) {
     history.remember(item);
-    unawaited(history.flush());
+    history.flushLater();
   }
 
   void updateMode() {

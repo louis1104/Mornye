@@ -20,6 +20,7 @@ import 'package:mornye/theme/mornye_theme.dart';
 import 'package:mornye/widgets/selection_bottom_bar.dart';
 
 import 'support/re_enrich_settings.dart';
+import 'support/selection_actions.dart';
 
 class _History extends DownloadHistoryNotifier {
   final _updates = <String, String?>{};
@@ -298,15 +299,17 @@ void main() {
           ),
         );
         await tester.pumpAndSettle();
-        await tester.scrollUntilVisible(find.text('Track'), 200);
-        await tester.longPress(find.text('Track'));
+        final track = find.text('Track').hitTestable();
+        await tester.scrollUntilVisible(track, 200);
+        await tester.pumpAndSettle();
+        await tester.longPress(track);
         await tester.pumpAndSettle();
         final l10n = AppLocalizations.of(
           tester.element(find.byType(SelectionBottomBar)),
         );
 
         Future<void> openReEnrich() async {
-          await tester.tap(find.text('${l10n.trackReEnrich} (1)'));
+          await tapSelectionAction(tester, '${l10n.trackReEnrich} (1)');
           await tester.pumpAndSettle();
           expect(find.byType(SelectionBottomBar), findsNothing);
           expect(find.text('Review changes'), findsOneWidget);

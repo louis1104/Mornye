@@ -7,13 +7,12 @@ import 'package:mornye/l10n/l10n.dart';
 import 'package:mornye/providers/extension_provider.dart';
 import 'package:mornye/providers/settings_provider.dart';
 import 'package:mornye/theme/app_tokens.dart';
-import 'package:mornye/theme/mornye_theme.dart' show MornyeSettingsTheme;
+import 'package:mornye/theme/mornye_theme.dart';
 import 'package:mornye/widgets/discard_changes_dialog.dart';
 import 'package:mornye/widgets/priority_settings_scaffold.dart';
 import 'package:mornye/widgets/reorderable_priority_item.dart';
 import 'package:mornye/widgets/settings_form.dart';
 import 'package:mornye/widgets/settings_group.dart';
-import 'package:mornye/constants/music_services.dart';
 
 class LyricsProviderPriorityPage extends ConsumerStatefulWidget {
   const LyricsProviderPriorityPage({super.key});
@@ -27,14 +26,9 @@ class _LyricsProviderPriorityPageState
     extends ConsumerState<LyricsProviderPriorityPage> {
   static const _builtInProviderIds = [
     'lrclib',
-    'netease',
-    'musixmatch',
     'apple_music',
     'mornye_lyrics',
     'qqmusic',
-    'spotify',
-    'deezer',
-    'youtube',
     'kugou',
     'genius',
     'lyricsplus',
@@ -70,12 +64,15 @@ class _LyricsProviderPriorityPageState
     final extensions = ref.watch(extensionProvider).extensions;
     final extensionNames = <String, String>{
       for (final extension in extensions)
-        if (extension.enabled && extension.hasLyricsProvider)
+        if (extension.hasLyricsProvider)
           'extension:${extension.id.toLowerCase()}': extension.displayName,
     };
+    // A switched-off extension keeps its place, but cannot be added.
     final allProviderIds = <String>[
       ..._builtInProviderIds,
-      ...extensionNames.keys.where((id) => !_builtInProviderIds.contains(id)),
+      for (final extension in extensions)
+        if (extension.enabled && extension.hasLyricsProvider)
+          'extension:${extension.id.toLowerCase()}',
     ];
     final disabled = allProviderIds
         .where((id) => !_enabledProviders.contains(id))
@@ -105,6 +102,7 @@ class _LyricsProviderPriorityPageState
           SliverPriorityPadding(
             sliver: SliverReorderableList(
               proxyDecorator: priorityDragProxy(context),
+              onReorderStart: priorityPickUpTick(context),
               itemCount: _enabledProviders.length,
               itemBuilder: (context, index) {
                 final id = _enabledProviders[index];
@@ -221,22 +219,10 @@ class _LyricsProviderPriorityPageState
           description: context.l10n.lyricsProviderLrclibDesc,
           icon: Icons.subtitles_outlined,
         );
-      case 'netease':
-        return _LyricsProviderInfo(
-          name: 'Netease',
-          description: context.l10n.lyricsProviderNeteaseDesc,
-          icon: Icons.cloud_outlined,
-        );
-      case 'musixmatch':
-        return _LyricsProviderInfo(
-          name: 'Musixmatch',
-          description: context.l10n.lyricsProviderMusixmatchDesc,
-          icon: Icons.translate,
-        );
       case 'apple_music':
         return _LyricsProviderInfo(
-          name: 'Apple Music',
-          description: context.l10n.lyricsProviderAppleMusicDesc,
+          name: 'Paxsenix',
+          description: context.l10n.lyricsProviderPaxsenixDesc,
           icon: Icons.music_note,
         );
       case 'mornye_lyrics':
@@ -250,24 +236,6 @@ class _LyricsProviderPriorityPageState
           name: 'QQ Music',
           description: context.l10n.lyricsProviderQqMusicDesc,
           icon: Icons.queue_music,
-        );
-      case MusicServices.spotify:
-        return _LyricsProviderInfo(
-          name: 'Spotify',
-          description: context.l10n.lyricsProviderBuiltInProxyDesc,
-          icon: Icons.graphic_eq,
-        );
-      case MusicServices.deezer:
-        return _LyricsProviderInfo(
-          name: 'Deezer',
-          description: context.l10n.lyricsProviderBuiltInProxyDesc,
-          icon: Icons.album_outlined,
-        );
-      case 'youtube':
-        return _LyricsProviderInfo(
-          name: 'YouTube',
-          description: context.l10n.lyricsProviderBuiltInProxyDesc,
-          icon: Icons.smart_display_outlined,
         );
       case 'kugou':
         return _LyricsProviderInfo(
@@ -378,7 +346,27 @@ class _DisabledProviderItem extends StatelessWidget {
       );
     }
 
-    final backgroundColor = isDark
+    if (context.isMornye) {
+      return PriorityGroupRow(
+        isFirst: isFirst,
+        isLast: isLast,
+        name: info.name,
+        subtitle: info.description,
+        trailing: AppSwitch(
+          value: false,
+          semanticLabel: info.name,
+          onChanged: (_) => onToggle(),
+        ),
+        onTap: onToggle,
+      );
+    }
+
+    // Refreshed Material keeps its groups' fill and readable text; the
+    // switch says off.
+    final refreshed = materialRefreshedLayout(context);
+    final backgroundColor = refreshed
+        ? settingsGroupColor(context)
+        : isDark
         ? Color.alphaBlend(
             Colors.white.withValues(alpha: 0.03),
             colorScheme.surface,
@@ -389,7 +377,7 @@ class _DisabledProviderItem extends StatelessWidget {
     return Padding(
       padding: EdgeInsets.only(bottom: priorityRowGap(context, last: isLast)),
       child: Opacity(
-        opacity: 0.6,
+        opacity: refreshed ? 1 : 0.6,
         child: Material(
           color: backgroundColor,
           borderRadius: radius,
@@ -419,7 +407,11 @@ class _DisabledProviderItem extends StatelessWidget {
                         Text(
                           info.description,
                           style: Theme.of(context).textTheme.bodySmall
-                              ?.copyWith(color: colorScheme.outline),
+                              ?.copyWith(
+                                color: refreshed
+                                    ? colorScheme.onSurfaceVariant
+                                    : colorScheme.outline,
+                              ),
                         ),
                       ],
                     ),

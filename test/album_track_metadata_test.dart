@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:convert';
 
 import 'package:material_ui/material_ui.dart';
@@ -5,18 +6,23 @@ import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:shared_preferences/shared_preferences.dart';
+import 'package:mornye/controllers/clickable_metadata.dart';
 import 'package:mornye/l10n/app_localizations.dart';
 import 'package:mornye/models/track.dart';
+import 'package:mornye/providers/recent_access_provider.dart';
 import 'package:mornye/screens/album_screen.dart';
 import 'package:mornye/screens/home_tab.dart';
 import 'package:mornye/services/platform_bridge.dart';
+import 'package:mornye/theme/app_theme.dart';
 import 'package:mornye/theme/mornye_theme.dart';
 import 'package:mornye/widgets/album_description.dart';
 import 'package:mornye/widgets/album_detail_header.dart';
+import 'package:mornye/widgets/app_sliver_header.dart';
 import 'package:mornye/widgets/audio_quality_badges.dart';
 import 'package:mornye/widgets/disc_separator_chip.dart';
 import 'package:mornye/widgets/track_list_tile.dart';
 
+import 'support/page_back.dart';
 import 'support/tooltip_finder.dart';
 
 void main() {
@@ -40,6 +46,99 @@ void main() {
     await PlatformBridge.clearTrackCache();
     backendMessenger.setMockMethodCallHandler(backendChannel, null);
   });
+
+  for (final (source, songOnly) in [
+    ('example-metadata', false),
+    ('example-metadata', true),
+    (null, false),
+  ]) {
+    testWidgets('Go to Album waits for a missing title '
+        '(source: $source, song only: $songOnly)', (tester) async {
+      tester.view.physicalSize = const Size(390, 900);
+      tester.view.devicePixelRatio = 1;
+      addTearDown(tester.view.reset);
+      final metadata = Completer<String>();
+      final lookup = source == null
+          ? 'handleURLWithExtension'
+          : 'getProviderMetadata';
+      backendMessenger.setMockMethodCallHandler(
+        backendChannel,
+        (call) async => call.method == lookup ? metadata.future : null,
+      );
+      await tester.pumpWidget(
+        ProviderScope(
+          child: MaterialApp(
+            localizationsDelegates: AppLocalizations.localizationsDelegates,
+            supportedLocales: AppLocalizations.supportedLocales,
+            home: const Scaffold(body: Text('Song')),
+          ),
+        ),
+      );
+      final id = 'record-$source-$songOnly';
+      final container = ProviderScope.containerOf(
+        tester.element(find.text('Song')),
+      );
+      final song = Track(
+        id: 'song',
+        name: 'Example Song',
+        artistName: 'Example Artist',
+        albumId: id,
+        albumName: '',
+        duration: 140,
+        source: source,
+      );
+      await navigateToTrackAlbum(tester.element(find.text('Song')), song);
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 500));
+      final skeleton = find.byKey(const ValueKey('collection-title-skeleton'));
+      expect(find.text('Album'), findsNothing);
+      expect(skeleton, findsOneWidget);
+      expect(container.read(recentAccessProvider).items, isEmpty);
+      metadata.complete(
+        jsonEncode({
+          if (!songOnly)
+            (source == null ? 'album' : 'album_info'): {
+              'name': 'Resolved Title',
+            },
+          'tracks': [
+            if (songOnly)
+              {
+                'id': 'other',
+                'name': 'Bonus',
+                'album_id': 'other',
+                'album_name': 'Another edition',
+              },
+            {
+              'id': 'song',
+              'name': 'Example Song',
+              'artists': 'Example Artist',
+              if (songOnly) 'album_id': id,
+              if (songOnly) 'album_name': 'Resolved Title',
+            },
+          ],
+        }),
+      );
+      await tester.pumpAndSettle();
+      expect(skeleton, findsNothing);
+      expect(find.text('Resolved Title'), findsWidgets);
+      expect(
+        container.read(recentAccessProvider).items.single.name,
+        'Resolved Title',
+      );
+      if (source == null) {
+        // The catalog page keeps the resolved name with its cached songs.
+        await pageBack(tester);
+        await tester.pumpAndSettle();
+        await navigateToTrackAlbum(tester.element(find.text('Song')), song);
+        await tester.pump();
+        await tester.pump(const Duration(milliseconds: 16));
+        expect(skeleton, findsNothing);
+        expect(find.text('Resolved Title'), findsWidgets);
+        await tester.pumpAndSettle();
+      }
+      expect(tester.takeException(), isNull);
+    });
+  }
 
   for (final nested in [true, false]) {
     for (final fetchedName in ['Actual Album Title', '  ']) {
@@ -154,7 +253,7 @@ void main() {
     );
     await tester.pumpAndSettle();
     expect(find.byType(AlbumScreen), findsNothing);
-    expect(find.text('No tracks found'), findsOneWidget);
+    expect(find.text('No songs found'), findsOneWidget);
     expect(find.text('Retry'), findsOneWidget);
     expect(requests, 1);
     expect(tester.takeException(), isNull);
@@ -163,13 +262,91 @@ void main() {
     await tester.pump(const Duration(seconds: 1));
   });
 
+  testWidgets('a Material phone keeps the large title over the failure', (
+    tester,
+  ) async {
+    SharedPreferences.setMockInitialValues({});
+    tester.view.physicalSize = const Size(390, 844);
+    tester.view.devicePixelRatio = 1;
+    addTearDown(tester.view.reset);
+    const channel = MethodChannel('com.zarz.mornye/backend');
+    final messenger = tester.binding.defaultBinaryMessenger;
+    messenger.setMockMethodCallHandler(channel, (call) async {
+      if (call.method != 'getProviderMetadata') return null;
+      return jsonEncode({
+        'album_info': {'name': 'Example Album', 'artists': 'Example Artist'},
+        'track_list': <Object>[],
+      });
+    });
+    addTearDown(() => messenger.setMockMethodCallHandler(channel, null));
+    await tester.pumpWidget(
+      ProviderScope(
+        child: MaterialApp(
+          theme: AppTheme.light(),
+          localizationsDelegates: AppLocalizations.localizationsDelegates,
+          supportedLocales: AppLocalizations.supportedLocales,
+          home: const ExtensionAlbumScreen(
+            extensionId: 'example-metadata',
+            albumId: 'example-album-phone',
+            albumName: 'Album',
+          ),
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+    expect(find.byType(AppSliverHeader), findsOneWidget);
+    expect(find.text('No songs found'), findsOneWidget);
+    expect(find.text('Retry'), findsOneWidget);
+    expect(tester.takeException(), isNull);
+    await tester.pumpWidget(const SizedBox());
+    await tester.pump(const Duration(seconds: 1));
+  });
+
+  testWidgets('a Material phone leads a failed album with plain words', (
+    tester,
+  ) async {
+    SharedPreferences.setMockInitialValues({});
+    tester.view.physicalSize = const Size(390, 844);
+    tester.view.devicePixelRatio = 1;
+    addTearDown(tester.view.reset);
+    const channel = MethodChannel('com.zarz.mornye/backend');
+    final messenger = tester.binding.defaultBinaryMessenger;
+    // No answer at all: the extension's own message must not come first.
+    messenger.setMockMethodCallHandler(channel, (call) async => null);
+    addTearDown(() => messenger.setMockMethodCallHandler(channel, null));
+    await tester.pumpWidget(
+      ProviderScope(
+        child: MaterialApp(
+          theme: AppTheme.light(),
+          localizationsDelegates: AppLocalizations.localizationsDelegates,
+          supportedLocales: AppLocalizations.supportedLocales,
+          home: const ExtensionAlbumScreen(
+            extensionId: 'example-metadata',
+            albumId: 'example-album-failed',
+            albumName: 'Album',
+          ),
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+    // The shared notice leads with what failed and puts the advice under it.
+    expect(find.text("Couldn't open this album"), findsOneWidget);
+    expect(find.text('Check your connection and try again.'), findsOneWidget);
+    expect(find.textContaining('getProviderMetadata'), findsNothing);
+    expect(find.text('Retry'), findsOneWidget);
+    expect(tester.takeException(), isNull);
+    await tester.pumpWidget(const SizedBox());
+    await tester.pump(const Duration(seconds: 1));
+  });
+
   for (final mornye in [false, true]) {
     for (final discs in [1, 2]) {
       testWidgets('online album disc groups (Mornye: $mornye, discs: $discs)', (
         tester,
       ) async {
-        await tester.binding.setSurfaceSize(const Size(430, 1200));
-        addTearDown(() => tester.binding.setSurfaceSize(null));
+        tester.view.physicalSize = const Size(430, 1200);
+        tester.view.devicePixelRatio = 1;
+        addTearDown(tester.view.reset);
         backendMessenger.setMockMethodCallHandler(backendChannel, (call) async {
           if (call.method != 'getProviderMetadata') return null;
           return jsonEncode({
@@ -305,8 +482,9 @@ void main() {
     testWidgets('Material album quality badges: ${scenario.name}', (
       tester,
     ) async {
-      await tester.binding.setSurfaceSize(const Size(430, 1400));
-      addTearDown(() => tester.binding.setSurfaceSize(null));
+      tester.view.physicalSize = const Size(430, 1400);
+      tester.view.devicePixelRatio = 1;
+      addTearDown(tester.view.reset);
       await tester.pumpWidget(
         ProviderScope(
           child: MaterialApp(
@@ -399,6 +577,7 @@ void main() {
       'name': 'Example Song',
       'artists': 'Example Artist',
       'album_name': 'Example Album',
+      'external_urls': 'https://music.example.org/tracks/song-1',
       'duration_ms': 180000,
       'track_number': 1,
       'genre': 'Example Genre',
@@ -463,6 +642,8 @@ void main() {
         .widget<TrackListTile>(find.byType(TrackListTile).first)
         .track;
     expect(albumTrack.id, searchTrack.id);
+    expect(albumTrack.externalUrl, 'https://music.example.org/tracks/song-1');
+    expect(albumTrack.externalUrl, searchTrack.externalUrl);
     expect(albumTrack.name, searchTrack.name);
     expect(albumTrack.genre, searchTrack.genre);
     expect(albumTrack.label, searchTrack.label);

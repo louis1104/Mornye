@@ -1,8 +1,13 @@
 import 'dart:convert';
 import 'dart:typed_data';
 
+import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:shared_preferences/shared_preferences.dart';
+import 'package:sqflite_common_ffi/sqflite_ffi.dart';
 import 'package:mornye/models/track.dart';
+import 'package:mornye/providers/library_collections_provider.dart';
+import 'package:mornye/services/library_collections_database.dart';
 import 'package:mornye/services/library_database.dart';
 import 'package:mornye/services/playlist_sources.dart';
 
@@ -34,6 +39,7 @@ class _Library extends Fake implements LibraryDatabase {
   _Library(this.rows);
 
   final List<Map<String, dynamic>> rows;
+  bool available = true;
   final lookups = <LocalLibraryBatchLookupRequest>[];
 
   @override
@@ -53,7 +59,12 @@ class _Library extends Fake implements LibraryDatabase {
 
   @override
   Future<List<LocalLibrarySource>> getSources() async => [
-    LocalLibrarySource(id: 'music', path: _tree, displayName: 'Music'),
+    LocalLibrarySource(
+      id: 'music',
+      path: _tree,
+      displayName: 'Music',
+      available: available,
+    ),
   ];
 
   @override
@@ -75,6 +86,112 @@ class _Library extends Fake implements LibraryDatabase {
 }
 
 void main() {
+  TestWidgetsFlutterBinding.ensureInitialized();
+
+  test(
+    'CSV album images back up missing local artwork and reject file URLs',
+    () async {
+      final library = _Library([
+        _row('match', '/music/test.flac'),
+        _row('custom', '/music/custom.flac', title: 'Custom')
+          ..['coverPath'] = '/covers/custom.jpg',
+      ]);
+      final entries = await parsePlaylistImportFile(
+        Uint8List.fromList(
+          utf8.encode(
+            'Track Name,Artist Name(s),Album Image URL\r\n'
+            'Song,Artist,"https://example.test/a,b.jpg"\r\n'
+            'Custom,Artist,https://example.test/c.jpg\r\n'
+            'Rejected,Artist,file:///private.jpg\r\n'
+            'Missing,Artist,\r\n',
+          ),
+        ),
+        'playlist.csv',
+      );
+      final result = await matchPlaylistImport(entries, library);
+      expect(result.matched, 2);
+      expect(result.tracks.map((track) => track.coverUrl), [
+        'https://example.test/a,b.jpg',
+        '/covers/custom.jpg',
+        null,
+        null,
+      ]);
+    },
+  );
+
+  test(
+    'folder playlist follows scans after restart and preserves manual songs',
+    () async {
+      SharedPreferences.setMockInitialValues({});
+      sqfliteFfiInit();
+      final db = await LibraryCollectionsDatabase.openWithFactory(
+        databaseFactoryFfi,
+        inMemoryDatabasePath,
+      );
+      addTearDown(db.close);
+      final collections = LibraryCollectionsDatabase.withDatabase(db);
+      ProviderContainer open() => ProviderContainer(
+        overrides: [
+          libraryCollectionsProvider.overrideWith(
+            () => LibraryCollectionsNotifier(database: collections),
+          ),
+        ],
+      );
+      final library = _Library([
+        _row('old', '/Music/A/old.flac'),
+        _row('other', '/Music/AB/other.flac'),
+      ]);
+      final folder = await libraryFolderTree('/Music/A', library);
+      final first = open();
+      final writer = first.read(libraryCollectionsProvider.notifier);
+      final id = await writer.createPlaylist('Different name');
+      await writer.linkPlaylistFolder(
+        id,
+        folder,
+        await libraryFolderTreeTracks(folder, library),
+      );
+      await writer.addTrackToPlaylist(
+        id,
+        const Track(
+          id: 'manual',
+          name: 'Added',
+          artistName: 'Artist',
+          albumName: 'Album',
+          duration: 12,
+        ),
+      );
+      first.dispose();
+      final next = open();
+      addTearDown(next.dispose);
+      final notifier = next.read(libraryCollectionsProvider.notifier);
+      await notifier.ensurePlaylistLoaded(id);
+      List<String> ids() => next
+          .read(libraryCollectionsProvider)
+          .playlistById(id)!
+          .tracks
+          .map((entry) => entry.track.id)
+          .toList();
+      expect(ids(), ['old', 'manual']);
+      library.rows.removeAt(0);
+      library.rows.add(_row('new', '/Music/A/disc/new.flac'));
+      await notifier.refreshPlaylistFolders('different-source', library);
+      expect(ids(), ['old', 'manual']);
+      await notifier.refreshPlaylistFolders('music', library);
+      expect(ids(), ['manual', 'new']);
+      await notifier.refreshPlaylistFolders('music', library);
+      expect(ids(), ['manual', 'new']);
+      library.rows.clear();
+      library.available = false;
+      await notifier.refreshPlaylistFolders('music', library);
+      expect(ids(), ['manual', 'new']);
+      library.available = true;
+      await notifier.refreshPlaylistFolders('music', library);
+      expect(ids(), ['manual']);
+      await notifier.deletePlaylists([id]);
+      expect(await collections.playlistFolders('music'), isEmpty);
+    },
+  );
+
   test('folders come from SAF trees, plain paths and network shares', () {
     expect(libraryFolderPath(_document('Album/01.flac')), 'Album');
     expect(libraryFolderPath(_document('loose.flac')), '');
@@ -89,7 +206,7 @@ void main() {
   });
 
   test('groups folders by source, named after the folder or source', () {
-    final folders = groupLibraryFolders(
+    final folders = groupLibraryFolderTree(
       [
         (id: '1', sourceId: 'music', filePath: _document('b/one.flac')),
         (id: '2', sourceId: 'music', filePath: _document('A/two.flac')),
@@ -102,13 +219,18 @@ void main() {
     expect(
       [
         for (final folder in folders)
-          (folder.name, folder.path, folder.ids.join(',')),
+          (
+            folder.sourceId,
+            folder.name,
+            folder.path,
+            (folder.ids.toList()..sort()).join(','),
+          ),
       ],
       [
-        ('A', 'A', '2'),
-        ('b', '/sd/b', '5'),
-        ('b', 'b', '1,3'),
-        ('Music', '', '4'),
+        ('music', 'A', 'A', '2'),
+        ('other', 'b', '/sd/b', '5'),
+        ('music', 'b', 'b', '1,3'),
+        ('music', 'Music', '', '1,2,3,4'),
       ],
     );
   });

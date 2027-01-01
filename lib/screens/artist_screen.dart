@@ -1,24 +1,37 @@
 import 'dart:async';
 import 'dart:math' as math;
 
+import 'package:flutter/foundation.dart' show ValueListenable, setEquals;
 import 'package:material_ui/material_ui.dart';
 import 'package:cupertino_ui/cupertino_ui.dart';
+import 'package:mornye/theme/app_tokens.dart';
 import 'package:mornye/theme/mornye_theme.dart';
 import 'package:mornye/widgets/app_alert_dialog.dart';
-import 'package:mornye/widgets/app_icon_button.dart';
+import 'package:mornye/widgets/app_icon.dart';
+import 'package:mornye/widgets/bar_back_button.dart';
 import 'package:mornye/widgets/app_loading_indicator.dart';
 import 'package:mornye/widgets/app_sliver_header.dart';
 import 'package:mornye/widgets/app_progress_indicator.dart';
 import 'package:mornye/widgets/expressive_button.dart';
+import 'package:mornye/widgets/expressive_pressable.dart';
+import 'package:mornye/widgets/shelf_tile_ink.dart';
 import 'package:mornye/theme/mornye_icons.dart';
 import 'package:mornye/widgets/mornye_artist_header.dart';
 import 'package:mornye/widgets/mornye_chrome.dart';
 import 'package:mornye/widgets/album_detail_header.dart';
+import 'package:mornye/widgets/collection_hero/album_carousel.dart'
+    show CarouselAlbum;
+import 'package:mornye/widgets/collection_hero/album_row.dart';
+import 'package:mornye/widgets/collection_hero/collection_hero.dart';
+import 'package:mornye/widgets/collection_hero/hero_buttons.dart';
+import 'package:mornye/widgets/collection_scaffold.dart';
+import 'package:mornye/widgets/header_toolbar_actions.dart';
 import 'package:mornye/utils/album_track_metadata.dart';
 import 'package:mornye/theme/cover_palette.dart';
 import 'package:mornye/widgets/app_bottom_sheet.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
+import 'package:flutter_riverpod/misc.dart' show ProviderListenable;
 import 'package:intl/intl.dart';
 import 'package:mornye/l10n/l10n.dart';
 import 'package:mornye/models/track.dart';
@@ -57,27 +70,35 @@ import 'package:mornye/controllers/selection_mode_mixin.dart';
 import 'package:mornye/controllers/track_history_snapshot.dart';
 import 'package:mornye/widgets/download_service_picker.dart';
 import 'package:mornye/widgets/error_card.dart';
+import 'package:mornye/widgets/selection_action_button.dart';
 import 'package:mornye/widgets/selection_bottom_bar.dart';
+import 'package:mornye/widgets/loaded_sliver_fade_in.dart'
+    show LoadedSliverFadeIn;
 import 'package:mornye/widgets/settings_group.dart';
-import 'package:mornye/widgets/track_card.dart';
+import 'package:mornye/widgets/sheet_pages.dart';
+import 'package:mornye/widgets/radio/radio_common.dart'
+    show MediaRowColumns, mediaRowColumnsWidth;
 import 'package:mornye/widgets/in_library_badge.dart';
 import 'package:mornye/widgets/track_collection_quick_actions.dart';
 import 'package:mornye/widgets/animation_utils.dart';
 import 'package:mornye/widgets/cached_cover_image.dart';
+import 'package:mornye/widgets/cover_stand_in.dart';
 import 'package:mornye/widgets/playlist_picker_sheet.dart';
 import 'package:mornye/widgets/motion_header_banner.dart';
 import 'package:mornye/widgets/sliver_layout_info_builder.dart';
+import 'package:mornye/widgets/song_menu/lifted_cover.dart';
+import 'package:mornye/widgets/top_bar_frost.dart';
 import 'package:mornye/widgets/cross_extension_share_sheet.dart';
 import 'package:mornye/widgets/view_queue_snackbar_action.dart';
 import 'package:mornye/widgets/app_snack_bar.dart';
 import 'package:mornye/widgets/downloadable_cover.dart';
-import 'package:mornye/widgets/expressive_button_group.dart';
-import 'package:mornye/widgets/expressive_icon_button.dart';
 import 'package:mornye/widgets/desktop/context_menu.dart';
 import 'package:mornye/widgets/desktop/desktop_scroll_arrows.dart';
 import 'package:mornye/widgets/desktop/desktop_selection.dart';
 import 'package:mornye/widgets/desktop/detail_header.dart';
 import 'package:mornye/widgets/desktop/hover_play_button.dart';
+import 'package:mornye/widgets/desktop/row_action_reveal.dart';
+import 'package:mornye/widgets/tv_navigation.dart';
 import 'package:mornye/utils/desktop_platform.dart';
 import 'package:mornye/theme/app_motion.dart';
 import 'package:mornye/theme/material_expressive.dart';
@@ -87,6 +108,31 @@ part 'artist_screen_widgets.dart';
 part 'artist_screen_discography.dart';
 
 final _log = AppLogger('ArtistScreen');
+
+/// The height a refreshed Material artist header rests at: [designed], but
+/// ending above the floating player and bar, down to what its name and
+/// actions under the bar need. Its loading stand-in rests at the same height.
+double materialArtistHeaderHeight(
+  BuildContext context,
+  double designed, {
+  bool concerts = false,
+  bool listeners = false,
+  bool actions = true,
+}) {
+  final scaler = MediaQuery.textScalerOf(context);
+  double line(double size, double height) => scaler.scale(size) * height;
+  final needed =
+      kToolbarHeight +
+      (concerts ? 48 : 0) +
+      2 * line(32, 1.25) +
+      (listeners ? 4 + line(14, 1.43) : 0) +
+      (actions ? 16 + context.tokens.minTouchTarget : 0) +
+      16;
+  return math.min(
+    designed,
+    math.max(needed, collectionHeaderRoom(context)).ceilToDouble(),
+  );
+}
 
 class _ArtistCache {
   static final _cache = TtlCache<_CacheEntry>(
@@ -149,7 +195,7 @@ class _CacheEntry {
   });
 }
 
-class ArtistScreen extends ConsumerStatefulWidget {
+class ArtistScreen extends ConsumerStatefulWidget implements WideContentPage {
   final String artistId;
   final String artistName;
   final String? coverUrl;
@@ -192,7 +238,7 @@ class ArtistScreen extends ConsumerStatefulWidget {
 class _ArtistScreenState extends ConsumerState<ArtistScreen>
     with SelectionModeMixin<ArtistScreen> {
   bool _isLoadingDiscography = false;
-  final _historySnapshot = TrackHistorySnapshot();
+  late final _historySnapshot = TrackHistorySnapshot(ref);
   List<ArtistAlbum>? _albums;
   List<ArtistAlbum>? _releases;
   List<Track>? _topTracks;
@@ -202,6 +248,7 @@ class _ArtistScreenState extends ConsumerState<ArtistScreen>
   String? _headerLogoUrl;
   String? _albumsNext;
   bool _isLoadingMoreAlbums = false;
+  Future<void>? _albumPage;
   String? _albumsPageError;
   DateTime? _albumPageRetryAfter;
   int? _monthlyListeners;
@@ -218,7 +265,10 @@ class _ArtistScreenState extends ConsumerState<ArtistScreen>
   final PageController _popularPageController = PageController();
   final SelectionOverlayController _selectionOverlay =
       SelectionOverlayController();
-  int _popularCurrentPage = 0;
+
+  /// The Popular page on show. Only its dots and arrows follow it: a swipe
+  /// passes the middle while the pages move.
+  final _popularPage = ValueNotifier<int>(0);
 
   bool _isFetchingDiscography = false;
   int _discographyFetchGeneration = 0;
@@ -273,6 +323,11 @@ class _ArtistScreenState extends ConsumerState<ArtistScreen>
       _albums = widget.albums == null
           ? null
           : sortArtistAlbumsNewestFirst(widget.albums!);
+      _releases = switch (widget.releases) {
+        final releases? => sortArtistAlbumsNewestFirst(releases),
+        null => null,
+      };
+      _savedCopy = widget.savedCopy;
       _topTracks = widget.topTracks;
       _headerImageUrl = widget.headerImageUrl;
       _headerVideoUrl = widget.headerVideoUrl;
@@ -280,9 +335,12 @@ class _ArtistScreenState extends ConsumerState<ArtistScreen>
       _albumsNext = widget.albumsNext;
       _monthlyListeners = widget.monthlyListeners;
 
-      if ((_albums == null || _albums!.isEmpty) ||
-          (_topTracks == null || _topTracks!.isEmpty)) {
+      // An artist can have albums and no popular songs; asking again would
+      // only hide the albums for a moment.
+      if (_albums == null || _albums!.isEmpty) {
         _fetchDiscography();
+      } else {
+        _saveSnapshot();
       }
       return;
     }
@@ -291,7 +349,10 @@ class _ArtistScreenState extends ConsumerState<ArtistScreen>
 
     if (widget.albums != null) {
       _albums = sortArtistAlbumsNewestFirst(widget.albums!);
-      _releases = widget.releases;
+      _releases = switch (widget.releases) {
+        final releases? => sortArtistAlbumsNewestFirst(releases),
+        null => null,
+      };
       _savedCopy = widget.savedCopy;
       _topTracks = widget.topTracks;
       _headerImageUrl = widget.headerImageUrl;
@@ -336,8 +397,17 @@ class _ArtistScreenState extends ConsumerState<ArtistScreen>
     _scrollController.dispose();
     _showTitleInAppBar.dispose();
     _popularPageController.dispose();
+    _popularPage.dispose();
     super.dispose();
   }
+
+  /// The skeleton, failure or discography, which an artist page fades
+  /// between as an album page does.
+  Widget _fadeDiscography(Widget sliver) => LoadedSliverFadeIn(
+    key: const ValueKey('artist-discography'),
+    loading: _isLoadingDiscography,
+    sliver: sliver,
+  );
 
   Future<void> _fetchDiscography() async {
     setState(() {
@@ -600,7 +670,27 @@ class _ArtistScreenState extends ConsumerState<ArtistScreen>
     });
   }
 
-  Future<void> _loadMoreAlbums() async {
+  bool get _hasMoreAlbums =>
+      !_isLoadingDiscography &&
+      (_albumsNext?.isNotEmpty ?? false) &&
+      _directMetadataProviderId() != null;
+
+  /// Loads the pages nobody scrolled to, for what takes every album. It ends
+  /// at a page that fails, which the screen then says.
+  Future<void> _loadRemainingAlbums({required bool Function() stopped}) async {
+    final asked = <String>{};
+    _albumPageRetryAfter = null;
+    while (mounted && !stopped() && _hasMoreAlbums) {
+      if (!asked.add(_albumsNext!)) return;
+      await _loadMoreAlbums();
+      if (_albumsPageError != null) return;
+    }
+  }
+
+  Future<void> _loadMoreAlbums() =>
+      _albumPage ??= _readMoreAlbums().whenComplete(() => _albumPage = null);
+
+  Future<void> _readMoreAlbums() async {
     final next = _albumsNext;
     final provider = _directMetadataProviderId();
     if (_isLoadingMoreAlbums ||
@@ -777,6 +867,13 @@ class _ArtistScreenState extends ConsumerState<ArtistScreen>
         child: Builder(builder: _buildPage),
       );
     }
+    if (materialRefreshedLayout(context)) {
+      final image = _headerImageUrl ?? widget.headerImageUrl ?? widget.coverUrl;
+      return CollectionTint(
+        source: image == null || image.isEmpty ? null : image,
+        child: Builder(builder: _buildPage),
+      );
+    }
     return _buildPage(context);
   }
 
@@ -791,12 +888,28 @@ class _ArtistScreenState extends ConsumerState<ArtistScreen>
 
     final hasDiscography =
         !_isLoadingDiscography && _error == null && albums.isNotEmpty;
+    // A large portrait leads with the albums, as the Library's artist page.
+    final albumsFirst = collectionHeroLayout(context);
+    Widget albumShelf() => _ArtistShelfSliver(
+      key: const ValueKey('artist-albums'),
+      builder: (context, ready) => _buildAlbumSection(
+        context,
+        context.l10n.artistAlbums,
+        albumsOnly,
+        colorScheme,
+        showTiles: ready,
+        listing: _bucket(() => _albumsOnlyBucket),
+      ),
+    );
 
     if (isSelectionMode || _selectionOverlay.isVisible) {
       final bottomPadding = MediaQuery.paddingOf(context).bottom;
       WidgetsBinding.instance.addPostFrameCallback((_) {
         if (!mounted) return;
-        _syncSelectionOverlay(albums: albums, bottomPadding: bottomPadding);
+        _syncSelectionOverlay(
+          albums: _selectableAlbums,
+          bottomPadding: bottomPadding,
+        );
       });
     }
 
@@ -808,13 +921,17 @@ class _ArtistScreenState extends ConsumerState<ArtistScreen>
         }
       },
       child: Scaffold(
+        // [CollectionTint] paints a Material page.
+        backgroundColor: materialRefreshedLayout(context)
+            ? Colors.transparent
+            : null,
         body: Stack(
           children: [
             NotificationListener<ScrollNotification>(
               onNotification: (notification) => notification.depth == 0
                   ? _onAlbumsScroll(notification)
                   : false,
-              child: CustomScrollView(
+              child: CollectionScrollView(
                 controller: _scrollController,
                 slivers: [
                   ..._buildHeader(
@@ -823,176 +940,198 @@ class _ArtistScreenState extends ConsumerState<ArtistScreen>
                     albums: albums,
                     hasDiscography: hasDiscography,
                   ),
-                  // Desktop keeps the sections in the header's column.
-                  SliverPadding(
-                    padding: EdgeInsets.symmetric(
-                      horizontal: isDesktopPlatform
-                          ? wideListInset(context)
-                          : 0,
-                    ),
-                    sliver: SliverMainAxisGroup(
-                      slivers: [
-                        if (_isLoadingDiscography)
-                          SliverToBoxAdapter(
-                            child: ArtistScreenSkeleton(
-                              showCoverHeader:
-                                  !isDesktopPlatform &&
-                                  !context.isMornye &&
-                                  (_headerImageUrl ??
-                                          widget.headerImageUrl ??
-                                          widget.coverUrl) ==
-                                      null,
-                              showPopularSection:
-                                  !widget.artistId.startsWith('deezer:') &&
-                                  !widget.artistId.startsWith('qobuz:') &&
-                                  !widget.artistId.startsWith('tidal:'),
-                            ),
-                          ),
-                        if (_error != null)
-                          SliverToBoxAdapter(
-                            child: Padding(
-                              padding: const EdgeInsets.all(16),
-                              child: ErrorCard(
-                                error: _error!,
-                                colorScheme: colorScheme,
-                                onRetry: _fetchDiscography,
-                              ),
-                            ),
-                          ),
-                        if (!_isLoadingDiscography && _error == null) ...[
-                          if (_savedCopy)
+                  // The sections keep to their column beside the portrait.
+                  _ArtistSections(
+                    sliver: _fadeDiscography(
+                      SliverMainAxisGroup(
+                        slivers: [
+                          if (_isLoadingDiscography)
                             SliverToBoxAdapter(
-                              key: const ValueKey('artist-saved-copy'),
+                              child: ArtistScreenSkeleton(
+                                showCoverHeader:
+                                    !isDesktopPlatform &&
+                                    !context.isMornye &&
+                                    (_headerImageUrl ??
+                                            widget.headerImageUrl ??
+                                            widget.coverUrl) ==
+                                        null,
+                                showPopularSection:
+                                    !widget.artistId.startsWith('deezer:') &&
+                                    !widget.artistId.startsWith('qobuz:') &&
+                                    !widget.artistId.startsWith('tidal:'),
+                              ),
+                            ),
+                          if (_error != null)
+                            SliverToBoxAdapter(
                               child: Padding(
-                                padding: const EdgeInsets.fromLTRB(
-                                  16,
-                                  12,
-                                  16,
-                                  0,
-                                ),
-                                child: Text(
-                                  context.l10n.artistSavedCopyNotice,
-                                  style: Theme.of(context).textTheme.bodySmall
-                                      ?.copyWith(
-                                        color: colorScheme.onSurfaceVariant,
-                                      ),
+                                padding: const EdgeInsets.all(16),
+                                child: ErrorCard(
+                                  title: context.l10n.artistLoadFailedTitle,
+                                  error: _error!,
+                                  colorScheme: colorScheme,
+                                  onRetry: _fetchDiscography,
                                 ),
                               ),
                             ),
-                          if (isDesktopPlatform && context.isMornye)
-                            if (albums.isNotEmpty ||
-                                (_topTracks?.isNotEmpty ?? false))
+                          if (!_isLoadingDiscography && _error == null) ...[
+                            if (_savedCopy)
                               SliverToBoxAdapter(
-                                child: _buildMornyeDesktopHighlights(
-                                  context,
-                                  colorScheme,
-                                  isSelectionMode ? null : albums.firstOrNull,
-                                ),
-                              )
-                            else
-                              const SliverToBoxAdapter()
-                          else ...[
-                            if (context.isMornye &&
-                                albums.isNotEmpty &&
-                                !isSelectionMode)
-                              SliverToBoxAdapter(
-                                child: ArtistFeaturedAlbumCard(
-                                  album: albums.first,
-                                  onTap: () => _navigateToAlbum(albums.first),
-                                  onDownload: () =>
-                                      _downloadAlbums(context, [albums.first]),
-                                  loadMetadata: _albumMetadataLoader(
-                                    albums.first,
+                                key: const ValueKey('artist-saved-copy'),
+                                child: Padding(
+                                  padding: const EdgeInsets.fromLTRB(
+                                    16,
+                                    12,
+                                    16,
+                                    0,
+                                  ),
+                                  child: Text(
+                                    context.l10n.artistSavedCopyNotice,
+                                    style: Theme.of(context).textTheme.bodySmall
+                                        ?.copyWith(
+                                          color: colorScheme.onSurfaceVariant,
+                                        ),
                                   ),
                                 ),
                               ),
-                            if (_topTracks != null && _topTracks!.isNotEmpty)
-                              // Keyed: the featured card above comes and goes
-                              // with selection, and a rebuilt pager resets.
-                              SliverToBoxAdapter(
-                                key: const ValueKey('artist-popular'),
-                                child: _buildPopularSection(
+                            if (albumsFirst && albumsOnly.isNotEmpty)
+                              // Ticks to select albums are on the shelf.
+                              isSelectionMode
+                                  ? albumShelf()
+                                  : SliverToBoxAdapter(
+                                      key: const ValueKey(
+                                        'artist-album-carousel',
+                                      ),
+                                      child: _buildAlbumCarousel(
+                                        context,
+                                        albumsOnly,
+                                      ),
+                                    ),
+                            if (isDesktopPlatform && context.isMornye)
+                              if (albums.isNotEmpty ||
+                                  (_topTracks?.isNotEmpty ?? false))
+                                SliverToBoxAdapter(
+                                  child: _buildMornyeDesktopHighlights(
+                                    context,
+                                    colorScheme,
+                                    isSelectionMode ? null : albums.firstOrNull,
+                                  ),
+                                )
+                              else
+                                const SliverToBoxAdapter()
+                            else ...[
+                              if (context.isMornye &&
+                                  albums.isNotEmpty &&
+                                  !isSelectionMode)
+                                SliverToBoxAdapter(
+                                  child: ArtistFeaturedAlbumCard(
+                                    album: albums.first,
+                                    onTap: () => _navigateToAlbum(albums.first),
+                                    onDownload: () => _downloadAlbums(context, [
+                                      albums.first,
+                                    ]),
+                                    loadMetadata: _albumMetadataLoader(
+                                      albums.first,
+                                    ),
+                                  ),
+                                ),
+                              if (_topTracks != null && _topTracks!.isNotEmpty)
+                                // Keyed: the featured card above comes and goes
+                                // with selection, and a rebuilt pager resets.
+                                SliverToBoxAdapter(
+                                  key: const ValueKey('artist-popular'),
+                                  child: _buildPopularSection(
+                                    context,
+                                    colorScheme,
+                                  ),
+                                ),
+                            ],
+                            if (releases.isNotEmpty)
+                              _ArtistShelfSliver(
+                                key: const ValueKey('artist-releases'),
+                                builder: (context, ready) => _buildAlbumSection(
                                   context,
+                                  context.l10n.artistReleases,
+                                  releases,
                                   colorScheme,
+                                  showTiles: ready,
+                                  listing: () =>
+                                      _releases ?? const <ArtistAlbum>[],
+                                ),
+                              ),
+                            if (!albumsFirst && albumsOnly.isNotEmpty)
+                              albumShelf(),
+                            if (singles.isNotEmpty)
+                              _ArtistShelfSliver(
+                                key: const ValueKey('artist-singles'),
+                                builder: (context, ready) => _buildAlbumSection(
+                                  context,
+                                  context.l10n.artistSingles,
+                                  singles,
+                                  colorScheme,
+                                  showTiles: ready,
+                                  listing: _bucket(() => _singlesBucket),
+                                  showTypeBadge: true,
+                                ),
+                              ),
+                            if (compilations.isNotEmpty)
+                              _ArtistShelfSliver(
+                                key: const ValueKey('artist-compilations'),
+                                builder: (context, ready) => _buildAlbumSection(
+                                  context,
+                                  context.l10n.artistCompilations,
+                                  compilations,
+                                  colorScheme,
+                                  showTiles: ready,
+                                  listing: _bucket(() => _compilationsBucket),
+                                ),
+                              ),
+                            if (albums.isEmpty &&
+                                releases.isEmpty &&
+                                (_topTracks?.isEmpty ?? true))
+                              SliverToBoxAdapter(
+                                key: const ValueKey('artist-empty'),
+                                child: EmptyState(
+                                  icon: Icons.album_outlined,
+                                  title: context.l10n.artistNoReleasesTitle,
+                                  message: context.l10n.artistNoReleasesMessage,
                                 ),
                               ),
                           ],
-                          if (releases.isNotEmpty)
+                          if (_albumsPageError != null &&
+                              !_isLoadingMoreAlbums &&
+                              materialRefreshedLayout(context))
                             SliverToBoxAdapter(
-                              key: const ValueKey('artist-releases'),
-                              child: _buildAlbumSection(
-                                context,
-                                context.l10n.artistReleases,
-                                releases,
-                                colorScheme,
-                                listing: () =>
-                                    _releases ?? const <ArtistAlbum>[],
+                              child: Padding(
+                                padding: const EdgeInsets.all(16),
+                                child: ErrorCard(
+                                  inline: true,
+                                  title: context.l10n.artistMoreAlbumsFailed,
+                                  error: _albumsPageError!,
+                                  colorScheme: colorScheme,
+                                  onRetry: _loadMoreAlbums,
+                                ),
                               ),
-                            ),
-                          if (albumsOnly.isNotEmpty)
+                            )
+                          else if (_isLoadingMoreAlbums ||
+                              _albumsPageError != null)
                             SliverToBoxAdapter(
-                              key: const ValueKey('artist-albums'),
-                              child: _buildAlbumSection(
-                                context,
-                                context.l10n.artistAlbums,
-                                albumsOnly,
-                                colorScheme,
-                                listing: _bucket(() => _albumsOnlyBucket),
-                              ),
-                            ),
-                          if (singles.isNotEmpty)
-                            SliverToBoxAdapter(
-                              key: const ValueKey('artist-singles'),
-                              child: _buildAlbumSection(
-                                context,
-                                context.l10n.artistSingles,
-                                singles,
-                                colorScheme,
-                                listing: _bucket(() => _singlesBucket),
-                                showTypeBadge: true,
-                              ),
-                            ),
-                          if (compilations.isNotEmpty)
-                            SliverToBoxAdapter(
-                              key: const ValueKey('artist-compilations'),
-                              child: _buildAlbumSection(
-                                context,
-                                context.l10n.artistCompilations,
-                                compilations,
-                                colorScheme,
-                                listing: _bucket(() => _compilationsBucket),
-                              ),
-                            ),
-                          if (albums.isEmpty &&
-                              releases.isEmpty &&
-                              (_topTracks?.isEmpty ?? true))
-                            SliverToBoxAdapter(
-                              key: const ValueKey('artist-empty'),
-                              child: EmptyState(
-                                icon: Icons.album_outlined,
-                                title: context.l10n.artistNoReleasesTitle,
-                                message: context.l10n.artistNoReleasesMessage,
+                              child: Padding(
+                                padding: const EdgeInsets.all(16),
+                                child: Column(
+                                  children: [
+                                    if (_albumsPageError != null)
+                                      Text(
+                                        _albumsPageError!,
+                                        textAlign: TextAlign.center,
+                                      ),
+                                    if (_isLoadingMoreAlbums)
+                                      const AppLoadingIndicator(),
+                                  ],
+                                ),
                               ),
                             ),
                         ],
-                        if (_isLoadingMoreAlbums || _albumsPageError != null)
-                          SliverToBoxAdapter(
-                            child: Padding(
-                              padding: const EdgeInsets.all(16),
-                              child: Column(
-                                children: [
-                                  if (_albumsPageError != null)
-                                    Text(
-                                      _albumsPageError!,
-                                      textAlign: TextAlign.center,
-                                    ),
-                                  if (_isLoadingMoreAlbums)
-                                    const AppLoadingIndicator(),
-                                ],
-                              ),
-                            ),
-                          ),
-                      ],
+                      ),
                     ),
                   ),
                   SliverToBoxAdapter(
@@ -1012,6 +1151,15 @@ class _ArtistScreenState extends ConsumerState<ArtistScreen>
         ),
       ),
     );
+  }
+
+  /// Every album card on the page once: the discography and the releases.
+  List<ArtistAlbum> get _selectableAlbums {
+    final ids = <String>{};
+    return [
+      for (final album in [...?_albums, ...?_releases])
+        if (ids.add(album.id)) album,
+    ];
   }
 
   void _syncSelectionOverlay({
@@ -1040,6 +1188,23 @@ class _ArtistScreenState extends ConsumerState<ArtistScreen>
   }
 
   @override
+  void selectAll(Iterable<String> ids) {
+    super.selectAll(ids);
+    if (_hasMoreAlbums) unawaited(_selectRemainingAlbums());
+  }
+
+  /// Takes the albums of the pages still to come too, unless the selection
+  /// changes meanwhile.
+  Future<void> _selectRemainingAlbums() async {
+    final chosen = {...selectedIds};
+    bool changed() => !setEquals(chosen, selectedIds);
+    await _loadRemainingAlbums(stopped: changed);
+    if (mounted && !changed()) {
+      super.selectAll(_selectableAlbums.map((album) => album.id));
+    }
+  }
+
+  @override
   void toggleSelection(String itemId) {
     HapticFeedback.selectionClick();
     super.toggleSelection(itemId);
@@ -1059,49 +1224,76 @@ class _ArtistScreenState extends ConsumerState<ArtistScreen>
       0,
       (sum, a) => sum + a.totalTracks,
     );
+    // Some sources list albums without a track count.
+    final tracksLabel = totalTracks > 0
+        ? context.l10n.tracksCount(totalTracks)
+        : null;
+
+    void addToPlaylist() {
+      exitSelectionMode();
+      _fetchAndQueueAlbums(
+        selectedAlbums,
+        ref.read(settingsProvider).defaultService,
+        null,
+        addToPlaylist: true,
+      );
+    }
 
     return buildSelectionBar(
       ids: [for (final album in allAlbums) album.id],
       onDeselectAll: () => setState(selectedIds.clear),
       bottomPadding: bottomPadding,
-      allSelectedLabel: context.l10n.tracksCount(totalTracks),
-      tapToSelectLabel: selectedCount > 0
-          ? context.l10n.tracksCount(totalTracks)
-          : context.l10n.discographySelectAlbumsSubtitle,
-      children: [
-        SizedBox(
-          width: double.infinity,
-          child: ExpressiveButton(
-            onPressed: selectedCount > 0 && !_isFetchingDiscography
-                ? () {
-                    exitSelectionMode();
-                    _fetchAndQueueAlbums(
-                      selectedAlbums,
-                      ref.read(settingsProvider).defaultService,
-                      null,
-                      addToPlaylist: true,
-                    );
-                  }
-                : null,
-            icon: const Icon(Icons.playlist_add),
-            child: Text(context.l10n.collectionAddToPlaylist),
-          ),
-        ),
-        const SizedBox(height: 8),
-        Row(
-          children: [
-            Expanded(
-              child: ExpressiveButton(
+      allSelectedLabel: tracksLabel,
+      tapToSelectLabel:
+          tracksLabel ?? context.l10n.discographySelectAlbumsSubtitle,
+      children: context.isMornye
+          ? [
+              SelectionActionButton(
+                id: SelectionActionId.addToPlaylist,
+                icon: Icons.playlist_add,
+                label: context.l10n.collectionAddToPlaylist,
+                onPressed: selectedCount > 0 && !_isFetchingDiscography
+                    ? addToPlaylist
+                    : null,
+                colorScheme: colorScheme,
+              ),
+              SelectionActionButton(
+                id: SelectionActionId.download,
+                icon: Icons.download_rounded,
+                label: context.l10n.dialogDownload,
                 onPressed: selectedCount > 0
                     ? () => _downloadSelectedAlbums(context, selectedAlbums)
                     : null,
-                icon: const Icon(Icons.download, size: 18),
-                child: Text(context.l10n.discographyDownloadSelected),
+                colorScheme: colorScheme,
               ),
-            ),
-          ],
-        ),
-      ],
+            ]
+          : [
+              SizedBox(
+                width: double.infinity,
+                child: ExpressiveButton(
+                  onPressed: selectedCount > 0 && !_isFetchingDiscography
+                      ? addToPlaylist
+                      : null,
+                  icon: const Icon(Icons.playlist_add),
+                  child: Text(context.l10n.collectionAddToPlaylist),
+                ),
+              ),
+              const SizedBox(height: 8),
+              Row(
+                children: [
+                  Expanded(
+                    child: ExpressiveButton(
+                      onPressed: selectedCount > 0
+                          ? () =>
+                                _downloadSelectedAlbums(context, selectedAlbums)
+                          : null,
+                      icon: const Icon(Icons.download, size: 18),
+                      child: Text(context.l10n.discographyDownloadSelected),
+                    ),
+                  ),
+                ],
+              ),
+            ],
     );
   }
 
@@ -1109,14 +1301,24 @@ class _ArtistScreenState extends ConsumerState<ArtistScreen>
     final providerId = _directMetadataProviderId();
     final imageUrl =
         _headerImageUrl ?? widget.headerImageUrl ?? widget.coverUrl;
-    final added = await ref
-        .read(libraryCollectionsProvider.notifier)
-        .toggleFavoriteArtist(
-          artistId: _metadataResourceId(providerId ?? ''),
-          providerId: providerId,
-          name: widget.artistName,
-          imageUrl: imageUrl,
-        );
+    final artistId = _metadataResourceId(providerId ?? '');
+    final collections = ref.read(libraryCollectionsProvider.notifier);
+    final state = ref.read(libraryCollectionsProvider);
+    // A star given in the Library stands for this artist too.
+    final byName = state.favoriteArtistByName(widget.artistName);
+    if (byName != null) await collections.removeFavoriteArtist(byName.key);
+    final starred = state.isFavoriteArtist(
+      artistId: artistId,
+      providerId: providerId,
+    );
+    final added = byName != null && !starred
+        ? false
+        : await collections.toggleFavoriteArtist(
+            artistId: artistId,
+            providerId: providerId,
+            name: widget.artistName,
+            imageUrl: imageUrl,
+          );
     if (!context.mounted) return;
     showAppSnackBar(
       context,

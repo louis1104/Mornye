@@ -321,8 +321,9 @@ class RepoState {
   final String? selectedCategory;
   final String searchQuery;
   final bool isLoading;
-  final bool isDownloading;
-  final String? downloadingId;
+
+  /// The extensions being installed or updated, and those that wait for them.
+  final Set<String> busyIds;
   final String? error;
   final bool isInitialized;
 
@@ -340,8 +341,7 @@ class RepoState {
     this.selectedCategory,
     this.searchQuery = '',
     this.isLoading = false,
-    this.isDownloading = false,
-    this.downloadingId,
+    this.busyIds = const {},
     this.error,
     this.isInitialized = false,
     this.registryUrls = const [],
@@ -350,6 +350,17 @@ class RepoState {
   });
 
   bool get hasRegistryUrls => registryUrls.isNotEmpty;
+
+  /// Whether the saved repositories were read. Until then an empty list says
+  /// nothing about them.
+  bool get knowsRepositories =>
+      hasRegistryUrls || isInitialized || isLoading || error != null;
+
+  /// The first catalog is on its way.
+  bool get awaitsExtensions =>
+      hasRegistryUrls &&
+      extensions.isEmpty &&
+      (isLoading || isAddingRepository);
 
   /// Store rows name their repository only when there is more than one.
   bool get hasMultipleRepositories => registryUrls.length > 1;
@@ -368,9 +379,7 @@ class RepoState {
     bool clearCategory = false,
     String? searchQuery,
     bool? isLoading,
-    bool? isDownloading,
-    String? downloadingId,
-    bool clearDownloadingId = false,
+    Set<String>? busyIds,
     String? error,
     bool clearError = false,
     bool? isInitialized,
@@ -385,10 +394,7 @@ class RepoState {
           : (selectedCategory ?? this.selectedCategory),
       searchQuery: searchQuery ?? this.searchQuery,
       isLoading: isLoading ?? this.isLoading,
-      isDownloading: isDownloading ?? this.isDownloading,
-      downloadingId: clearDownloadingId
-          ? null
-          : (downloadingId ?? this.downloadingId),
+      busyIds: busyIds ?? this.busyIds,
       error: clearError ? null : (error ?? this.error),
       isInitialized: isInitialized ?? this.isInitialized,
       registryUrls: registryUrls ?? this.registryUrls,
@@ -459,6 +465,7 @@ class RepoNotifier extends Notifier<RepoState> {
 
   /// Serializes install/upgrade so two never race the native VM teardown/reload.
   Future<void> _mutationChain = Future<void>.value();
+  final Map<String, Future<bool>> _lastMutationById = {};
 
   Future<T> _runSerialized<T>(Future<T> Function() action) {
     final completer = Completer<T>();
@@ -470,6 +477,26 @@ class RepoNotifier extends Notifier<RepoState> {
       }
     });
     return completer.future;
+  }
+
+  /// Runs an install or update in turn, marked as busy from the tap on.
+  Future<bool> _runBusy(String id, Future<bool> Function() action) async {
+    final pending = _runSerialized(action);
+    _lastMutationById[id] = pending;
+    if (!state.busyIds.contains(id)) {
+      state = state.copyWith(busyIds: {...state.busyIds, id});
+    }
+    try {
+      return await pending;
+    } finally {
+      // Mutations finish in order. Only the last one can clear this id.
+      if (identical(_lastMutationById[id], pending)) {
+        _lastMutationById.remove(id);
+        if (ref.mounted) {
+          state = state.copyWith(busyIds: {...state.busyIds}..remove(id));
+        }
+      }
+    }
   }
 
   @override
@@ -543,51 +570,59 @@ class RepoNotifier extends Notifier<RepoState> {
   }
 
   /// Initializes the store with the app's cache directory.
-  Future<void> initializeToDefaultPaths() async {
-    if (state.isInitialized) return;
-    final cacheDir = _cacheDir ?? (await getApplicationCacheDirectory()).path;
-    await initialize(cacheDir);
-  }
+  Future<void> initializeToDefaultPaths() => _startInitialization();
 
-  Future<void> initialize(String cacheDir) {
+  Future<void> initialize(String cacheDir) =>
+      _startInitialization(cacheDir: cacheDir);
+
+  Future<void> _startInitialization({
+    String? cacheDir,
+    bool forceRefresh = false,
+  }) {
     if (state.isInitialized) return Future<void>.value();
-    _cacheDir = cacheDir;
-    return _initialization ??= _initialize(cacheDir).whenComplete(() {
-      _initialization = null;
-    });
+    return _initialization ??= _initialize(cacheDir, forceRefresh: forceRefresh)
+        .whenComplete(() {
+          _initialization = null;
+        });
   }
 
-  Future<void> _initialize(String cacheDir) async {
-    final savedUrls = await savedRegistryUrls();
-    await _loadPins();
-
-    state = state.copyWith(
-      isLoading: true,
-      clearError: true,
-      registryUrls: savedUrls,
-    );
-
+  Future<void> _initialize(
+    String? cacheDir, {
+    required bool forceRefresh,
+  }) async {
     try {
+      cacheDir ??= _cacheDir ?? (await getApplicationCacheDirectory()).path;
+      _cacheDir = cacheDir;
+      final savedUrls = await savedRegistryUrls();
+      await _loadPins();
+      if (!ref.mounted) return;
+      state = state.copyWith(
+        isLoading: true,
+        clearError: true,
+        registryUrls: savedUrls,
+      );
+
       await ref.read(extensionProvider.notifier).ensureInitialized();
       await PlatformBridge.initExtensionRepo(cacheDir);
 
       if (savedUrls.isNotEmpty) {
         await PlatformBridge.setRepoRegistryUrls(savedUrls);
-        await refresh();
+        await _refreshCatalog(forceRefresh: forceRefresh);
       }
 
       state = state.copyWith(isInitialized: true, isLoading: false);
       _log.i('Extension store initialized (${savedUrls.length} repositories)');
     } catch (e) {
       _log.e('Failed to initialize store: $e');
-      state = state.copyWith(isLoading: false, error: e.toString());
+      if (ref.mounted) {
+        state = state.copyWith(isLoading: false, error: e.toString());
+      }
     }
   }
 
   Future<void> _ensureInitializedForChange() async {
     if (state.isInitialized) return;
-    final cacheDir = _cacheDir ?? (await getApplicationCacheDirectory()).path;
-    await initialize(cacheDir);
+    await initializeToDefaultPaths();
     if (!state.isInitialized) {
       throw StateError(
         state.error ?? 'Extension repository initialization failed',
@@ -709,11 +744,12 @@ class RepoNotifier extends Notifier<RepoState> {
       });
 
   /// Removes a repository and the pins that point to it; those extensions
-  /// then adopt the first remaining repository that lists them.
-  Future<void> removeRegistryUrl(String url) =>
+  /// then adopt the first remaining repository that lists them. Returns
+  /// whether it was removed.
+  Future<bool> removeRegistryUrl(String url) =>
       _runSerialized(() => _removeRegistryUrl(url));
 
-  Future<void> _removeRegistryUrl(String url) async {
+  Future<bool> _removeRegistryUrl(String url) async {
     try {
       final next = [
         for (final existing in state.registryUrls)
@@ -743,9 +779,11 @@ class RepoNotifier extends Notifier<RepoState> {
       } else {
         await refresh();
       }
+      return true;
     } catch (e) {
       _log.e('Failed to remove repository: $e');
       state = state.copyWith(error: e.toString());
+      return false;
     }
   }
 
@@ -762,7 +800,16 @@ class RepoNotifier extends Notifier<RepoState> {
     _log.i('Extension $extensionId now follows $registryUrl');
   }
 
-  Future<void> refresh({bool forceRefresh = false}) async {
+  Future<void> refresh({bool forceRefresh = false}) {
+    // Retry must first reopen a failed store and restore its saved URLs.
+    // Initialization fetches the first catalog and shares it with other callers.
+    if (!state.isInitialized) {
+      return _startInitialization(forceRefresh: forceRefresh);
+    }
+    return _refreshCatalog(forceRefresh: forceRefresh);
+  }
+
+  Future<void> _refreshCatalog({required bool forceRefresh}) async {
     state = state.copyWith(isLoading: true, clearError: true);
 
     try {
@@ -876,7 +923,8 @@ class RepoNotifier extends Notifier<RepoState> {
     String extensionsDir, {
     String? registryUrl,
   }) {
-    return _runSerialized(
+    return _runBusy(
+      extensionId,
       () => _downloadAndApplyExtension(
         extensionId,
         tempDir,
@@ -918,7 +966,8 @@ class RepoNotifier extends Notifier<RepoState> {
     String tempDir, {
     bool quiet = false,
   }) {
-    return _runSerialized(
+    return _runBusy(
+      extensionId,
       () => _downloadAndApplyExtension(
         extensionId,
         tempDir,
@@ -940,11 +989,7 @@ class RepoNotifier extends Notifier<RepoState> {
     apply,
     bool quiet = false,
   }) async {
-    state = state.copyWith(
-      isDownloading: true,
-      downloadingId: extensionId,
-      clearError: !quiet,
-    );
+    state = state.copyWith(clearError: !quiet);
 
     try {
       _log.i('Downloading extension: $extensionId');
@@ -970,15 +1015,10 @@ class RepoNotifier extends Notifier<RepoState> {
         await refresh();
       }
 
-      state = state.copyWith(isDownloading: false, clearDownloadingId: true);
       return success;
     } catch (e) {
       _log.e('Failed to $action extension: $e');
-      state = state.copyWith(
-        isDownloading: false,
-        clearDownloadingId: true,
-        error: quiet ? null : e.toString(),
-      );
+      state = state.copyWith(error: quiet ? null : e.toString());
       return false;
     }
   }

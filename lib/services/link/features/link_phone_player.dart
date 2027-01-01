@@ -68,6 +68,29 @@ abstract interface class LinkPhonePlayer {
 
   /// Plays the item at [index] of [LinkPhoneSnapshot.queue].
   Future<void> jump(int index);
+
+  /// Adds [items] as the phone's own Play next ([playNext]) and Add to
+  /// queue do, without touching what plays. [atEnd]: the rest of a list that
+  /// came in parts, always behind it.
+  Future<void> enqueue(
+    List<PlayableMedia> items, {
+    required bool playNext,
+    bool atEnd = false,
+  });
+
+  /// Puts [items] before every entry of the queue, in this order, without
+  /// touching what plays.
+  Future<void> prepend(List<PlayableMedia> items);
+
+  /// Counts the queues that replaced the whole queue; edits keep it.
+  int get queueGeneration;
+
+  /// Moves entry [from] of [LinkPhoneSnapshot.queue] to position [to].
+  Future<void> move(int from, int to);
+
+  /// Removes [entries], items of [LinkPhoneSnapshot.queue] other than the
+  /// current one, in one queue change.
+  Future<void> remove(List<MediaItem> entries);
   Future<void> setShuffle(bool enabled);
   Future<void> setRepeat(LinkRepeatMode mode);
   Future<void> setAutoplay(bool enabled);
@@ -179,6 +202,7 @@ class LinkMusicPhonePlayer implements LinkPhonePlayer {
       initialPosition: position,
       shuffle: shuffle ?? false,
       startPaused: !playing,
+      linked: true,
     );
   }
 
@@ -199,6 +223,30 @@ class LinkMusicPhonePlayer implements LinkPhonePlayer {
 
   @override
   Future<void> jump(int index) => _controller.jumpTo(index);
+
+  @override
+  Future<void> enqueue(
+    List<PlayableMedia> items, {
+    required bool playNext,
+    bool atEnd = false,
+  }) async => atEnd
+      ? _runtime.handler?.enqueueAll(items, atEnd: true)
+      : _controller.enqueueMedia(items, playNext: playNext);
+
+  @override
+  Future<void> prepend(List<PlayableMedia> items) async =>
+      _runtime.handler?.prependAll(items);
+
+  @override
+  int get queueGeneration => _runtime.handler?.queueGeneration ?? 0;
+
+  @override
+  Future<void> move(int from, int to) async =>
+      _controller.moveQueueItem(from, to);
+
+  @override
+  Future<void> remove(List<MediaItem> entries) async =>
+      _controller.removeQueuedItems(entries);
 
   @override
   Future<void> setShuffle(bool enabled) => _controller.setShuffle(enabled);

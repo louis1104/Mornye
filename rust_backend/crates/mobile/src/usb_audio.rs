@@ -1,6 +1,6 @@
 //! Android-owned USB permission and a bounded, mixer-free USB audio transport.
-//! No resampling or gain processing occurs at this boundary: a song whose
-//! rate the DAC refuses passes through [`UsbResampler`] before it gets here.
+//! Optional software volume attenuates PCM only. A song whose rate the DAC
+//! refuses passes through [`UsbResampler`] before it gets here.
 
 #[cfg(any(test, target_os = "android"))]
 mod descriptors;
@@ -8,6 +8,12 @@ mod descriptors;
 mod framing;
 #[cfg(any(test, target_os = "android"))]
 mod losses;
+#[cfg(any(test, target_os = "android"))]
+mod pcm_boundary;
+#[cfg(any(test, target_os = "android"))]
+mod pcm_volume;
+#[cfg(any(test, target_os = "android"))]
+mod queue_fit;
 mod resample;
 #[cfg(any(test, target_os = "android"))]
 mod settle;
@@ -48,9 +54,30 @@ pub struct UsbHardwareVolume {
     pub min_db: f64,
     pub max_db: f64,
     pub current_db: f64,
+    /// Uniform, aligned resolution of every controlled channel, when known.
+    pub step_db: Option<f64>,
     /// Quietest channel before startup attenuation; restoring a previous UI
     /// setting must respect a DAC volume knob that was lowered externally.
     pub restore_limit_db: f64,
+}
+
+/// How the audio got through to the DAC since the output opened.
+#[derive(uniffi::Record, Clone, Default)]
+pub struct UsbDelivery {
+    /// Transfers the host skipped or failed in part, each a short gap.
+    pub lost_transfers: u64,
+    /// Refills where all transfers had completed despite queued music. This
+    /// indicates scheduling pressure even when no packet failed.
+    pub queue_drains: u64,
+    /// How often the stream was set up again after it stopped taking audio.
+    pub restarts: u64,
+    /// The audio kept on the bus now, which follows the drains and restarts.
+    pub queue_ms: u32,
+    /// The least that stopped this phone's USB controller, or zero. The
+    /// caller keeps both for the next song on the same DAC.
+    pub queue_limit_ms: u32,
+    /// What went wrong last without ending the song.
+    pub trouble: Option<String>,
 }
 
 #[derive(uniffi::Object)]
@@ -62,7 +89,11 @@ pub struct UsbDirectOutput {
 #[uniffi::export]
 impl UsbDirectOutput {
     /// The caller retains its UsbDeviceConnection until shutdown() completes.
+    /// `queue_ms` and `transfer_ms` are the audio kept in the app and on the
+    /// bus; zero leaves either to the driver, which then starts from the
+    /// `learned_transfer_ms` and `transfer_limit_ms` of an earlier song.
     #[uniffi::constructor]
+    #[allow(clippy::too_many_arguments)]
     pub fn open(
         fd: i32,
         descriptors: Vec<u8>,
@@ -71,6 +102,10 @@ impl UsbDirectOutput {
         bits: u8,
         dsd: bool,
         allow_dop: bool,
+        queue_ms: u32,
+        transfer_ms: u32,
+        learned_transfer_ms: u32,
+        transfer_limit_ms: u32,
     ) -> Result<Arc<Self>, UsbAudioError> {
         #[cfg(target_os = "android")]
         {
@@ -82,12 +117,26 @@ impl UsbDirectOutput {
                 bits,
                 dsd,
                 allow_dop,
+                queue_ms,
+                queue_fit::QueueFit::new(transfer_ms, learned_transfer_ms, transfer_limit_ms),
             )?;
             Ok(Arc::new(Self { output }))
         }
         #[cfg(not(target_os = "android"))]
         {
-            let _ = (fd, descriptors, sample_rate, channels, bits, dsd, allow_dop);
+            let _ = (
+                fd,
+                descriptors,
+                sample_rate,
+                channels,
+                bits,
+                dsd,
+                allow_dop,
+                queue_ms,
+                transfer_ms,
+                learned_transfer_ms,
+                transfer_limit_ms,
+            );
             Err("Direct USB audio requires Android".to_string().into())
         }
     }
@@ -125,8 +174,9 @@ impl UsbDirectOutput {
         unreachable!("Android-only constructor")
     }
 
-    /// Cancels in-flight transfers, clears buffered audio and resets position.
-    pub fn flush(&self) -> Result<(), UsbAudioError> {
+    /// Returns the final song frame count before resetting the queue. PCM
+    /// already on the bus plays out, followed by a short transition to silence.
+    pub fn flush(&self) -> Result<u64, UsbAudioError> {
         #[cfg(target_os = "android")]
         return self.output.flush().map_err(Into::into);
         #[cfg(not(target_os = "android"))]
@@ -141,18 +191,27 @@ impl UsbDirectOutput {
         unreachable!("Android-only constructor")
     }
 
-    /// Counts transfers the host skipped or failed in part since opening,
-    /// each heard as a short gap.
-    pub fn lost_transfers(&self) -> u64 {
+    pub fn delivery(&self) -> UsbDelivery {
         #[cfg(target_os = "android")]
-        return self.output.lost_transfers();
+        return self.output.delivery();
         #[cfg(not(target_os = "android"))]
         unreachable!("Android-only constructor")
     }
 
     pub fn shutdown(&self) {
         #[cfg(target_os = "android")]
-        self.output.close();
+        let _ = self.output.close(None);
+    }
+
+    /// Only for the end of a listening session, never a track change.
+    pub fn shutdown_restoring_volume(&self, db: f64) -> Result<(), UsbAudioError> {
+        #[cfg(target_os = "android")]
+        return self.output.close(Some(db)).map_err(Into::into);
+        #[cfg(not(target_os = "android"))]
+        {
+            let _ = db;
+            unreachable!("Android-only constructor")
+        }
     }
 
     pub fn volume(&self) -> UsbHardwareVolume {
@@ -165,6 +224,17 @@ impl UsbDirectOutput {
     pub fn set_volume(&self, db: f64) -> Result<UsbHardwareVolume, UsbAudioError> {
         #[cfg(target_os = "android")]
         return self.output.set_volume(db).map_err(Into::into);
+        #[cfg(not(target_os = "android"))]
+        {
+            let _ = db;
+            unreachable!("Android-only constructor")
+        }
+    }
+
+    /// Set the software attenuation separately from the DAC's hardware volume.
+    pub fn set_pcm_volume(&self, db: f64) -> Result<(), UsbAudioError> {
+        #[cfg(target_os = "android")]
+        return self.output.set_pcm_volume(db).map_err(Into::into);
         #[cfg(not(target_os = "android"))]
         {
             let _ = db;
@@ -191,14 +261,16 @@ impl UsbResampler {
         subslot: u8,
         bits: u8,
         high_pass_dither: bool,
+        gentle_filter: bool,
     ) -> Result<Arc<Self>, UsbAudioError> {
-        let resampler = resample::Resampler::new(
+        let resampler = resample::Resampler::with_filter(
             source_rate,
             output_rate,
             channels,
             subslot,
             bits,
             high_pass_dither,
+            gentle_filter,
         )?;
         Ok(Arc::new(Self {
             resampler: Mutex::new(resampler),

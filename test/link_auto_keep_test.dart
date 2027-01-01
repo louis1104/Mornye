@@ -194,16 +194,22 @@ void main() {
     late Set<String> kept;
     late LinkAutoKeeper keeper;
     late List<int> queued;
+    late bool onWifi;
+    late StreamController<void> network;
 
     setUp(() {
       collections = {};
       kept = {};
       queued = [];
+      onWifi = true;
+      network = StreamController<void>.broadcast();
       keeper = LinkAutoKeeper(
         kept: () async => kept,
         tracksOf: (collection) async =>
             collections[collection]?.map(_track).toList(),
         desktopSongsOf: _desktopSongs,
+        missingDownloads: (server) =>
+            _desktopSongs([_track('d:1'), _track('d:2')], server),
         saver: () => saver,
         queue: (songs) {
           queued.add(songs.length);
@@ -211,11 +217,41 @@ void main() {
           final transfer = receiver.save(songs, onFinished: finished.complete);
           return transfer == null ? Future.value() : finished.future;
         },
+        mayFetch: () async => onWifi,
+        networkChanges: () => network.stream,
         debounce: Duration.zero,
       );
     });
 
-    tearDown(() => keeper.dispose());
+    tearDown(() async {
+      keeper.dispose();
+      await network.close();
+    });
+
+    test('waits for Wi-Fi and starts when it is back', () async {
+      collections = {
+        linkKeptLoved: ['1'],
+      };
+      kept = {linkKeptLoved};
+      onWifi = false;
+      keeper.attach(client);
+      await keeper.idle;
+      expect(queued, isEmpty);
+      expect(network.hasListener, isTrue);
+
+      // Another network that is not Wi-Fi changes nothing.
+      network.add(null);
+      await pumpEventQueue();
+      await keeper.idle;
+      expect(queued, isEmpty);
+
+      onWifi = true;
+      network.add(null);
+      await pumpEventQueue();
+      await keeper.idle;
+      expect(transport.requested, ['1']);
+      expect(network.hasListener, isFalse);
+    });
 
     test(
       'saves the computer songs of kept collections that the phone lacks',
@@ -245,6 +281,24 @@ void main() {
         await keeper.idle;
         expect(transfers(), hasLength(1));
         expect(queued, [2]);
+      },
+    );
+
+    test(
+      'downloads are opt-in per computer and reconnect skips saved copies',
+      () async {
+        kept = {linkKeptDownloads('another-computer')};
+        keeper.attach(client);
+        await keeper.idle;
+        expect(transport.requested, isEmpty);
+        kept.add(linkKeptDownloads(client.server.serverId));
+        keeper.marked();
+        await keeper.idle;
+        expect(transport.requested, ['d:1', 'd:2']);
+        client.setConnection(LinkConnectionState.disconnected);
+        client.setConnection(LinkConnectionState.connected);
+        await keeper.idle;
+        expect(transport.requested, ['d:1', 'd:2']);
       },
     );
 

@@ -3,6 +3,7 @@ import 'package:material_ui/material_ui.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:mornye/theme/mornye_theme.dart';
 import 'package:mornye/widgets/player_queue_dismissible.dart';
+import 'package:mornye/widgets/player_track_crossfade.dart';
 import 'package:mornye/widgets/player_track_swipe.dart';
 
 void main() {
@@ -108,6 +109,65 @@ void main() {
     );
   }
 
+  testWidgets('a second region cannot release a held cover swipe', (
+    tester,
+  ) async {
+    final selected = <String>[];
+    await tester.pumpWidget(
+      MaterialApp(
+        home: PlayerTrackSwipe(
+          queue: queue,
+          currentIndex: 0,
+          onSelected: (item) async => selected.add(item.id),
+          child: Scaffold(
+            body: Center(
+              child: SizedBox(
+                width: 300,
+                child: Column(
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    const PlayerTrackSwipeRegion(
+                      child: SizedBox(
+                        width: 200,
+                        height: 200,
+                        child: ColoredBox(color: Colors.blue),
+                      ),
+                    ),
+                    PlayerTrackSwipeTitles(
+                      current: queue.first,
+                      builder: (item) => Text(item.title),
+                    ),
+                  ],
+                ),
+              ),
+            ),
+          ),
+        ),
+      ),
+    );
+    final song = find.text('Song 0');
+    final centre = tester.getCenter(song);
+    final first = await tester.startGesture(centre - const Offset(0, 100));
+    await first.moveBy(const Offset(-110, 0));
+    await tester.pump();
+    final held = tester.getTopLeft(song);
+    for (final cancel in [true, false]) {
+      final second = await tester.startGesture(centre);
+      await second.moveBy(const Offset(-35, 0));
+      if (cancel) {
+        await second.cancel();
+      } else {
+        await second.up();
+      }
+      await tester.pumpAndSettle();
+      expect(selected, isEmpty);
+      expect(tester.getTopLeft(song), held);
+    }
+    await first.up();
+    await tester.pumpAndSettle();
+    expect(selected, ['1']);
+  });
+
   testWidgets('neighbor titles build lazily and stay stable across frames', (
     tester,
   ) async {
@@ -176,6 +236,212 @@ void main() {
     expect(find.text('Song 2'), findsNothing);
     expect(builds, {'1': 1, '2': 1, '0': 1});
     expect(tester.takeException(), isNull);
+  });
+
+  for (final follows in [false, true]) {
+    testWidgets('title movement paints without rebuilding (follow: $follows)', (
+      tester,
+    ) async {
+      final titles = PlayerTrackSwipeTitles(
+        current: queue[1],
+        builder: (item) => Text(item.title),
+      );
+      await tester.pumpWidget(
+        MaterialApp(
+          home: Center(
+            child: SizedBox(
+              width: 300,
+              child: follows
+                  ? PlayerTrackSwipe.follow(
+                      onRelease: (_, _) => false,
+                      child: titles,
+                    )
+                  : PlayerTrackSwipe(
+                      queue: queue,
+                      currentIndex: 1,
+                      onSelected: (_) async {},
+                      child: titles,
+                    ),
+            ),
+          ),
+        ),
+      );
+      final title = find.text('Song 1');
+      final origin = tester.getTopLeft(title).dx;
+      final finger = await tester.startGesture(tester.getCenter(title));
+      await finger.moveBy(const Offset(-26, 0));
+      await tester.pump();
+      final tree = find
+          .descendant(
+            of: find.byType(PlayerTrackSwipeTitles),
+            matching: find.byWidgetPredicate((_) => true),
+          )
+          .evaluate()
+          .toSet();
+      final previous = debugOnRebuildDirtyWidget;
+      var builds = 0;
+      debugOnRebuildDirtyWidget = (element, builtOnce) {
+        previous?.call(element, builtOnce);
+        if (tree.contains(element)) builds++;
+      };
+      try {
+        for (var i = 1; i <= 12; i++) {
+          await finger.moveBy(const Offset(-1.5, 0));
+          await tester.pump(const Duration(microseconds: 8333));
+          final x = origin - 26 - 1.5 * i;
+          expect(tester.getTopLeft(title).dx, closeTo(x, 0.01));
+          if (!follows) {
+            expect(
+              tester.getTopLeft(find.text('Song 2')).dx,
+              closeTo(x + 332, 0.01),
+            );
+          }
+        }
+      } finally {
+        debugOnRebuildDirtyWidget = previous;
+      }
+      await finger.cancel();
+      await tester.pumpAndSettle();
+      expect(tester.getTopLeft(title).dx, closeTo(origin, 0.01));
+      expect(builds, 0);
+    });
+  }
+
+  group('live queue', () {
+    late ValueNotifier<List<MediaItem>> songs;
+    late List<MediaItem> picked;
+
+    Future<TestGesture> start(WidgetTester tester, {bool atEnd = false}) async {
+      songs = ValueNotifier(atEnd ? queue.take(2).toList() : queue);
+      addTearDown(songs.dispose);
+      picked = <MediaItem>[];
+      await tester.pumpWidget(
+        MaterialApp(
+          home: Center(
+            child: SizedBox(
+              width: 300,
+              child: ValueListenableBuilder(
+                valueListenable: songs,
+                builder: (_, items, child) => PlayerTrackSwipe(
+                  queue: items,
+                  currentIndex: 1,
+                  onSelected: (item) async => picked.add(item),
+                  child: child!,
+                ),
+                // The full player retains this subtree when the queue changes.
+                child: PlayerTrackSwipeTitles(
+                  current: queue[1],
+                  builder: (item) => Text(item.title),
+                ),
+              ),
+            ),
+          ),
+        ),
+      );
+      final finger = await tester.startGesture(
+        tester.getCenter(find.text('Song 1')),
+      );
+      await finger.moveBy(const Offset(-105, 0));
+      await tester.pump();
+      return finger;
+    }
+
+    testWidgets('queue updates keep the finger and refresh a retained title', (
+      tester,
+    ) async {
+      final finger = await start(tester);
+      final title = find.text('Song 1');
+      final held = tester.getTopLeft(title).dx;
+      final updated = queue.last.copyWith(title: 'Renamed');
+      songs.value = [queue.first, queue[1], updated];
+      await tester.pump();
+      expect(find.text('Renamed'), findsOneWidget);
+      final nextX = tester.getTopLeft(find.text('Renamed')).dx;
+      songs.value = [...songs.value, queue.first];
+      await tester.pump();
+      expect(tester.getTopLeft(title).dx, held);
+      expect(tester.getTopLeft(find.text('Renamed')).dx, nextX);
+      await finger.moveBy(const Offset(8, 0));
+      await tester.pump();
+      expect(tester.getTopLeft(title).dx, held + 8);
+      await finger.up();
+      await tester.pumpAndSettle();
+      expect(picked.single, same(updated));
+    });
+
+    testWidgets('a new neighbor picks up the resisted distance at the end', (
+      tester,
+    ) async {
+      final finger = await start(tester, atEnd: true);
+      final title = find.text('Song 1');
+      final held = tester.getTopLeft(title).dx;
+      songs.value = queue;
+      await tester.pump();
+      expect(tester.getTopLeft(title).dx, held);
+      await finger.moveBy(const Offset(-3, 0));
+      await tester.pump();
+      expect(tester.getTopLeft(title).dx, closeTo(held - 3, 0.01));
+      await finger.cancel();
+      await tester.pumpAndSettle();
+      expect(picked, isEmpty);
+    });
+
+    testWidgets('an unrelated append lets the released swipe finish', (
+      tester,
+    ) async {
+      final finger = await start(tester);
+      await finger.up();
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 32));
+      final title = find.text('Song 1');
+      final moving = tester.getTopLeft(title).dx;
+      songs.value = [...songs.value, queue.first];
+      await tester.pump();
+      expect(tester.getTopLeft(title).dx, moving);
+      await tester.pumpAndSettle();
+      expect(picked.single, same(queue.last));
+    });
+
+    testWidgets('replacing a committed neighbor cannot select the new song', (
+      tester,
+    ) async {
+      final finger = await start(tester);
+      await finger.up();
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 32));
+      final title = find.text('Song 1');
+      final moving = tester.getTopLeft(title).dx;
+      songs.value = [queue.first, queue[1], queue.first];
+      await tester.pump();
+      expect(tester.getTopLeft(title).dx, moving);
+      expect(find.text('Song 2'), findsOneWidget);
+      expect(find.text('Song 0'), findsNothing);
+      await tester.pumpAndSettle();
+      expect(picked, isEmpty);
+      expect(find.text('Song 2'), findsNothing);
+      expect(find.text('Song 0'), findsNothing);
+    });
+
+    testWidgets('removing a neighbor brings the drag home without a jump', (
+      tester,
+    ) async {
+      final finger = await start(tester);
+      final title = find.text('Song 1');
+      final held = tester.getTopLeft(title).dx;
+      songs.value = queue.take(2).toList();
+      await tester.pump();
+      expect(tester.getTopLeft(title).dx, held);
+      await finger.moveBy(const Offset(-2, 0));
+      await tester.pump(const Duration(microseconds: 8333));
+      expect(tester.getTopLeft(title).dx, closeTo(held, 10));
+      await finger.up();
+      await tester.pumpAndSettle();
+      expect(picked, isEmpty);
+      expect(tester.getTopLeft(title).dx, held + 105);
+      await tester.drag(title, const Offset(125, 0));
+      await tester.pumpAndSettle();
+      expect(picked.single, same(queue.first));
+    });
   });
 
   testWidgets('neighbor titles refresh with parent, constraints and queue', (
@@ -383,7 +649,11 @@ void main() {
                 child: SizedBox(
                   width: 300,
                   child: PlayerTrackSwipe.follow(
-                    onRelease: (details, travel) => releases.add(travel),
+                    onRelease: (details, travel) {
+                      releases.add(travel);
+                      // Not a skip: the titles come back.
+                      return false;
+                    },
                     child: PlayerTrackSwipeTitles(
                       current: queue[0],
                       builder: (item) => Text(item.title),
@@ -410,6 +680,200 @@ void main() {
       });
     }
   });
+
+  group('a skipping follow swipe', () {
+    Widget app(MediaItem current, {required bool mornye}) => MaterialApp(
+      theme: mornye ? MornyeTheme.build(Brightness.dark) : null,
+      home: Scaffold(
+        body: Center(
+          child: SizedBox(
+            width: 300,
+            child: PlayerTrackSwipe.follow(
+              onRelease: (_, _) => true,
+              child: PlayerTrackCrossfade(
+                trackKey: current.id,
+                place: PlayerTrackPlace(queue, queue.indexOf(current)),
+                clip: true,
+                child: PlayerTrackSwipeTitles(
+                  current: current,
+                  builder: (item) => Text(item.title),
+                ),
+              ),
+            ),
+          ),
+        ),
+      ),
+    );
+
+    Future<double> pumpAndFling(
+      WidgetTester tester, {
+      bool mornye = false,
+    }) async {
+      tester.view.physicalSize = const Size(390, 844);
+      tester.view.devicePixelRatio = 1;
+      addTearDown(tester.view.reset);
+      await tester.pumpWidget(app(queue[0], mornye: mornye));
+      final rest = tester.getTopLeft(find.text('Song 0')).dx;
+      await tester.fling(find.text('Song 0'), const Offset(-60, 0), 1500);
+      await tester.pump();
+      return rest;
+    }
+
+    testWidgets('tapping a control leaves the waiting title in place', (
+      tester,
+    ) async {
+      tester.view.physicalSize = const Size(390, 844);
+      tester.view.devicePixelRatio = 1;
+      addTearDown(tester.view.reset);
+      var taps = 0;
+      var skips = 0;
+      await tester.pumpWidget(
+        MaterialApp(
+          home: Scaffold(
+            body: PlayerTrackSwipe.follow(
+              onRelease: (_, _) {
+                skips++;
+                return true;
+              },
+              child: PlayerTrackSwipeRegion(
+                child: Column(
+                  children: [
+                    PlayerTrackSwipeTitles(
+                      current: queue.first,
+                      builder: (item) => Text(item.title),
+                    ),
+                    TextButton(
+                      onPressed: () => taps++,
+                      child: const Text('Play'),
+                    ),
+                  ],
+                ),
+              ),
+            ),
+          ),
+        ),
+      );
+      final title = find.text('Song 0');
+      final rest = tester.getTopLeft(title).dx;
+      await tester.fling(title, const Offset(-70, 0), 1500);
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 120));
+      final held = tester.getTopLeft(title).dx;
+      expect(held, lessThan(rest - 48));
+      await tester.tap(find.text('Play'));
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 230));
+      expect(taps, 1);
+      expect(skips, 1);
+      expect(tester.getTopLeft(title).dx, lessThanOrEqualTo(held + .1));
+      await tester.pump(const Duration(milliseconds: 550));
+      await tester.pumpAndSettle();
+      expect(tester.getTopLeft(title).dx, closeTo(rest, .1));
+    });
+
+    testWidgets('keeps a Material title out until the next one takes its '
+        'place, and the old one leaves from there', (tester) async {
+      final rest = await pumpAndFling(tester);
+      final released = tester.getTopLeft(find.text('Song 0')).dx;
+      expect(released, lessThan(rest - 48));
+      // It glides on at most 32 px and never turns back toward rest.
+      var last = released;
+      for (var frame = 0; frame < 25; frame++) {
+        await tester.pump(const Duration(milliseconds: 16));
+        final x = tester.getTopLeft(find.text('Song 0')).dx;
+        expect(x, lessThanOrEqualTo(last + 0.01));
+        last = x;
+      }
+      expect(last, greaterThanOrEqualTo(released - 32.5));
+      final out = last;
+
+      await tester.pumpWidget(app(queue[1], mornye: false));
+      await tester.pump(const Duration(milliseconds: 16));
+      expect(tester.getTopLeft(find.text('Song 0')).dx, lessThanOrEqualTo(out));
+      // The new title comes in on its own, not from the old one's place.
+      expect(tester.getTopLeft(find.text('Song 1')).dx, greaterThan(rest));
+      await tester.pumpAndSettle();
+      expect(find.text('Song 0'), findsNothing);
+      expect(tester.getTopLeft(find.text('Song 1')).dx, closeTo(rest, 0.5));
+      expect(tester.takeException(), isNull);
+    });
+
+    testWidgets('returns a held title to rest when no song comes', (
+      tester,
+    ) async {
+      final rest = await pumpAndFling(tester);
+      await tester.pump(const Duration(milliseconds: 400));
+      expect(tester.getTopLeft(find.text('Song 0')).dx, lessThan(rest - 48));
+      await tester.pump(const Duration(milliseconds: 400));
+      await tester.pumpAndSettle();
+      expect(tester.getTopLeft(find.text('Song 0')).dx, closeTo(rest, 0.5));
+      expect(tester.takeException(), isNull);
+    });
+
+    testWidgets('returns a Mornye title to rest at once', (tester) async {
+      final rest = await pumpAndFling(tester, mornye: true);
+      await tester.pump(const Duration(milliseconds: 200));
+      final back = tester.getTopLeft(find.text('Song 0')).dx;
+      await tester.pump(const Duration(milliseconds: 100));
+      expect(tester.getTopLeft(find.text('Song 0')).dx, greaterThan(back));
+      await tester.pumpAndSettle();
+      expect(tester.getTopLeft(find.text('Song 0')).dx, closeTo(rest, 0.5));
+    });
+  });
+
+  for (final removeRegion in [true, false]) {
+    testWidgets(
+      'an interrupted track swipe never switches songs (new layout: $removeRegion)',
+      (tester) async {
+        final selected = <String>[];
+        final layout = ValueNotifier(0);
+        addTearDown(layout.dispose);
+        await tester.pumpWidget(
+          MaterialApp(
+            home: Scaffold(
+              body: Center(
+                child: SizedBox(
+                  width: 300,
+                  child: PlayerTrackSwipe(
+                    currentIndex: 0,
+                    queue: queue,
+                    onSelected: (item) async => selected.add(item.id),
+                    child: ValueListenableBuilder<int>(
+                      valueListenable: layout,
+                      builder: (_, version, _) => PlayerTrackSwipeTitles(
+                        key: ValueKey(version),
+                        current: queue.first,
+                        builder: (item) => Text(item.title),
+                      ),
+                    ),
+                  ),
+                ),
+              ),
+            ),
+          ),
+        );
+        final title = find.text('Song 0');
+        final rest = tester.getTopLeft(title).dx;
+        final finger = await tester.startGesture(tester.getCenter(title));
+        await finger.moveBy(const Offset(-160, 0));
+        await tester.pump();
+        expect(tester.getTopLeft(title).dx, lessThan(rest - 100));
+        if (removeRegion) {
+          layout.value++;
+          await tester.pump();
+          await finger.up();
+        } else {
+          await finger.cancel();
+        }
+        await tester.pumpAndSettle();
+        expect(selected, isEmpty);
+        expect(tester.getTopLeft(title).dx, closeTo(rest, .1));
+        await tester.drag(title, const Offset(-160, 0));
+        await tester.pumpAndSettle();
+        expect(selected, ['1']);
+      },
+    );
+  }
 
   testWidgets('queue left swipe removes just that occurrence', (tester) async {
     final entries = [queue[0], queue[0].copyWith(), queue[1]];

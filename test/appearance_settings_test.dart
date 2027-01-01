@@ -4,23 +4,44 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 import 'package:mornye/l10n/l10n.dart';
+import 'package:mornye/models/home_layout.dart';
+import 'package:mornye/models/settings.dart';
 import 'package:mornye/models/theme_settings.dart';
 import 'package:mornye/providers/runtime_profile_provider.dart';
+import 'package:mornye/providers/settings_provider.dart';
 import 'package:mornye/providers/theme_provider.dart';
 import 'package:mornye/screens/settings/appearance_settings_page.dart';
+import 'package:mornye/screens/settings/places/settings_place.dart';
 import 'package:mornye/theme/dynamic_color_wrapper.dart';
 import 'package:mornye/theme/mornye_theme.dart';
+import 'package:mornye/utils/android_tv.dart';
 import 'package:mornye/utils/desktop_platform.dart';
+import 'package:mornye/utils/settings_search_catalog.dart';
+import 'package:mornye/widgets/animation_utils.dart' show slidePageRoute;
 import 'package:mornye/widgets/app_slider.dart';
+import 'package:mornye/widgets/app_switch.dart';
 import 'package:mornye/widgets/desktop/desktop_navigation.dart'
     show DesktopSidebar;
 import 'package:mornye/widgets/mornye_chrome.dart';
+import 'package:mornye/widgets/settings_form.dart';
 import 'package:mornye/widgets/settings_group.dart';
 
 import 'support/app_icon_finder.dart';
+import 'support/page_back.dart';
+import 'support/settings_part_page.dart';
 import 'support/tooltip_finder.dart';
 
 void main() {
+  test('full liquid glass defaults to off and round-trips', () {
+    const enabled = ThemeSettings(mornyeFullLiquidGlass: true);
+    expect(ThemeSettings.fromJson({}).mornyeFullLiquidGlass, isFalse);
+    expect(ThemeSettings.fromJson(enabled.toJson()), enabled);
+    expect(
+      enabled.copyWith(mornyeFullLiquidGlass: false),
+      const ThemeSettings(),
+    );
+  });
+
   test(
     'old themes retain outlines and new themes serialize the preference',
     () {
@@ -78,10 +99,25 @@ void main() {
           greaterThanOrEqualTo(4.5),
           reason: '$accent on a $brightness grouped cell',
         );
+        // A button's bold label needs 3:1; white wins wherever it has that.
+        final whiteReads = contrast(Colors.white, scheme.primary) >= 3;
         expect(
-          contrast(scheme.onPrimary, scheme.primary),
-          greaterThanOrEqualTo(4.5),
+          scheme.onPrimary,
+          whiteReads ? Colors.white : Colors.black,
           reason: 'Button text for $accent on $brightness',
+        );
+        expect(scheme.onSecondary, scheme.onPrimary);
+        expect(scheme.onError, Colors.white);
+        expect(
+          whiteReads,
+          brightness == Brightness.light ||
+              const {
+                MornyeAccent.red,
+                MornyeAccent.blue,
+                MornyeAccent.purple,
+                MornyeAccent.pink,
+              }.contains(accent),
+          reason: '$accent on $brightness',
         );
       }
     }
@@ -91,8 +127,11 @@ void main() {
     WidgetTester tester,
     SharedPreferences prefs, {
     bool lowEnd = false,
+    Locale? locale,
+    Size window = const Size(390, 1000),
+    Widget home = const MornyeSettingsTheme(child: AppearanceSettingsPage()),
   }) async {
-    tester.view.physicalSize = const Size(390, 1000);
+    tester.view.physicalSize = window;
     tester.view.devicePixelRatio = 1;
     addTearDown(tester.view.reset);
     await tester.pumpWidget(
@@ -109,14 +148,149 @@ void main() {
             theme: light,
             darkTheme: dark,
             themeMode: mode,
-            localizationsDelegates: AppLocalizations.localizationsDelegates,
+            locale: locale,
+            localizationsDelegates: appLocalizationsDelegates,
             supportedLocales: AppLocalizations.supportedLocales,
-            home: const MornyeSettingsTheme(child: AppearanceSettingsPage()),
+            home: home,
           ),
         ),
       ),
     );
     await tester.pumpAndSettle();
+  }
+
+  Future<void> openTextAndMotion(
+    WidgetTester tester,
+    SharedPreferences prefs,
+  ) async {
+    await tester.pumpWidget(const SizedBox());
+    await openSettings(
+      tester,
+      prefs,
+      home: const SettingsPartPage(SettingsPart.text),
+    );
+  }
+
+  test('closing the desktop window quits by default and keeps the choice', () {
+    expect(
+      AppSettings.fromJson({}).desktopCloseBehavior,
+      DesktopCloseBehavior.quit,
+    );
+    expect(
+      AppSettings.fromJson({
+        'desktopCloseBehavior': 'unknown',
+      }).desktopCloseBehavior,
+      DesktopCloseBehavior.quit,
+    );
+    for (final choice in DesktopCloseBehavior.values) {
+      final settings = AppSettings().copyWith(desktopCloseBehavior: choice);
+      expect(
+        AppSettings.fromJson(settings.toJson()).desktopCloseBehavior,
+        choice,
+      );
+    }
+  });
+
+  test(
+    'old and unknown borderless title bar settings default to Now Playing',
+    () {
+      for (final json in [
+        <String, dynamic>{},
+        {'borderlessTitleBarAutoHide': 'future'},
+      ]) {
+        expect(
+          AppSettings.fromJson(json).borderlessTitleBarAutoHide,
+          BorderlessTitleBarAutoHide.nowPlaying,
+        );
+      }
+      for (final choice in BorderlessTitleBarAutoHide.values) {
+        final settings = AppSettings(borderlessTitleBarAutoHide: choice);
+        expect(
+          AppSettings.fromJson(
+            settings.toJson(),
+          ).copyWith(animationSpeed: 0.5).borderlessTitleBarAutoHide,
+          choice,
+        );
+      }
+    },
+  );
+
+  for (final mornye in [false, true]) {
+    testWidgets('desktop Appearance finds and saves title bar auto-hide '
+        '(Mornye: $mornye)', (tester) async {
+      debugDesktopPlatformOverride = true;
+      addTearDown(() => debugDesktopPlatformOverride = null);
+      SharedPreferences.setMockInitialValues({
+        kThemeStyleKey: mornye ? 'mornye' : 'material',
+      });
+      final prefs = await SharedPreferences.getInstance();
+      await openSettings(
+        tester,
+        prefs,
+        locale: Locale(mornye ? 'id' : 'en'),
+        window: const Size(800, 600),
+        home: mornye
+            ? const MornyeSettingsTheme(
+                child: MornyeSettingsForm(child: AppearanceSettingsPage()),
+              )
+            : const AppearanceSettingsPage(
+                section: AppearanceSettingsSection.layout,
+              ),
+      );
+      final l10n = tester.element(find.byType(AppearanceSettingsPage)).l10n;
+      expect(l10n.localeName, mornye ? 'id' : 'en');
+      final entry = SettingsSearchCatalog(l10n).appearance.singleWhere(
+        (entry) => entry.matches(SettingsSearchQuery('auto hide title bar')),
+      );
+      expect(entry.targetLabel, l10n.desktopTitleBarAutoHide);
+      expect(
+        appearanceSectionFor(l10n, entry.targetLabel),
+        AppearanceSettingsSection.layout,
+      );
+      expect(find.textContaining(entry.title), findsOneWidget);
+      await tester.tap(find.text(l10n.desktopTitleBarNowPlaying));
+      await tester.pumpAndSettle();
+      expect(find.text(l10n.desktopTitleBarNever), findsOneWidget);
+      await tester.tap(find.text(l10n.desktopTitleBarAlways));
+      await tester.pumpAndSettle();
+      expect(find.text(l10n.desktopTitleBarAlways), findsOneWidget);
+      expect(
+        loadBootstrapSettings(prefs).borderlessTitleBarAutoHide,
+        BorderlessTitleBarAutoHide.always,
+      );
+      final close = SettingsSearchCatalog(l10n).appearance.singleWhere(
+        (entry) => entry.matches(SettingsSearchQuery('system tray')),
+      );
+      expect(close.title, l10n.desktopCloseBehavior);
+      expect(
+        appearanceSectionFor(l10n, close.targetLabel),
+        AppearanceSettingsSection.layout,
+      );
+      await tester.ensureVisible(find.text(l10n.updateQuitApp));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text(l10n.updateQuitApp));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text(l10n.desktopCloseWhileActive));
+      await tester.pumpAndSettle();
+      expect(
+        loadBootstrapSettings(prefs).desktopCloseBehavior,
+        DesktopCloseBehavior.whileActive,
+      );
+      debugDesktopPlatformOverride = false;
+      expect(
+        SettingsSearchCatalog(
+          l10n,
+        ).appearance.any((entry) => entry.title == l10n.desktopCloseBehavior),
+        isFalse,
+      );
+      expect(
+        SettingsSearchCatalog(l10n).appearance.any(
+          (entry) => entry.title == l10n.desktopTitleBarAutoHide,
+        ),
+        isFalse,
+      );
+      expect(tester.takeException(), isNull);
+    }, variant: TargetPlatformVariant.desktop());
   }
 
   testWidgets('a Mornye computer can go pure black in the dark', (
@@ -163,6 +337,125 @@ void main() {
     await openSettings(tester, await SharedPreferences.getInstance());
     expect(find.text('AMOLED Dark'), findsNothing);
   });
+
+  testWidgets('full liquid glass can be saved on a low-end phone', (
+    tester,
+  ) async {
+    SharedPreferences.setMockInitialValues({kThemeStyleKey: 'mornye'});
+    final prefs = await SharedPreferences.getInstance();
+    await openSettings(tester, prefs, lowEnd: true);
+    final toggle = find.byKey(const ValueKey('mornye-full-liquid-glass'));
+    await tester.ensureVisible(toggle);
+    await tester.pumpAndSettle();
+    expect(tester.widget<SettingsSwitchItem>(toggle).value, isFalse);
+    expect(
+      tester
+          .widget<AppSlider>(find.byKey(const ValueKey('mornye-glass-clarity')))
+          .onChanged,
+      isNotNull,
+    );
+    await tester.tap(find.text('Full Liquid Glass'));
+    await tester.pumpAndSettle();
+    expect(prefs.getBool(kMornyeFullLiquidGlassKey), isTrue);
+    await tester.pumpWidget(const SizedBox());
+    await openSettings(tester, prefs, lowEnd: true);
+    expect(tester.widget<SettingsSwitchItem>(toggle).value, isTrue);
+    await tester.ensureVisible(toggle);
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Full Liquid Glass'));
+    await tester.pumpAndSettle();
+    expect(prefs.getBool(kMornyeFullLiquidGlassKey), isFalse);
+  }, variant: TargetPlatformVariant.only(TargetPlatform.android));
+
+  Future<NavigatorState> pushAppearance(
+    WidgetTester tester, {
+    required bool lowEnd,
+    bool mornye = false,
+  }) async {
+    SharedPreferences.setMockInitialValues({
+      if (mornye) kThemeStyleKey: 'mornye',
+    });
+    final prefs = await SharedPreferences.getInstance();
+    await openSettings(
+      tester,
+      prefs,
+      lowEnd: lowEnd,
+      home: const Scaffold(body: Text('Settings')),
+    );
+    final navigator = Navigator.of(tester.element(find.text('Settings')));
+    const page = AppearanceSettingsPage();
+    navigator.push(
+      slidePageRoute<void>(
+        page: mornye ? const MornyeSettingsTheme(child: page) : page,
+      ),
+    );
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 16));
+    return navigator;
+  }
+
+  // The phone's caching of a sliding preview is Mornye's, tested below.
+  for (final lowEnd in [false, true]) {
+    testWidgets('a TV keeps the Material preview (low end $lowEnd)', (
+      tester,
+    ) async {
+      debugAndroidTvOverride = true;
+      addTearDown(() => debugAndroidTvOverride = null);
+      await pushAppearance(tester, lowEnd: lowEnd);
+      final card = findAppIcon(Icons.play_circle_fill);
+      expect(card, findsOneWidget);
+      final preview = find.ancestor(
+        of: card,
+        matching: find.byType(SnapshotWidget),
+      );
+      expect(preview, findsNothing);
+      await tester.pumpAndSettle();
+      expect(find.text('Cupertino').hitTestable(), findsOneWidget);
+    }, variant: TargetPlatformVariant.only(TargetPlatform.android));
+  }
+
+  testWidgets('the glass sample is cached only while Appearance slides', (
+    tester,
+  ) async {
+    final navigator = await pushAppearance(tester, lowEnd: true, mornye: true);
+    final preview = find.ancestor(
+      of: find.byType(MornyeMovingGlass),
+      matching: find.byType(SnapshotWidget),
+    );
+    final picture = tester.widget<SnapshotWidget>(preview).controller;
+    expect(picture.allowSnapshotting, isTrue);
+    final slider = find.byKey(const ValueKey('mornye-glass-clarity'));
+    expect(
+      find.ancestor(of: slider, matching: find.byType(SnapshotWidget)),
+      findsNothing,
+    );
+    await tester.pumpAndSettle();
+    expect(picture.allowSnapshotting, isFalse);
+    expect(tester.widget<AppSlider>(slider).onChanged, isNotNull);
+    expect(
+      tester
+          .widget<MornyeMovingGlass>(find.byType(MornyeMovingGlass))
+          .alwaysAdaptiveBlur,
+      isTrue,
+    );
+    await tester.tap(find.text('Full Liquid Glass'));
+    await tester.pumpAndSettle();
+    expect(
+      tester
+          .widget<MornyeMovingGlass>(find.byType(MornyeMovingGlass))
+          .alwaysAdaptiveBlur,
+      isFalse,
+    );
+    expect(picture.allowSnapshotting, isFalse);
+    navigator.pop();
+    await tester.pump();
+    expect(picture.allowSnapshotting, isTrue);
+    tester.binding.handleMemoryPressure();
+    await tester.pump(const Duration(milliseconds: 16));
+    expect(picture.allowSnapshotting, isFalse);
+    await tester.pumpAndSettle();
+    expect(find.text('Settings'), findsOneWidget);
+  }, variant: TargetPlatformVariant.only(TargetPlatform.android));
 
   testWidgets('switching theme style updates the app in place', (tester) async {
     SharedPreferences.setMockInitialValues({});
@@ -255,7 +548,8 @@ void main() {
         await tester.tap(find.text('Glass outlines'));
         await tester.pumpAndSettle();
         expect(prefs.getBool(kMornyeGlassOutlinesKey), isTrue);
-        final picker = find.byType(MornyeSegmentedControl);
+        // The first choice on the page, above the one for animations.
+        final picker = find.byType(MornyeSegmentedControl).first;
         await tester.scrollUntilVisible(
           picker,
           200,
@@ -315,9 +609,11 @@ void main() {
       expect(tester.takeException(), isNull);
     });
 
-    testWidgets('glass clarity waits for blur on flat devices ($mode)', (
+    testWidgets('glass clarity waits for blur outside the phone UI ($mode)', (
       tester,
     ) async {
+      debugDesktopPlatformOverride = true;
+      addTearDown(() => debugDesktopPlatformOverride = null);
       SharedPreferences.setMockInitialValues({
         kThemeStyleKey: 'mornye',
         kThemeModeKey: mode.name,
@@ -492,6 +788,52 @@ void main() {
     });
   }
 
+  testWidgets(
+    'editing one Home section keeps the other switches and Appearance',
+    (tester) async {
+      SharedPreferences.setMockInitialValues({kThemeStyleKey: 'mornye'});
+      final prefs = await SharedPreferences.getInstance();
+      await openSettings(tester, prefs, lowEnd: true);
+      final edit = find.byKey(const ValueKey('home-edit'));
+      await tester.scrollUntilVisible(
+        edit,
+        250,
+        scrollable: find.byType(Scrollable).first,
+      );
+      await tester.pumpAndSettle();
+      await tester.tap(edit);
+      await tester.pumpAndSettle();
+
+      final toggle = find.descendant(
+        of: find.byKey(const ValueKey(HomeSection.topPicks)),
+        matching: find.byType(AppSwitch),
+      );
+      expect(tester.widget<AppSwitch>(toggle).value, isTrue);
+      final switches = find.byType(AppSwitch).evaluate().toSet();
+      expect(switches.length, greaterThan(1));
+      var switchBuilds = 0;
+      var pageBuilds = 0;
+      final previous = debugOnRebuildDirtyWidget;
+      debugOnRebuildDirtyWidget = (element, builtOnce) {
+        previous?.call(element, builtOnce);
+        if (switches.contains(element)) switchBuilds++;
+        if (element.widget is AppearanceSettingsPage) pageBuilds++;
+      };
+      try {
+        await tester.tap(toggle);
+        await tester.pumpAndSettle();
+        expect(tester.widget<AppSwitch>(toggle).value, isFalse);
+        expect(switchBuilds, 1);
+        await pageBack(tester);
+        await tester.pumpAndSettle();
+      } finally {
+        debugOnRebuildDirtyWidget = previous;
+      }
+      expect(find.byType(AppearanceSettingsPage), findsOneWidget);
+      expect(pageBuilds, 0);
+    },
+  );
+
   testWidgets('the Mornye preview shows the tabs the Mornye bar has', (
     tester,
   ) async {
@@ -538,7 +880,13 @@ void main() {
         'neighbours ($style)', (tester) async {
       SharedPreferences.setMockInitialValues({kThemeStyleKey: style.name});
       final prefs = await SharedPreferences.getInstance();
-      await openSettings(tester, prefs);
+      await openSettings(
+        tester,
+        prefs,
+        home: style == AppThemeStyle.material
+            ? const SettingsPartPage(SettingsPart.theme)
+            : const MornyeSettingsTheme(child: AppearanceSettingsPage()),
+      );
       Future<double> left(String title) async {
         final text = find.text(title);
         await tester.scrollUntilVisible(
@@ -552,7 +900,7 @@ void main() {
 
       final styleRow = await left('Material');
       // A style is chosen in place: one check, and no arrow on the other.
-      for (final name in ['Material', 'Mornye']) {
+      for (final name in ['Material', 'Cupertino']) {
         final row = find.ancestor(
           of: find.text(name),
           matching: find.byType(SettingsItem),
@@ -568,15 +916,23 @@ void main() {
           );
         }
       }
+      if (style == AppThemeStyle.material) {
+        // Type and motion are a part of their own.
+        expect(await left('App Language'), styleRow);
+        expect(find.text('Use system font'), findsNothing);
+        await openTextAndMotion(tester, prefs);
+      }
       final neighbour = await left('Use system font');
       expect(styleRow, neighbour);
       expect(await left('Custom font'), neighbour);
-      expect(await left('App Language'), neighbour);
       if (style == AppThemeStyle.mornye) {
-        // History View is a row title over the same control as the theme.
-        expect(await left('History View'), neighbour);
+        expect(await left('App Language'), neighbour);
+      }
+      if (style == AppThemeStyle.mornye) {
+        // Library view is a row title over the same control as the theme.
+        expect(await left('Library view'), neighbour);
         final block = find.ancestor(
-          of: find.text('History View'),
+          of: find.text('Library view'),
           matching: find.byType(SettingsSearchTarget),
         );
         expect(
@@ -604,7 +960,11 @@ void main() {
           kUseDynamicColorKey: false,
         });
         final prefs = await SharedPreferences.getInstance();
-        await openSettings(tester, prefs);
+        // Material has the switch in its Text and motion part.
+        Future<void> open() => style == AppThemeStyle.material
+            ? openTextAndMotion(tester, prefs)
+            : openSettings(tester, prefs);
+        await open();
         final page = find.byType(AppearanceSettingsPage);
         final original = Theme.of(
           tester.element(page),
@@ -633,7 +993,7 @@ void main() {
           expect(overlay.textTheme.bodyLarge!.fontFamily, systemFamily);
         }
         await tester.pumpWidget(const SizedBox());
-        await openSettings(tester, prefs);
+        await open();
         expect(
           Theme.of(tester.element(page)).textTheme.bodyLarge!.fontFamily,
           systemFamily,

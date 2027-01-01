@@ -40,8 +40,9 @@ class _MusicCast {
     handler._sourceReady = false;
     handler._switchingGeneration = generation;
     unawaited(() async {
+      final read = Object();
       try {
-        await handler._player.cancelPreparation();
+        await handler._cancelPreparation();
         await handler._serializeSourceChange(() async {
           if (_closed || generation != handler._playRequestGeneration) return;
           await handler._cancelTransitions();
@@ -53,6 +54,7 @@ class _MusicCast {
           await handler._loadIndex(
             generation,
             handler._media[index],
+            read: read,
             recordHistory: false,
             startPosition: position,
             // Losing the TV must never start the phone speaker unexpectedly.
@@ -65,6 +67,7 @@ class _MusicCast {
           handler._reportPlaybackError(handler._player, error, stack);
         }
       } finally {
+        safPlayerLyrics.release(read);
         if (handler._switchingGeneration == generation) {
           handler._switchingGeneration = 0;
         }

@@ -5,7 +5,10 @@ import 'package:mornye/utils/desktop_platform.dart';
 const String kThemeModeKey = 'theme_mode';
 const String kUseDynamicColorKey = 'use_dynamic_color';
 const String kSeedColorKey = 'seed_color';
+const String kCustomSeedColorKey = 'custom_seed_color';
+const String kAccentPaletteKey = 'accent_palette';
 const String kUseAmoledKey = 'use_amoled';
+const String kSoftLightBackgroundKey = 'soft_light_background';
 const String kThemeStyleKey = 'theme_style';
 const String kIconStyleKey = 'icon_style';
 const String kMornyeAccentKey = 'mornye_accent';
@@ -34,6 +37,7 @@ int normalizeLyricsOffsetMs(num? value) => value != null && value.isFinite
     : 0;
 const String kMornyeGlassClarityKey = 'mornye_glass_clarity';
 const String kMornyeGlassOutlinesKey = 'mornye_glass_outlines';
+const String kMornyeFullLiquidGlassKey = 'mornye_full_liquid_glass';
 const double kDefaultMornyeGlassClarity = 0.75;
 
 double normalizeMornyeGlassClarity(num? value) =>
@@ -65,6 +69,15 @@ AppIconStyle iconStyleFromString(String? value) =>
       orElse: () => kDefaultIconStyle,
     );
 
+/// How the Material scheme grows out of the accent color.
+enum AccentPalette { calm, vibrant, expressive, faithful }
+
+AccentPalette accentPaletteFromString(String? value) =>
+    AccentPalette.values.firstWhere(
+      (palette) => palette.name == value,
+      orElse: () => AccentPalette.calm,
+    );
+
 enum MornyeAccent { red, orange, green, teal, blue, purple, pink }
 
 MornyeAccent mornyeAccentFromString(String? value) =>
@@ -90,7 +103,13 @@ class ThemeSettings {
   final ThemeMode themeMode;
   final bool useDynamicColor;
   final int seedColorValue;
+
+  /// The person's own accent color, kept while another one is in use; 0 when
+  /// there is none.
+  final int customSeedColorValue;
+  final AccentPalette accentPalette;
   final bool useAmoled;
+  final bool softLightBackground;
   final AppThemeStyle style;
   final AppIconStyle iconStyle;
   final MornyeAccent mornyeAccent;
@@ -102,12 +121,16 @@ class ThemeSettings {
   final int lyricsOffsetMs;
   final double mornyeGlassClarity;
   final bool mornyeGlassOutlines;
+  final bool mornyeFullLiquidGlass;
 
   const ThemeSettings({
     this.themeMode = ThemeMode.system,
     this.useDynamicColor = true,
     this.seedColorValue = kDefaultSeedColor,
+    this.customSeedColorValue = 0,
+    this.accentPalette = AccentPalette.calm,
     this.useAmoled = false,
+    this.softLightBackground = false,
     this.style = AppThemeStyle.material,
     this.iconStyle = kDefaultIconStyle,
     this.mornyeAccent = MornyeAccent.blue,
@@ -119,6 +142,7 @@ class ThemeSettings {
     this.lyricsOffsetMs = 0,
     this.mornyeGlassClarity = kDefaultMornyeGlassClarity,
     this.mornyeGlassOutlines = true,
+    this.mornyeFullLiquidGlass = false,
   });
 
   Color get seedColor => Color(seedColorValue);
@@ -127,7 +151,10 @@ class ThemeSettings {
     ThemeMode? themeMode,
     bool? useDynamicColor,
     int? seedColorValue,
+    int? customSeedColorValue,
+    AccentPalette? accentPalette,
     bool? useAmoled,
+    bool? softLightBackground,
     AppThemeStyle? style,
     AppIconStyle? iconStyle,
     MornyeAccent? mornyeAccent,
@@ -139,12 +166,16 @@ class ThemeSettings {
     int? lyricsOffsetMs,
     double? mornyeGlassClarity,
     bool? mornyeGlassOutlines,
+    bool? mornyeFullLiquidGlass,
   }) {
     return ThemeSettings(
       themeMode: themeMode ?? this.themeMode,
       useDynamicColor: useDynamicColor ?? this.useDynamicColor,
       seedColorValue: seedColorValue ?? this.seedColorValue,
+      customSeedColorValue: customSeedColorValue ?? this.customSeedColorValue,
+      accentPalette: accentPalette ?? this.accentPalette,
       useAmoled: useAmoled ?? this.useAmoled,
+      softLightBackground: softLightBackground ?? this.softLightBackground,
       style: style ?? this.style,
       iconStyle: iconStyle ?? this.iconStyle,
       mornyeAccent: mornyeAccent ?? this.mornyeAccent,
@@ -162,6 +193,8 @@ class ThemeSettings {
         mornyeGlassClarity ?? this.mornyeGlassClarity,
       ),
       mornyeGlassOutlines: mornyeGlassOutlines ?? this.mornyeGlassOutlines,
+      mornyeFullLiquidGlass:
+          mornyeFullLiquidGlass ?? this.mornyeFullLiquidGlass,
     );
   }
 
@@ -169,7 +202,10 @@ class ThemeSettings {
     kThemeModeKey: themeMode.name,
     kUseDynamicColorKey: useDynamicColor,
     kSeedColorKey: seedColorValue,
+    kCustomSeedColorKey: customSeedColorValue,
+    kAccentPaletteKey: accentPalette.name,
     kUseAmoledKey: useAmoled,
+    kSoftLightBackgroundKey: softLightBackground,
     kThemeStyleKey: style.name,
     kIconStyleKey: iconStyle.name,
     kMornyeAccentKey: mornyeAccent.name,
@@ -181,6 +217,7 @@ class ThemeSettings {
     kLyricsOffsetKey: lyricsOffsetMs,
     kMornyeGlassClarityKey: mornyeGlassClarity,
     kMornyeGlassOutlinesKey: mornyeGlassOutlines,
+    kMornyeFullLiquidGlassKey: mornyeFullLiquidGlass,
   };
 
   factory ThemeSettings.fromJson(Map<String, dynamic> json) {
@@ -188,7 +225,12 @@ class ThemeSettings {
       themeMode: themeModeFromString(json[kThemeModeKey] as String?),
       useDynamicColor: json[kUseDynamicColorKey] as bool? ?? true,
       seedColorValue: json[kSeedColorKey] as int? ?? kDefaultSeedColor,
+      customSeedColorValue: json[kCustomSeedColorKey] as int? ?? 0,
+      accentPalette: accentPaletteFromString(
+        json[kAccentPaletteKey] as String?,
+      ),
       useAmoled: json[kUseAmoledKey] as bool? ?? false,
+      softLightBackground: json[kSoftLightBackgroundKey] as bool? ?? false,
       style: themeStyleFromString(json[kThemeStyleKey] as String?),
       iconStyle: iconStyleFromString(json[kIconStyleKey] as String?),
       mornyeAccent: mornyeAccentFromString(json[kMornyeAccentKey] as String?),
@@ -204,6 +246,7 @@ class ThemeSettings {
         json[kMornyeGlassClarityKey] as num?,
       ),
       mornyeGlassOutlines: json[kMornyeGlassOutlinesKey] as bool? ?? true,
+      mornyeFullLiquidGlass: json[kMornyeFullLiquidGlassKey] as bool? ?? false,
     );
   }
 
@@ -214,7 +257,10 @@ class ThemeSettings {
         other.themeMode == themeMode &&
         other.useDynamicColor == useDynamicColor &&
         other.seedColorValue == seedColorValue &&
+        other.customSeedColorValue == customSeedColorValue &&
+        other.accentPalette == accentPalette &&
         other.useAmoled == useAmoled &&
+        other.softLightBackground == softLightBackground &&
         other.style == style &&
         other.iconStyle == iconStyle &&
         other.mornyeAccent == mornyeAccent &&
@@ -225,7 +271,8 @@ class ThemeSettings {
         other.lyricsBlur == lyricsBlur &&
         other.lyricsOffsetMs == lyricsOffsetMs &&
         other.mornyeGlassClarity == mornyeGlassClarity &&
-        other.mornyeGlassOutlines == mornyeGlassOutlines;
+        other.mornyeGlassOutlines == mornyeGlassOutlines &&
+        other.mornyeFullLiquidGlass == mornyeFullLiquidGlass;
   }
 
   @override
@@ -233,7 +280,10 @@ class ThemeSettings {
       themeMode.hashCode ^
       useDynamicColor.hashCode ^
       seedColorValue.hashCode ^
+      customSeedColorValue.hashCode ^
+      accentPalette.hashCode ^
       useAmoled.hashCode ^
+      softLightBackground.hashCode ^
       style.hashCode ^
       iconStyle.hashCode ^
       mornyeAccent.hashCode ^
@@ -244,7 +294,8 @@ class ThemeSettings {
       lyricsBlur.hashCode ^
       lyricsOffsetMs.hashCode ^
       mornyeGlassClarity.hashCode ^
-      mornyeGlassOutlines.hashCode;
+      mornyeGlassOutlines.hashCode ^
+      mornyeFullLiquidGlass.hashCode;
 }
 
 ThemeMode themeModeFromString(String? value) {

@@ -9,6 +9,7 @@ import 'package:shared_preferences/shared_preferences.dart';
 import 'package:mornye/services/backend/backend_channel.dart';
 import 'package:mornye/services/desktop_diagnostics.dart';
 import 'package:mornye/services/download_request_payload.dart';
+import 'package:mornye/services/outside/notice.dart';
 import 'package:mornye/utils/audio_format_utils.dart';
 import 'package:mornye/utils/desktop_platform.dart';
 import 'package:mornye/utils/file_access.dart';
@@ -150,6 +151,22 @@ class PlatformBridge {
     return await _channel.invokeMethod<bool>('isCharging') ?? false;
   }
 
+  /// Opens the same native editor as the Android launcher's Edit action, of
+  /// the player widget or the one with [downloads].
+  static Future<bool> openPlayerWidgetSettings({bool downloads = false}) async {
+    try {
+      return await _channel.invokeMethod<bool>('openPlayerWidgetSettings', {
+            'downloads': downloads,
+          }) ??
+          false;
+    } on MissingPluginException {
+      return false;
+    } on PlatformException catch (e) {
+      _log.w('Player widget editor unavailable: $e');
+      return false;
+    }
+  }
+
   /// Android API level without collecting unrelated device information.
   static Future<int?> getAndroidSdkVersion() async {
     try {
@@ -203,6 +220,7 @@ class PlatformBridge {
       StreamController<ExtensionSessionGrantEvent>.broadcast();
   static final StreamController<void> _libraryStorageEvents =
       StreamController<void>.broadcast();
+  static final _backgroundCancellations = <String, VoidCallback>{};
   static final StreamController<void> _verificationNotificationEvents =
       StreamController<void>.broadcast();
   static final StreamController<void> _setupFolderSelectionEvents =
@@ -218,6 +236,8 @@ class PlatformBridge {
       StreamController<String>.broadcast();
   static final StreamController<Map<String, dynamic>> _linkRequestEvents =
       StreamController<Map<String, dynamic>>.broadcast();
+  static final _localPlayerRequests =
+      StreamController<Map<String, dynamic>>.broadcast();
   static final StreamController<Map<String, dynamic>> _linkMessageEvents =
       StreamController<Map<String, dynamic>>.broadcast();
   static final StreamController<Map<String, dynamic>> _linkClientEvents =
@@ -226,6 +246,8 @@ class PlatformBridge {
       StreamController<Map<String, dynamic>>.broadcast();
   static final StreamController<String> _linkPairingEndedEvents =
       StreamController<String>.broadcast();
+  static final StreamController<Map<String, dynamic>> _linkPairRequestEvents =
+      StreamController<Map<String, dynamic>>.broadcast();
   static final StreamController<Map<Object?, Object?>> _castEvents =
       StreamController<Map<Object?, Object?>>.broadcast();
   static bool _backendEventHandlerInstalled = false;
@@ -372,7 +394,8 @@ class PlatformBridge {
   static Future<Map<String, dynamic>> linkSetCatalog(String path) async =>
       _linkMap(await _channel.invokeMethod('linkSetCatalog', {'path': path}));
 
-  /// Opens a pairing window: `pin`, `expiresMs` and `fingerprint`.
+  /// Opens a pairing window: `pin`, `expiresMs`, `fingerprint`, and for the
+  /// code to scan `secret`, `serverId` and `addresses`.
   static Future<Map<String, dynamic>> linkBeginPairing() async =>
       _linkMap(await _channel.invokeMethod('linkBeginPairing'));
 
@@ -389,6 +412,17 @@ class PlatformBridge {
 
   static Future<void> linkRevoke(String deviceId) =>
       _invokeVoid('linkRevoke', {'deviceId': deviceId});
+
+  /// Sets what a paired device may do; returns the `permissions` in force.
+  static Future<Map<String, dynamic>> linkSetPermissions(
+    String deviceId,
+    List<String> permissions,
+  ) async => _linkMap(
+    await _channel.invokeMethod('linkSetPermissions', {
+      'deviceId': deviceId,
+      'permissions': permissions,
+    }),
+  );
 
   /// Mints a key for a third-party Subsonic app: `deviceId` and `apiKey`.
   static Future<Map<String, dynamic>> linkCreateKey(String name) async =>
@@ -435,9 +469,106 @@ class PlatformBridge {
     ];
   }
 
+  /// "Trust this network" on or off; [subnets] restores saved networks.
+  /// Returns the subnets now trusted.
+  static Future<List<String>> linkSetTrustNetwork(
+    bool trust, {
+    List<String>? subnets,
+  }) async {
+    final result = _linkMap(
+      await _channel.invokeMethod('linkSetTrustNetwork', {
+        'trust': trust,
+        'subnets': ?subnets,
+      }),
+    );
+    final trusted = result['subnets'];
+    return [
+      if (trusted is List)
+        for (final subnet in trusted)
+          if (subnet is String) subnet,
+    ];
+  }
+
+  /// Allows or denies a `linkPairRequest`; false when it already expired or
+  /// was answered.
+  static Future<bool> linkAnswerPairRequest(
+    String requestId, {
+    required bool allow,
+  }) async {
+    final result = _linkMap(
+      await _channel.invokeMethod('linkAnswerPairRequest', {
+        'requestId': requestId,
+        'allow': allow,
+      }),
+    );
+    return result['answered'] == true;
+  }
+
   /// Forwarded requests: `requestId`, `op`, `deviceId` and `args`.
   static Stream<Map<String, dynamic>> linkRequestEvents() =>
       _events(_linkRequestEvents);
+
+  static Stream<Map<String, dynamic>> localPlayerRequests() =>
+      _events(_localPlayerRequests);
+
+  static Future<void> startLocalPlayer(String digest, String session) =>
+      _invokeVoid('localPlayerStart', {'digest': digest, 'session': session});
+
+  static Future<void> stopLocalPlayer() => _invokeVoid('localPlayerStop');
+
+  static Future<void> replyLocalPlayer(int id, Object? result) =>
+      _invokeVoid('localPlayerReply', {'id': id, 'result': result});
+
+  /// Desktop only: takes [source] apart and serves it to libmpv. Answers the
+  /// `id` and the `url` of the song in parts.
+  static Future<Map<String, dynamic>> startSongParts({
+    required String source,
+    required String model,
+    required double duration,
+    required double position,
+    required bool ahead,
+    int? after,
+  }) async => _linkMap(
+    await _channel.invokeMethod('songPartsStart', {
+      'source': source,
+      'model': model,
+      'duration': duration,
+      'position': position,
+      'ahead': ahead,
+      'after': after,
+    }),
+  );
+
+  /// Tells the parts where the player is or goes to. Answers whether they
+  /// are `held` there, and the `lag` of new ones in seconds.
+  static Future<Map<String, dynamic>> reachSongParts(
+    int id,
+    double position, {
+    required bool ahead,
+  }) async => _linkMap(
+    await _channel.invokeMethod('songPartsReach', {
+      'id': id,
+      'position': position,
+      'ahead': ahead,
+    }),
+  );
+
+  static Future<Map<String, dynamic>> readSongParts(
+    int id,
+    double position,
+  ) async => _linkMap(
+    await _channel.invokeMethod('songPartsRead', {
+      'id': id,
+      'position': position,
+    }),
+  );
+
+  /// Serves the rest of the song whole.
+  static Future<void> playSongPartsWhole(int id) =>
+      _invokeVoid('songPartsPlayWhole', {'id': id});
+
+  static Future<void> stopSongParts(int id) =>
+      _invokeVoid('songPartsStop', {'id': id});
 
   /// WebSocket messages from phones: `deviceId` and `message`.
   static Stream<Map<String, dynamic>> linkMessageEvents() =>
@@ -455,6 +586,12 @@ class PlatformBridge {
   /// `cancelled`.
   static Stream<String> linkPairingEndedEvents() =>
       _events(_linkPairingEndedEvents);
+
+  /// Phones asking to pair without a PIN: `requestId`, `deviceId`, `name`,
+  /// `platform`, `address` and `expiresMs`; a request that expired
+  /// unanswered comes again as `requestId` with `ended: true`.
+  static Stream<Map<String, dynamic>> linkPairRequestEvents() =>
+      _events(_linkPairRequestEvents);
 
   static Map<String, dynamic> _linkMap(Object? value) => value is Map
       ? value.map((key, value) => MapEntry(key.toString(), value))
@@ -506,6 +643,11 @@ class PlatformBridge {
           final root = args is Map ? args['root']?.toString() ?? '' : '';
           if (root.isNotEmpty) _libraryFolderChangeEvents.add(root);
           return null;
+        case 'localPlayerRequest':
+          if (call.arguments is Map) {
+            _localPlayerRequests.add(_linkMap(call.arguments));
+          }
+          return null;
         case 'linkRequest':
           if (call.arguments is Map) {
             _linkRequestEvents.add(_linkMap(call.arguments));
@@ -531,6 +673,19 @@ class PlatformBridge {
           final reason = args is Map ? args['reason']?.toString() : null;
           _linkPairingEndedEvents.add(reason ?? 'cancelled');
           return null;
+        case 'linkPairRequest':
+          if (call.arguments is Map) {
+            _linkPairRequestEvents.add(_linkMap(call.arguments));
+          }
+          return null;
+        case 'linkPairRequestEnded':
+          if (call.arguments is Map) {
+            _linkPairRequestEvents.add({
+              ..._linkMap(call.arguments),
+              'ended': true,
+            });
+          }
+          return null;
         case 'castStatus' || 'castDevices' || 'castLog':
           if (call.arguments case final Map<Object?, Object?> payload) {
             _castEvents.add(payload);
@@ -538,6 +693,9 @@ class PlatformBridge {
           return null;
         case 'extensionVerificationNotificationTapped':
           _verificationNotificationEvents.add(null);
+          return null;
+        case 'iosBatchExpired':
+          _backgroundCancellations.remove(call.arguments)?.call();
           return null;
         case 'iosBackgroundDownloadExpired':
           final raw = call.arguments;
@@ -998,18 +1156,32 @@ class PlatformBridge {
   static Future<Map<String, dynamic>> _invokeDownloadMethod(
     String method,
     DownloadRequestPayload payload,
-  ) {
-    return _invokeMap(method, jsonEncode(payload.toJson()));
+  ) async {
+    final fields = payload.toJson();
+    if (isDesktopPlatform && payload.downloadAction != null) {
+      const window = MethodChannel('com.zarz.mornye/window');
+      try {
+        final conserve = await window
+            .invokeMethod<bool>('conservePower')
+            .timeout(const Duration(milliseconds: 100));
+        if (conserve != false) fields.remove('download_action');
+      } on Exception {
+        fields.remove('download_action');
+      }
+    }
+    return _invokeMap(method, jsonEncode(fields));
   }
 
   static Future<Map<String, dynamic>> downloadByStrategy({
     required DownloadRequestPayload payload,
     bool? useExtensions,
     bool? useFallback,
+    List<String>? durationRetryExclude,
   }) async {
     final routedPayload = payload.withStrategy(
       useExtensions: useExtensions,
       useFallback: useFallback,
+      durationRetryExclude: durationRetryExclude,
     );
     final response = await _invokeDownloadMethod(
       'downloadByStrategy',
@@ -1170,6 +1342,23 @@ class PlatformBridge {
 
   static Future<bool> safExists(String uri) =>
       _invokeAs('safExists', {'uri': uri});
+
+  static Future<int?> safFreeBytes(String treeUri) =>
+      _channel.invokeMethod<int>('safFreeBytes', {'tree_uri': treeUri});
+
+  static Future<String?> safTransferFile({
+    required String treeUri,
+    required String relativeDir,
+    required String name,
+    required String source,
+    String? playlistHeader,
+  }) => _channel.invokeMethod<String>('safTransferFile', {
+    'tree_uri': treeUri,
+    'relative_dir': relativeDir,
+    'file_name': name,
+    'src_path': source,
+    'playlist_header': ?playlistHeader,
+  });
 
   /// Lists playable documents for a temporary queue, without indexing a source.
   static Future<List<dynamic>> listSafAudioFiles(String treeUri) async =>
@@ -1421,7 +1610,8 @@ class PlatformBridge {
   }
 
   /// Lyrics from one enabled provider only, in the shape of
-  /// [getLyricsLRCWithSource]. Throws when that provider has none.
+  /// [getLyricsLRCWithSource]. An outage returns `{"unavailable": true}`.
+  /// Throws when that provider has no matching lyrics.
   static Future<Map<String, dynamic>> getLyricsFromProvider(
     String provider, {
     required String trackName,
@@ -1551,17 +1741,19 @@ class PlatformBridge {
   /// through /proc/self/fd, avoiding the full-file cache copy required by tag
   /// editing. Keep the complete reader as a compatibility fallback for
   /// malformed or incorrectly named files that the lightweight scanner could
-  /// only identify from their filename.
+  /// only identify from their filename. A caller reading other tags from
+  /// the same file can share that work through a lazy [fallback].
   static Future<Map<String, dynamic>> readDisplayAudioMetadata(
-    String filePath,
-  ) async {
+    String filePath, {
+    Future<Map<String, dynamic>> Function()? fallback,
+  }) async {
     final scanned = await readAudioMetadata(filePath);
     if (scanned != null &&
         scanned['error'] == null &&
         scanned['metadataFromFilename'] != true) {
       return normalizeScannedAudioMetadata(scanned);
     }
-    return readFileMetadata(filePath);
+    return fallback?.call() ?? readFileMetadata(filePath);
   }
 
   static Future<Map<String, dynamic>> editFileMetadata(
@@ -1843,41 +2035,74 @@ class PlatformBridge {
     'queue_count': queueCount,
   });
 
-  static Future<void> stopDownloadService() =>
-      _invokeVoid('stopDownloadService');
+  /// Leaves a notice with Resume behind while [pausedSongs] wait.
+  static Future<void> stopDownloadService({int pausedSongs = 0}) =>
+      _invokeVoid('stopDownloadService', {'paused_songs': pausedSongs});
 
   /// Keeps user-started work of [kind] alive with the screen off: an Android
   /// foreground service, or an iOS background-task grace period. Returns
-  /// whether the platform accepted it.
+  /// whether the platform accepted it. [activity] names the buttons and states
+  /// of the app's own Live Activity on iOS, and how it looks.
   static Future<bool> startBackgroundWork(
     String kind, {
     required String title,
     String text = '',
+    VoidCallback? onCancel,
+    Map<String, Object?> activity = const {},
   }) async {
+    if (onCancel != null) {
+      _ensureBackendEventHandler();
+      _backgroundCancellations[kind] = onCancel;
+    }
     final started = await _channel.invokeMethod<bool>('startBackgroundWork', {
       'kind': kind,
       'title': title,
       'text': text,
+      'cancellable': onCancel != null,
+      ...activity,
     });
     return started ?? false;
   }
 
-  /// Updates the Android work notification; [progress] is a percentage, or
-  /// negative while indeterminate.
-  static Future<void> updateBackgroundWork(
+  /// Stops the work of [kind] as its own Cancel button does.
+  static bool cancelBackgroundWork(String kind) {
+    final cancel = _backgroundCancellations.remove(kind);
+    cancel?.call();
+    return cancel != null;
+  }
+
+  /// Returns whether the system task still owns this progress.
+  /// [progress] is a percentage, or negative while indeterminate. [detail]
+  /// stands in for [text] where the percentage has its own place.
+  static Future<bool> updateBackgroundWork(
     String kind, {
     required String title,
     String text = '',
+    String? detail,
     int progress = -1,
-  }) => _invokeVoid('updateBackgroundWork', {
-    'kind': kind,
-    'title': title,
-    'text': text,
-    'progress': progress,
-  });
+    WorkStep? step,
+  }) async =>
+      await _channel.invokeMethod<bool>('updateBackgroundWork', {
+        'kind': kind,
+        'title': title,
+        'text': text,
+        'detail': ?detail,
+        'progress': progress,
+        if (step != null) ...{
+          'cover': step.cover,
+          'done': step.done,
+          'total': step.total,
+        },
+      }) ??
+      false;
 
-  static Future<void> stopBackgroundWork(String kind) =>
-      _invokeVoid('stopBackgroundWork', {'kind': kind});
+  static Future<void> stopBackgroundWork(String kind, {bool success = true}) {
+    _backgroundCancellations.remove(kind);
+    return _invokeVoid('stopBackgroundWork', {
+      'kind': kind,
+      'success': success,
+    });
+  }
 
   /// Keeps a paired Android phone available as a Link playback target.
   static Future<bool> startLinkConnectionService(String name) async =>
@@ -1896,6 +2121,8 @@ class PlatformBridge {
     required int total,
     required int queueCount,
     String status = 'downloading',
+    ({int done, int total, int percent}) run = (done: 0, total: 0, percent: 0),
+    List<RunSong>? songs,
   }) => _invokeVoid('updateDownloadServiceProgress', {
     'track_name': trackName,
     'artist_name': artistName,
@@ -1903,29 +2130,79 @@ class PlatformBridge {
     'total': total,
     'queue_count': queueCount,
     'status': status,
+    'run_done': run.done,
+    'run_total': run.total,
+    'run_percent': run.percent,
+    // Left out while they stay as they were.
+    if (songs != null) 'songs': [for (final song in songs) song.toNative()],
   });
 
   static Future<bool> isDownloadServiceRunning() =>
       _invokeAs('isDownloadServiceRunning');
 
-  /// iOS only: keep in-flight downloads running briefly after backgrounding.
-  static Future<void> beginBackgroundDownloadTask() async {
+  /// iOS only: keep in-flight downloads running after backgrounding, briefly
+  /// or, from iOS 26, until they end. Returns whether a Live Activity shows
+  /// their progress: the system's under [title], or the app's own, which
+  /// shows [activity].
+  static Future<bool> beginBackgroundDownloadTask({
+    required String title,
+    Map<String, Object?> activity = const {},
+  }) async {
+    if (!Platform.isIOS) return false;
+    try {
+      return await _channel.invokeMethod<bool>('beginBackgroundDownloadTask', {
+            'title': title,
+            ...activity,
+          }) ??
+          false;
+    } catch (_) {
+      return false;
+    }
+  }
+
+  /// iOS only: [progress] is a percentage of the whole run. Returns whether
+  /// a Live Activity still shows it.
+  static Future<bool> updateBackgroundDownloadTask({
+    required String title,
+    required String text,
+    required int progress,
+    Map<String, Object?> activity = const {},
+  }) async =>
+      await _channel.invokeMethod<bool>('updateBackgroundDownloadTask', {
+        'title': title,
+        'text': text,
+        'progress': progress,
+        ...activity,
+      }) ??
+      false;
+
+  /// iOS only: gives the app's own Live Activity the cover of the song.
+  /// Without a [picture] it asks whether there is a place for one.
+  static Future<bool> setBackgroundDownloadCover([Uint8List? picture]) async =>
+      await _channel.invokeMethod<bool>('setBackgroundDownloadCover', {
+        'picture': ?picture,
+      }) ??
+      false;
+
+  /// iOS only: stop the background-time extension; [success] is false for a
+  /// queue that stopped before its end. While [pausedSongs] wait, the app's
+  /// own Live Activity stays with a Resume.
+  static Future<void> endBackgroundDownloadTask({
+    bool success = true,
+    int pausedSongs = 0,
+  }) async {
     if (!Platform.isIOS) return;
     try {
-      await _channel.invokeMethod('beginBackgroundDownloadTask');
+      await _channel.invokeMethod('endBackgroundDownloadTask', {
+        'success': success,
+        'paused_songs': pausedSongs,
+      });
     } catch (_) {}
   }
 
-  /// iOS only: stop the background-time extension (queue finished or paused).
-  static Future<void> endBackgroundDownloadTask() async {
-    if (!Platform.isIOS) return;
-    try {
-      await _channel.invokeMethod('endBackgroundDownloadTask');
-    } catch (_) {}
-  }
-
-  static Future<void> startNativeDownloadWorker({
+  static Future<bool> startNativeDownloadWorker({
     required List<Map<String, dynamic>> requests,
+    required bool Function() shouldStart,
     Map<String, dynamic> settings = const {},
   }) async {
     final requestsJson = jsonEncode(requests);
@@ -1935,37 +2212,47 @@ class PlatformBridge {
     final stamp = DateTime.now().microsecondsSinceEpoch;
     final requestPath = '${payloadDir.path}/requests_$stamp.json';
     final settingsPath = '${payloadDir.path}/settings_$stamp.json';
-    await File(requestPath).writeAsString(requestsJson, flush: true);
-    await File(settingsPath).writeAsString(settingsJson, flush: true);
+    var submitted = false;
     try {
+      await File(requestPath).writeAsString(requestsJson, flush: true);
+      await File(settingsPath).writeAsString(settingsJson, flush: true);
+      // A pause or cancellation can arrive during either file write.
+      if (!shouldStart()) return false;
       await _channel.invokeMethod('startNativeDownloadWorker', {
         'requests_path': requestPath,
         'settings_path': settingsPath,
       });
-    } catch (_) {
-      unawaited(_deleteFileIfExists(requestPath));
-      unawaited(_deleteFileIfExists(settingsPath));
-      rethrow;
+      submitted = true;
+      return true;
+    } finally {
+      if (!submitted) {
+        await _deleteFileIfExists(requestPath);
+        await _deleteFileIfExists(settingsPath);
+      }
     }
   }
 
-  static Future<void> appendNativeDownloadWorkerRequests({
+  static Future<bool> appendNativeDownloadWorkerRequests({
     required String runId,
     required List<Map<String, dynamic>> requests,
+    required bool Function() shouldAppend,
   }) async {
-    if (requests.isEmpty) return;
+    if (requests.isEmpty) return false;
     final payloadDir = await _nativeWorkerPayloadDir();
     final stamp = DateTime.now().microsecondsSinceEpoch;
     final requestPath = '${payloadDir.path}/append_$stamp.json';
-    await File(requestPath).writeAsString(jsonEncode(requests), flush: true);
+    var submitted = false;
     try {
+      await File(requestPath).writeAsString(jsonEncode(requests), flush: true);
+      if (!shouldAppend()) return false;
       await _channel.invokeMethod('appendNativeDownloadWorkerRequests', {
         'run_id': runId,
         'requests_path': requestPath,
       });
-    } catch (_) {
-      unawaited(_deleteFileIfExists(requestPath));
-      rethrow;
+      submitted = true;
+      return true;
+    } finally {
+      if (!submitted) await _deleteFileIfExists(requestPath);
     }
   }
 
@@ -2515,7 +2802,16 @@ class PlatformBridge {
       final name = track['name']?.toString().trim() ?? '';
       return name.isNotEmpty;
     }
-    return type == 'album' || type == 'playlist' || type == 'artist';
+    return type == 'album' ||
+        type == 'playlist' ||
+        type == 'artist' ||
+        ((type == 'podcast' ||
+                type == 'podcast_website' ||
+                (type == 'podcast_episode' &&
+                    result['name'] is String &&
+                    (result['name'] as String).trim().isNotEmpty)) &&
+            result['id'] is String &&
+            (result['id'] as String).isNotEmpty);
   }
 
   /// Admits [value] under the shared per-entry and per-cache budgets,
@@ -2599,11 +2895,15 @@ class PlatformBridge {
     );
   }
 
+  /// The home feed of [extensionId], or with [section] the one page behind it
+  /// that a section's `more` or a mood's id names. The layouts sent along are
+  /// the ones an extension must not use without being asked.
   static Future<Map<String, dynamic>?> getExtensionHomeFeed(
     String extensionId, {
     bool cancelPrevious = false,
+    String? section,
   }) async {
-    final cacheKey = 'homeFeed:${extensionId.trim()}';
+    final cacheKey = ['homeFeed:${extensionId.trim()}', ?section].join('\n');
     final inFlight = _homeFeedInFlight[cacheKey];
     if (inFlight != null) {
       if (!cancelPrevious) {
@@ -2619,6 +2919,10 @@ class PlatformBridge {
         final result = await _channel.invokeMethod('getExtensionHomeFeed', {
           'extension_id': extensionId,
           'request_id': requestId,
+          'options': jsonEncode({
+            'layouts': const ['moods'],
+            'section': ?section,
+          }),
         });
         return await _decodeNullableMapResultAsync(
           result,
@@ -2683,9 +2987,11 @@ class PlatformBridge {
     required String error,
     required String stack,
     required String logs,
+    bool handled = false,
   }) async {
     if (isDesktopPlatform) {
       return (await DesktopDiagnostics.ready)?.recordRuntimeError(
+        handled: handled,
         error: error,
         stack: stack,
         logs: logs,

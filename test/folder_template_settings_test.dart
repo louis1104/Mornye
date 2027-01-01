@@ -11,6 +11,7 @@ import 'package:mornye/l10n/l10n.dart';
 import 'package:mornye/models/settings.dart';
 import 'package:mornye/providers/settings_provider.dart';
 import 'package:mornye/screens/settings/files_settings_page.dart';
+import 'package:mornye/screens/settings/places/settings_place.dart';
 import 'package:mornye/services/backend/native_backend_transport.dart';
 import 'package:mornye/services/backend/rust_ffi_backend.dart';
 import 'package:mornye/services/library_reorganizer.dart';
@@ -20,9 +21,13 @@ import 'package:mornye/utils/desktop_platform.dart';
 import 'package:mornye/utils/settings_search_catalog.dart';
 import 'package:mornye/widgets/app_alert_dialog.dart';
 import 'package:mornye/widgets/settings_form.dart';
+import 'package:mornye/widgets/settings_group.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
 import 'support/fixed_settings.dart';
+import 'support/settings_part_page.dart';
+
+const _files = SettingsPartPage(SettingsPart.files);
 
 Object? _result(String method, Object? args) {
   if (method != 'buildFilename') return null;
@@ -150,7 +155,7 @@ void main() {
                   : AppTheme.light(),
               localizationsDelegates: AppLocalizations.localizationsDelegates,
               supportedLocales: AppLocalizations.supportedLocales,
-              home: const FilesSettingsPage(),
+              home: mornye ? const FilesSettingsPage() : _files,
             ),
           ),
         );
@@ -235,7 +240,7 @@ void main() {
           theme: AppTheme.light(),
           localizationsDelegates: AppLocalizations.localizationsDelegates,
           supportedLocales: AppLocalizations.supportedLocales,
-          home: const FilesSettingsPage(),
+          home: _files,
         ),
       ),
     );
@@ -388,18 +393,20 @@ void main() {
           locale: const Locale('id'),
           localizationsDelegates: appLocalizationsDelegates,
           supportedLocales: AppLocalizations.supportedLocales,
-          home: const FilesSettingsPage(),
+          home: _files,
         ),
       ),
     );
     await tester.pumpAndSettle();
-    // The section and its row share the title; the row comes second.
-    final row = find.text('Atur Folder');
-    while (row.hitTestable().evaluate().length < 2) {
-      await tester.drag(find.byType(Scrollable).first, const Offset(0, -200));
-      await tester.pumpAndSettle();
-    }
-    await tester.tap(row.last);
+    // The group and its row share the title.
+    final row = find.widgetWithText(SettingsItem, 'Atur Folder');
+    await tester.scrollUntilVisible(
+      row,
+      200,
+      scrollable: find.byType(Scrollable).first,
+    );
+    await tester.pumpAndSettle();
+    await tester.tap(row);
     await tester.pumpAndSettle();
     expect(find.text('Mornye/Nama Artis/Lagu.flac'), findsOneWidget);
     expect(find.text('Mornye/Artis/Album/Lagu.flac'), findsOneWidget);
@@ -427,7 +434,7 @@ void main() {
                 : AppTheme.light(),
             localizationsDelegates: AppLocalizations.localizationsDelegates,
             supportedLocales: AppLocalizations.supportedLocales,
-            home: const FilesSettingsPage(),
+            home: mornye ? const FilesSettingsPage() : _files,
           ),
         ),
       );
@@ -450,7 +457,7 @@ void main() {
         );
       }
 
-      await tester.enterText(input, '{track:02} - {title} ({date:%Y})');
+      await tester.enterText(input, '{track:02} - {title} ({date:%Y}) [{upc}]');
       await tester.pumpAndSettle();
       expect(error, findsNothing);
       await tester.ensureVisible(save);
@@ -459,7 +466,7 @@ void main() {
       await tester.pumpAndSettle();
       expect(
         container.read(settingsProvider).filenameFormat,
-        '{track:02} - {title} ({date:%Y})',
+        '{track:02} - {title} ({date:%Y}) [{upc}]',
       );
       await tester.pumpWidget(const SizedBox());
       await tester.pumpAndSettle();

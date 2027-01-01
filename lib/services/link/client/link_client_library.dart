@@ -91,22 +91,15 @@ class LinkNetworkLibraryBridge implements LinkLibraryBridge {
         ? null
         : certificatePin ?? current.trustedCertificateSha256;
     if (current.address == address &&
-        current.trustedCertificateSha256 == nextPin) {
+        current.trustedCertificateSha256 == nextPin &&
+        current.onlyTrustedCertificate) {
       return;
     }
     await _storage.save(
-      NetworkConnection(
-        id: current.id,
-        name: current.name,
-        protocol: current.protocol,
+      current.copyWith(
         address: address,
-        username: current.username,
-        password: current.password,
-        domain: current.domain,
-        smbEncrypt: current.smbEncrypt,
-        trustedCertificateSha256: nextPin,
-        subsonicAuth: current.subsonicAuth,
-        apiKey: current.apiKey,
+        trustedCertificateSha256: () => nextPin,
+        onlyTrustedCertificate: true,
       ),
     );
   }

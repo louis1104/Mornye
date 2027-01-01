@@ -57,6 +57,15 @@ class _FailingSettingsSyncNotifier extends SettingsNotifier {
   }
 }
 
+class _PriorityExtensionNotifier extends ExtensionNotifier {
+  Future<void> loadInitialPriority() async {
+    await refreshExtensions();
+    await loadProviderPriority();
+    await loadMetadataProviderPriority();
+    state = state.copyWith(isInitialized: true);
+  }
+}
+
 class _DelayedExtensionNotifier extends ExtensionNotifier {
   final _started = Completer<void>();
   final _ready = Completer<void>();
@@ -339,6 +348,96 @@ void main() {
   });
 
   test(
+    'refresh retries a failed startup and loads saved repositories once',
+    () async {
+      const url = 'https://example.com/registry.json';
+      SharedPreferences.setMockInitialValues({'store_registry_url': url});
+      final notifier = _DelayedExtensionNotifier().._failInitialization = true;
+      notifier._ready.complete();
+      final container = ProviderContainer(
+        overrides: [extensionProvider.overrideWith(() => notifier)],
+      );
+      addTearDown(container.dispose);
+      final calls = <String>[];
+      messenger.setMockMethodCallHandler(backend, (call) async {
+        if (call.method == 'setLoggingEnabled') return null;
+        calls.add(call.method);
+        if (call.method == 'getRepoCatalog') {
+          final args = call.arguments as Map<Object?, Object?>;
+          expect(args['force_refresh'], isTrue);
+          return {
+            'sources': [
+              {'registry_url': url, 'name': 'Example'},
+            ],
+            'extensions': <Map<String, dynamic>>[],
+          };
+        }
+        return null;
+      });
+      final repository = container.read(repoProvider.notifier);
+      await repository.initialize('/cache/store');
+      expect(
+        container.read(repoProvider).error,
+        contains('Native initialization failed'),
+      );
+      expect(calls, isEmpty);
+      notifier._failInitialization = false;
+      await Future.wait([
+        repository.refresh(forceRefresh: true),
+        repository.refresh(forceRefresh: true),
+      ]);
+      expect(calls, [
+        'initExtensionRepo',
+        'setRepoRegistryUrls',
+        'getRepoCatalog',
+      ]);
+      final state = container.read(repoProvider);
+      expect(state.isInitialized, isTrue);
+      expect(state.registryUrls, [url]);
+      expect(state.error, isNull);
+      expect(state.isLoading, isFalse);
+    },
+  );
+
+  test(
+    'repository cache lookup failures are visible and retry together',
+    () async {
+      SharedPreferences.setMockInitialValues({});
+      final notifier = _DelayedExtensionNotifier().._ready.complete();
+      final container = ProviderContainer(
+        overrides: [extensionProvider.overrideWith(() => notifier)],
+      );
+      addTearDown(container.dispose);
+      var lookups = 0;
+      messenger.setMockMethodCallHandler(paths, (call) async {
+        if (call.method == 'getApplicationCacheDirectory') {
+          if (++lookups == 1) throw PlatformException(code: 'cache_missing');
+          return '${root.path}/cache';
+        }
+        return '${root.path}/support';
+      });
+      var opens = 0;
+      messenger.setMockMethodCallHandler(backend, (call) async {
+        if (call.method == 'initExtensionRepo') opens++;
+        return null;
+      });
+      final repository = container.read(repoProvider.notifier);
+      await repository.initializeToDefaultPaths();
+      expect(container.read(repoProvider).error, contains('cache_missing'));
+      expect(container.read(repoProvider).isLoading, isFalse);
+      expect(opens, 0);
+      await Future.wait([
+        repository.refresh(forceRefresh: true),
+        repository.initializeToDefaultPaths(),
+      ]);
+      expect(lookups, 2);
+      expect(opens, 1);
+      expect(container.read(repoProvider).isInitialized, isTrue);
+      expect(container.read(repoProvider).error, isNull);
+    },
+  );
+
+  test(
     'adding a repository retries initialization before changing the URL',
     () async {
       SharedPreferences.setMockInitialValues({});
@@ -423,6 +522,94 @@ void main() {
       await first;
       expect(initializations, 1);
       expect(container.read(repoProvider).isInitialized, isTrue);
+    },
+  );
+
+  test(
+    'download and metadata priorities recover after all providers were disabled',
+    () async {
+      const saved = ['example-b', 'example-a'];
+      SharedPreferences.setMockInitialValues({
+        'provider_priority': jsonEncode(saved),
+        'metadata_provider_priority': jsonEncode(saved),
+      });
+      final notifier = _PriorityExtensionNotifier();
+      final container = ProviderContainer(
+        overrides: [extensionProvider.overrideWith(() => notifier)],
+      );
+      addTearDown(container.dispose);
+      final enabled = {'example-a': true, 'example-b': true};
+      final priorities = <List<String>>[];
+      final metadata = <List<String>>[];
+      messenger.setMockMethodCallHandler(backend, (call) async {
+        switch (call.method) {
+          case 'getInstalledExtensions':
+            return jsonEncode([
+              for (final entry in enabled.entries)
+                {
+                  'id': entry.key,
+                  'enabled': entry.value,
+                  'has_download_provider': true,
+                  'has_metadata_provider': true,
+                  'search_behavior': {
+                    'enabled': true,
+                    'primary': entry.key == 'example-c',
+                  },
+                },
+            ]);
+          case 'setProviderPriority':
+          case 'setMetadataProviderPriority':
+            final args = call.arguments as Map;
+            final target = call.method == 'setProviderPriority'
+                ? priorities
+                : metadata;
+            target.add(
+              (jsonDecode(args['priority'] as String) as List).cast<String>(),
+            );
+          case 'setExtensionEnabled':
+            final args = call.arguments as Map;
+            enabled[args['extension_id'] as String] = args['enabled'] as bool;
+        }
+        return null;
+      });
+
+      await container.read(settingsProvider.notifier).ensureLoaded();
+      container.read(extensionProvider);
+      await notifier.loadInitialPriority();
+      expect(priorities, [saved]);
+      expect(metadata, [saved]);
+      expect(container.read(settingsProvider).searchProvider, isNull);
+      container.read(settingsProvider.notifier).setSearchProvider('example-a');
+      await notifier.refreshExtensions();
+      expect(container.read(settingsProvider).searchProvider, 'example-a');
+      for (final id in saved) {
+        await notifier.setExtensionEnabled(id, false);
+      }
+      expect(priorities.last, isEmpty);
+      expect(metadata.last, isEmpty);
+      expect(container.read(settingsProvider).searchProvider, isNull);
+      await notifier.setExtensionEnabled('example-b', true);
+      expect(priorities.last, ['example-b']);
+      expect(metadata.last, ['example-b']);
+
+      enabled['example-c'] = true;
+      await notifier.refreshExtensions();
+      const updated = ['example-b', 'example-c'];
+      expect(priorities.last, updated);
+      expect(notifier.state.providerPriority, updated);
+      expect(metadata.last, updated);
+      expect(notifier.state.metadataProviderPriority, updated);
+      expect(container.read(settingsProvider).searchProvider, isNull);
+      expect(
+        resolveSearchExtension(notifier.state.extensions)?.id,
+        'example-c',
+      );
+      final prefs = await SharedPreferences.getInstance();
+      expect(jsonDecode(prefs.getString('provider_priority')!), updated);
+      expect(
+        jsonDecode(prefs.getString('metadata_provider_priority')!),
+        updated,
+      );
     },
   );
 
@@ -592,11 +779,8 @@ void main() {
       const persisted = AppSettings(
         lyricsProviders: providers,
         lyricsPreferBestTiming: false,
-        lyricsIncludeTranslationNetease: true,
-        lyricsIncludeRomanizationNetease: true,
-        lyricsMultiPersonWordByWord: true,
-        lyricsAppleElrcWordSync: true,
-        musixmatchLanguage: 'id',
+        lyricsMultiPersonWordByWord: false,
+        lyricsAppleElrcWordSync: false,
       );
       SharedPreferences.setMockInitialValues({
         'app_settings': jsonEncode(persisted.toJson()),
@@ -613,17 +797,11 @@ void main() {
       final loaded = container.read(settingsProvider);
       expect(loaded.lyricsProviders, providers);
       expect(loaded.lyricsPreferBestTiming, isFalse);
-      expect(loaded.lyricsIncludeTranslationNetease, isTrue);
-      expect(loaded.lyricsIncludeRomanizationNetease, isTrue);
-      expect(loaded.lyricsMultiPersonWordByWord, isTrue);
-      expect(loaded.lyricsAppleElrcWordSync, isTrue);
-      expect(loaded.musixmatchLanguage, 'id');
+      expect(loaded.lyricsMultiPersonWordByWord, isFalse);
+      expect(loaded.lyricsAppleElrcWordSync, isFalse);
       expect(loaded.lyricsFetchOptions, {
-        'include_translation_netease': true,
-        'include_romanization_netease': true,
-        'multi_person_word_by_word': true,
-        'apple_elrc_word_sync': true,
-        'musixmatch_language': 'id',
+        'multi_person_word_by_word': false,
+        'apple_elrc_word_sync': false,
         'prefer_best_timing': false,
       });
     },
@@ -671,8 +849,8 @@ void main() {
         'extension:example.provider.fallback',
       ];
       const options = <String, dynamic>{
-        'include_translation_netease': true,
-        'musixmatch_language': 'id',
+        'multi_person_word_by_word': false,
+        'prefer_best_timing': false,
       };
       final masterKey = base64Encode(List.filled(32, 7));
 

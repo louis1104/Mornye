@@ -64,6 +64,36 @@ void main() {
     },
   );
 
+  test('an empty extended answer keeps the values already found', () async {
+    const channel = MethodChannel('com.zarz.mornye/backend');
+    final messenger =
+        TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger;
+    messenger.setMockMethodCallHandler(channel, (call) async {
+      return call.method == 'getDeezerExtendedMetadata'
+          ? jsonEncode({'genre': '', 'label': 'New label', 'copyright': ''})
+          : null;
+    });
+    addTearDown(() => messenger.setMockMethodCallHandler(channel, null));
+    final result = await service.enrich(
+      {
+        'id': 'deezer:42',
+        'genre': 'Rock',
+        'label': 'Old label',
+        'copyright': '2026 Example',
+      },
+      currentValues: const {},
+      fields: {'genre', 'label', 'copyright'},
+      providerId: null,
+      sourceTrackId: null,
+      durationMs: 0,
+      syncLyricsSettings: () async {},
+      isCurrent: () => true,
+    );
+    expect(result!.values, containsPair('genre', 'Rock'));
+    expect(result.values, containsPair('copyright', '2026 Example'));
+    expect(result.values, containsPair('label', 'New label'));
+  });
+
   Extension provider(String id, String name, {bool enabled = true}) =>
       Extension(
         id: id,
@@ -76,64 +106,23 @@ void main() {
         hasMetadataProvider: true,
       );
 
-  test(
-    'configured providers precede remaining enabled alphabetical providers',
-    () {
-      final ordered = service.orderedProviders(
-        ExtensionState(
-          extensions: [
-            provider('third', 'Zeta'),
-            provider('second', 'Alpha'),
-            provider('first', 'Beta'),
-            provider('disabled', 'Disabled', enabled: false),
-          ],
-          metadataProviderPriority: const ['missing', 'third', 'third'],
-        ),
-      );
-      expect(ordered.map((extension) => extension.id), [
-        'third',
-        'second',
-        'first',
-      ]);
-    },
-  );
-
-  test('Unicode title/artist and exact ISRC matches retain confidence', () {
-    expect(service.normalizeText(' 春の歌 — 歌手 '), '春の歌 歌手');
-    expect(
-      service.matchIsConfident(
-        {'name': '春の歌', 'artists': '歌手'},
-        currentTitle: '春の歌',
-        currentArtist: '歌手',
-        currentAlbum: '',
-        currentIsrc: '',
+  test('configured providers precede remaining enabled providers', () {
+    final ordered = service.orderedProviders(
+      ExtensionState(
+        extensions: [
+          provider('third', 'Zeta'),
+          provider('second', 'Alpha'),
+          provider('first', 'Beta'),
+          provider('disabled', 'Disabled', enabled: false),
+        ],
+        metadataProviderPriority: const ['missing', 'third', 'third'],
       ),
-      isTrue,
     );
-    expect(
-      service.matchIsConfident(
-        {
-          'name': 'Other Song',
-          'artists': 'Other Artist',
-          'isrc': 'USABC1234567',
-        },
-        currentTitle: 'song',
-        currentArtist: 'artist',
-        currentAlbum: '',
-        currentIsrc: 'USABC1234567',
-      ),
-      isTrue,
-    );
-    expect(
-      service.matchIsConfident(
-        {'name': 'Song', 'artists': 'Another Performer'},
-        currentTitle: 'song',
-        currentArtist: 'artist',
-        currentAlbum: '',
-        currentIsrc: '',
-      ),
-      isFalse,
-    );
+    expect(ordered.map((extension) => extension.id), [
+      'third',
+      'second',
+      'first',
+    ]);
   });
 
   test(
@@ -238,34 +227,43 @@ void main() {
     expect(result.sourceId, 'Example.Lyrics');
   });
 
-  test('the source choice for lyrics alone lists lyrics extensions only', () {
-    Extension extension(String id, {bool lyrics = false, bool on = true}) =>
-        Extension(
-          id: id,
-          name: id,
-          displayName: id,
-          version: '1.0.0',
-          description: '',
-          enabled: on,
-          status: 'loaded',
-          hasMetadataProvider: !lyrics,
-          hasLyricsProvider: lyrics,
-        );
-    final state = ExtensionState(
-      extensions: [
-        extension('metadata'),
-        extension('words-b', lyrics: true),
-        extension('words-a', lyrics: true),
-        extension('words-off', lyrics: true, on: false),
-      ],
-    );
-    expect(MetadataAutofillService.lyricsOnly({'lyrics'}), isTrue);
-    expect(MetadataAutofillService.lyricsOnly({'lyrics', 'cover'}), isFalse);
-    expect(MetadataAutofillService.lyricsOnly({'cover'}), isFalse);
-    expect(service.lyricsProviders(state).map((e) => e.id), [
-      'words-a',
-      'words-b',
-    ]);
-    expect(service.orderedProviders(state).map((e) => e.id), ['metadata']);
-  });
+  test(
+    'lyrics-only sources follow the configured lyrics order and exclusions',
+    () {
+      Extension extension(String id, {bool lyrics = false, bool on = true}) =>
+          Extension(
+            id: id,
+            name: id,
+            displayName: id,
+            version: '1.0.0',
+            description: '',
+            enabled: on,
+            status: 'loaded',
+            hasMetadataProvider: !lyrics,
+            hasLyricsProvider: lyrics,
+          );
+      final state = ExtensionState(
+        extensions: [
+          extension('metadata'),
+          extension('words-b', lyrics: true),
+          extension('words-a', lyrics: true),
+          extension('words-unselected', lyrics: true),
+          extension('words-off', lyrics: true, on: false),
+        ],
+      );
+      expect(MetadataAutofillService.lyricsOnly({'lyrics'}), isTrue);
+      expect(MetadataAutofillService.lyricsOnly({'lyrics', 'cover'}), isFalse);
+      expect(MetadataAutofillService.lyricsOnly({'cover'}), isFalse);
+      final sources = state.lyricsExtensions(const [
+        'extension:words-off',
+        'extension:words-b',
+        'extension:metadata',
+        'extension:words-a',
+        'extension:words-b',
+      ]);
+      expect(sources.map((e) => e.id), ['words-b', 'words-a']);
+      expect(state.lyricsExtensions(const []), isEmpty);
+      expect(service.orderedProviders(state).map((e) => e.id), ['metadata']);
+    },
+  );
 }

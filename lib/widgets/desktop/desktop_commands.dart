@@ -1,16 +1,21 @@
 import 'dart:async';
+import 'dart:convert';
 
 import 'package:flutter/foundation.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:flutter/services.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 import 'package:mornye/l10n/l10n.dart';
+import 'package:mornye/services/linux_global_shortcuts.dart';
 import 'package:mornye/services/shell_navigation_service.dart';
 import 'package:mornye/utils/desktop_platform.dart';
 import 'package:mornye/widgets/desktop/desktop_inspector.dart';
+import 'package:mornye/widgets/desktop/desktop_window.dart';
 
 export 'package:mornye/widgets/desktop/desktop_inspector.dart'
     show DesktopInspectorPanel, toggleDesktopInspector;
+
+part 'desktop_bindings.dart';
 
 /// App-wide desktop commands. Each one has one keyboard shortcut, mirrored in
 /// the macOS menu bar and named in the tooltip of the control that runs it.
@@ -22,6 +27,8 @@ enum DesktopCommand {
   previous,
   volumeUp,
   volumeDown,
+  shuffle,
+  repeat,
   search,
   settings,
   back,
@@ -84,6 +91,17 @@ SingleActivator? desktopCommandShortcut(
   DesktopCommand command, [
   TargetPlatform? platform,
 ]) {
+  if (desktopBindings._local.containsKey(command)) {
+    return desktopBindings._local[command];
+  }
+  final key = defaultDesktopShortcut(command, platform);
+  return key != null && desktopBindings._hasSavedKey(key) ? null : key;
+}
+
+SingleActivator? defaultDesktopShortcut(
+  DesktopCommand command, [
+  TargetPlatform? platform,
+]) {
   final target = platform ?? defaultTargetPlatform;
   return switch (command) {
     DesktopCommand.openAudioFiles => _primary(LogicalKeyboardKey.keyO, target),
@@ -97,6 +115,12 @@ SingleActivator? desktopCommandShortcut(
     DesktopCommand.previous => _primary(LogicalKeyboardKey.arrowLeft, target),
     DesktopCommand.volumeUp => _primary(LogicalKeyboardKey.arrowUp, target),
     DesktopCommand.volumeDown => _primary(LogicalKeyboardKey.arrowDown, target),
+    DesktopCommand.shuffle => _primary(LogicalKeyboardKey.keyS, target),
+    DesktopCommand.repeat => _primary(
+      LogicalKeyboardKey.keyR,
+      target,
+      shift: true,
+    ),
     DesktopCommand.search => _primary(LogicalKeyboardKey.keyF, target),
     DesktopCommand.settings => _primary(LogicalKeyboardKey.comma, target),
     DesktopCommand.back => _primary(LogicalKeyboardKey.bracketLeft, target),
@@ -161,8 +185,19 @@ List<SingleActivator> desktopCommandShortcuts(
   TargetPlatform? platform,
 ]) {
   final target = platform ?? defaultTargetPlatform;
+  if (desktopBindings._local.containsKey(command)) {
+    return [?desktopCommandShortcut(command, target)];
+  }
+  return _defaultCommandShortcuts(command, target)
+    ..removeWhere(desktopBindings._hasSavedKey);
+}
+
+List<SingleActivator> _defaultCommandShortcuts(
+  DesktopCommand command,
+  TargetPlatform target,
+) {
   return [
-    ?desktopCommandShortcut(command, target),
+    ?defaultDesktopShortcut(command, target),
     if (command == DesktopCommand.fullScreen && _usesCommandKey(target))
       const SingleActivator(LogicalKeyboardKey.f11),
     // The Back and Forward keys of Windows and Linux keyboards. Mouse side
@@ -234,6 +269,7 @@ String desktopTooltip(
   DesktopCommand command,
 ) {
   if (!isDesktopPlatform) return label;
+  context.dependOnInheritedWidgetOfExactType<DesktopBindingsScope>();
   final activator = desktopCommandShortcut(command);
   if (activator == null) return label;
   return context.l10n.desktopShortcutTooltip(
@@ -267,15 +303,35 @@ List<ShellTab> desktopDestinationTabs({
 );
 
 const _sidebarCollapsedKey = 'desktop_sidebar_collapsed';
+const _sidebarIconsKey = 'desktop_sidebar_icons';
+const _sidebarWidthKey = 'desktop_sidebar_width';
 
 /// Whether the Material desktop rail is collapsed. Wide windows start with
 /// it expanded; the sidebar shortcut toggles it and the choice is kept.
 final desktopSidebarCollapsed = ValueNotifier<bool>(false);
 
-/// Restores the rail state [toggleDesktopSidebar] last saved.
-void restoreDesktopSidebar(SharedPreferences prefs) =>
-    desktopSidebarCollapsed.value =
-        prefs.getBool(_sidebarCollapsedKey) ?? false;
+/// Whether the Mornye sidebar shows its icons alone. The two styles keep
+/// their own choice, so changing the style never hides a list that showed.
+final desktopSidebarIcons = ValueNotifier<bool>(false);
+
+/// The width the Mornye sidebar was dragged to, or null for its own.
+final desktopSidebarWidthChoice = ValueNotifier<double?>(null);
+
+/// Whether the Mornye sidebar is open over the page of a window too narrow
+/// to show it beside the page.
+final desktopSidebarDrawerOpen = ValueNotifier<bool>(false);
+
+/// Windows narrower than this have no navigation at the side: a bar at the
+/// bottom takes its place, as on a phone.
+const double desktopNarrowBreakpoint = 560;
+
+/// Restores what [toggleDesktopSidebar], [setDesktopSidebarIcons] and
+/// [saveDesktopSidebarWidth] last saved.
+void restoreDesktopSidebar(SharedPreferences prefs) {
+  desktopSidebarCollapsed.value = prefs.getBool(_sidebarCollapsedKey) ?? false;
+  desktopSidebarIcons.value = prefs.getBool(_sidebarIconsKey) ?? false;
+  desktopSidebarWidthChoice.value = prefs.getDouble(_sidebarWidthKey);
+}
 
 /// Collapses or expands the Material rail and remembers the choice.
 void toggleDesktopSidebar() {
@@ -288,6 +344,40 @@ void toggleDesktopSidebar() {
   );
 }
 
+/// Shows the Mornye sidebar's icons alone or the whole list, and remembers
+/// the choice.
+void setDesktopSidebarIcons(bool icons) {
+  if (desktopSidebarIcons.value == icons) return;
+  desktopSidebarIcons.value = icons;
+  unawaited(
+    SharedPreferences.getInstance().then(
+      (prefs) => prefs.setBool(_sidebarIconsKey, icons),
+    ),
+  );
+}
+
+/// What the sidebar button and shortcut do in the Mornye style in a window
+/// [windowWidth] wide: a narrow one opens the sidebar over the page.
+void toggleMornyeSidebar(double windowWidth) {
+  if (windowWidth < desktopNarrowBreakpoint) {
+    desktopSidebarDrawerOpen.value = !desktopSidebarDrawerOpen.value;
+  } else {
+    setDesktopSidebarIcons(!desktopSidebarIcons.value);
+  }
+}
+
+/// Remembers the width the Mornye sidebar was dragged to.
+void saveDesktopSidebarWidth() {
+  final width = desktopSidebarWidthChoice.value;
+  unawaited(
+    SharedPreferences.getInstance().then(
+      (prefs) => width == null
+          ? prefs.remove(_sidebarWidthKey)
+          : prefs.setDouble(_sidebarWidthKey, width),
+    ),
+  );
+}
+
 /// Opens Now Playing in the content pane. Lyrics and Up Next live in the
 /// trailing inspector, toggled with [toggleDesktopInspector].
-void openDesktopNowPlaying() => desktopNowPlayingOpen.value = true;
+void openDesktopNowPlaying() => openDesktopPlayer();

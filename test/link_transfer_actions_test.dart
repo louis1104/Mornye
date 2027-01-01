@@ -20,6 +20,7 @@ import 'package:mornye/widgets/header_toolbar_actions.dart';
 import 'package:mornye/widgets/library_selection_playback_actions.dart';
 import 'package:mornye/widgets/link/link_actions.dart';
 import 'package:mornye/widgets/link/link_transfers_view.dart';
+import 'package:shared_preferences/shared_preferences.dart';
 
 import 'support/app_icon_finder.dart';
 import 'support/link_fakes.dart';
@@ -108,6 +109,8 @@ void main() {
   late _StuckTransport transport;
 
   setUp(() {
+    // An offer waits for what this phone lets its computers do.
+    SharedPreferences.setMockInitialValues({});
     client = FakeLinkClient();
     transport = _StuckTransport();
   });
@@ -140,7 +143,8 @@ void main() {
   Widget transferButtons(List<UnifiedLibraryItem> items, {Key? key}) =>
       HeaderToolbarActions(
         key: key,
-        actions: (context, ref) => linkTransferActions(context, ref, items),
+        actions: (context, ref) =>
+            linkTransferActions(context, ref, () => items),
       );
 
   ProviderContainer containerOf(WidgetTester tester) =>
@@ -155,15 +159,25 @@ void main() {
   testWidgets('album header actions show only while the desktop is '
       'connected, for the songs each one applies to', (tester) async {
     client.connectionState = LinkConnectionState.disconnected;
+    var lookups = 0;
     await tester.pumpWidget(
-      app(transferButtons([_phoneSong('Mine'), _desktopSong('l:1', 'Theirs')])),
+      app(
+        HeaderToolbarActions(
+          actions: (context, ref) => linkTransferActions(context, ref, () {
+            lookups++;
+            return [_phoneSong('Mine'), _desktopSong('l:1', 'Theirs')];
+          }),
+        ),
+      ),
     );
     await settle(tester);
+    expect(lookups, 0);
     expect(findByTooltip('Send to Studio PC'), findsNothing);
     expect(findByTooltip('Save to this phone'), findsNothing);
 
     client.setConnection(LinkConnectionState.connected);
     await settle(tester);
+    expect(lookups, greaterThan(0));
     expect(findByTooltip('Send to Studio PC'), findsOneWidget);
     expect(findByTooltip('Save to this phone'), findsOneWidget);
 

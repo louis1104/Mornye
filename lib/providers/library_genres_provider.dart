@@ -12,7 +12,17 @@ class _Genre {
   int trackCount = 0;
   String? cover;
   String? samplePath;
+
+  /// Different covers of its songs, [_cardCovers] at most.
+  final covers = <String>{};
+
+  /// A song without a stored cover for each of its albums, by album,
+  /// [_cardCovers] at most.
+  final bareSongs = <String, String>{};
 }
+
+/// How many covers a genre's card shows.
+const _cardCovers = 3;
 
 /// The genres of [rows] from [LibraryDatabase.getGenreSpellings], by key.
 /// A tag that lists several genres ([splitGenreTag], with the user's genre
@@ -29,6 +39,21 @@ List<LibraryBrowseEntry> libraryGenresFromRows(
     final cover = row['cover_path'] as String? ?? row['cover_url'] as String?;
     final samplePath = row['sample_file_path'] as String? ?? '';
     final count = (row['track_count'] as num?)?.toInt() ?? 0;
+    final covers = [
+      for (final column in const [
+        'cover_path',
+        'other_cover_path',
+        'cover_url',
+        'other_cover_url',
+      ])
+        if (row[column] case final String cover) cover,
+    ];
+    final bareSongs = [
+      for (final column in const ['bare_song', 'other_bare_song'])
+        if (row[column] case final String song)
+          if (song.split(genreSongSeparator) case [final album, final file])
+            (album, file),
+    ];
     final names = splitGenreTag(
       row['genre_name'] as String?,
       separator: separator,
@@ -60,6 +85,10 @@ List<LibraryBrowseEntry> libraryGenresFromRows(
         name: _mostCommonSpelling(genres[key]!.spellings),
         artist: '',
         cover: genres[key]!.cover,
+        covers: genres[key]!.covers.toList(growable: false),
+        coverFiles: genres[key]!.covers.isEmpty
+            ? genres[key]!.bareSongs.values.toList(growable: false)
+            : const [],
         samplePath: genres[key]!.samplePath ?? '',
         trackCount: genres[key]!.trackCount,
       ),

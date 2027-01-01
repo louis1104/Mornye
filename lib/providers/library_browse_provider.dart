@@ -1,12 +1,15 @@
 import 'dart:math' as math;
 
 import 'package:flutter_riverpod/flutter_riverpod.dart';
+import 'package:mornye/models/library_artist_grouping.dart';
+import 'package:mornye/models/library_source.dart';
 import 'package:mornye/providers/download_history_provider.dart';
 import 'package:mornye/providers/local_library_provider.dart';
 import 'package:mornye/providers/settings_provider.dart';
 import 'package:mornye/services/album_completeness.dart';
 import 'package:mornye/services/library_database.dart';
 
+/// [source] is the part of the Library listed, a [LibrarySource] value.
 typedef LibraryBrowseRequest = ({
   bool artists,
   String? artist,
@@ -14,6 +17,7 @@ typedef LibraryBrowseRequest = ({
   String sort,
   int limit,
   String? completeness,
+  String? source,
 });
 
 class LibraryBrowseEntry {
@@ -22,6 +26,13 @@ class LibraryBrowseEntry {
   final String name;
   final String artist;
   final String? cover;
+
+  /// A few different covers of a genre, [cover] among them.
+  final List<String> covers;
+
+  /// Songs of a genre without [covers], one for each of a few albums: their
+  /// covers are only inside the files.
+  final List<String> coverFiles;
   final String samplePath;
   final int trackCount;
   final AlbumCompleteness? completeness;
@@ -29,9 +40,12 @@ class LibraryBrowseEntry {
   /// An album's release year when its songs carry one.
   final int? year;
 
-  /// When an album's newest song was added, as the Recently Added sort
-  /// reads it.
+  /// When the newest song of an album or an artist was added, as the
+  /// Recently Added sort reads it.
   final DateTime? addedAt;
+
+  /// How many albums an artist has here.
+  final int? albumCount;
 
   const LibraryBrowseEntry({
     required this.source,
@@ -39,11 +53,14 @@ class LibraryBrowseEntry {
     required this.name,
     required this.artist,
     this.cover,
+    this.covers = const [],
+    this.coverFiles = const [],
     required this.samplePath,
     required this.trackCount,
     this.completeness,
     this.year,
     this.addedAt,
+    this.albumCount,
   });
 
   factory LibraryBrowseEntry.fromRow(
@@ -64,7 +81,8 @@ class LibraryBrowseEntry {
       trackCount: (row['track_count'] as num?)?.toInt() ?? 0,
       completeness: AlbumCompleteness.fromRow(row),
       year: isArtist ? null : _releaseYear(row['sort_release']),
-      addedAt: isArtist ? null : _addedAt(row['sort_added']),
+      addedAt: _addedAt(row['sort_added']),
+      albumCount: isArtist ? (row['album_count'] as num?)?.toInt() : null,
     );
   }
 
@@ -124,25 +142,35 @@ class LibraryBrowseState {
   });
 }
 
-QueueLibraryDbQuery libraryBrowseQuery(LibraryBrowsePageRequest request) =>
-    QueueLibraryDbQuery(
-      combineAlbumSources: true,
-      limit: request.browse.limit,
-      offset: request.offset,
-      cursor: request.cursor,
-      includeSingleTrackAlbums: true,
-      albumArtist: request.browse.artist,
-      searchQuery: request.browse.search,
-      sortMode: request.browse.sort,
-      includeLocal: request.includeLocal,
-      metadata: request.browse.completeness,
-    );
+QueueLibraryDbQuery libraryBrowseQuery(
+  LibraryBrowsePageRequest request, {
+  LibraryArtistGrouping artistGrouping = LibraryArtistGrouping.album,
+}) => QueueLibraryDbQuery(
+  combineAlbumSources: true,
+  limit: request.browse.limit,
+  offset: request.offset,
+  cursor: request.cursor,
+  includeSingleTrackAlbums: true,
+  albumArtist: request.browse.artist,
+  artistGrouping: artistGrouping,
+  searchQuery: request.browse.search,
+  source: LibrarySource.kind(request.browse.source),
+  sourceId: LibrarySource.folderId(request.browse.source),
+  sortMode: request.browse.sort,
+  includeLocal: request.includeLocal,
+  metadata: request.browse.completeness,
+);
 
 /// One bounded read; callers retain earlier pages instead of querying a prefix.
 final libraryBrowsePageLoaderProvider =
-    Provider<Future<LibraryBrowsePage> Function(LibraryBrowsePageRequest)>(
-      (ref) => (request) async {
-        final query = libraryBrowseQuery(request);
+    Provider<Future<LibraryBrowsePage> Function(LibraryBrowsePageRequest)>((
+      ref,
+    ) {
+      final grouping = ref.watch(
+        settingsProvider.select((s) => s.libraryArtistGrouping),
+      );
+      return (request) async {
+        final query = libraryBrowseQuery(request, artistGrouping: grouping);
         if (request.browse.artists) {
           return LibraryBrowsePage.fromRows(
             await LibraryDatabase.instance.getQueueArtistPage(query),
@@ -157,8 +185,30 @@ final libraryBrowsePageLoaderProvider =
           artists: false,
           nextCursor: page.nextCursor,
         );
-      },
-    );
+      };
+    });
+
+/// The same album as the Library grid, including single songs and albums
+/// split across downloads and scanned folders. Only read its summary here.
+final libraryAlbumLookupProvider =
+    Provider<Future<LibraryBrowseEntry?> Function(String)>((ref) {
+      final includeLocal = ref.watch(
+        settingsProvider.select((s) => s.localLibraryEnabled),
+      );
+      return (key) async {
+        final page = await LibraryDatabase.instance.getQueueAlbumPageResult(
+          QueueLibraryDbQuery(
+            albumKey: key,
+            includeLocal: includeLocal,
+            includeSingleTrackAlbums: true,
+            combineAlbumSources: true,
+            limit: 1,
+          ),
+        );
+        if (page.rows.isEmpty) return null;
+        return LibraryBrowseEntry.fromRow(page.rows.first, isArtist: false);
+      };
+    });
 
 final libraryBrowseProvider = AsyncNotifierProvider.autoDispose
     .family<LibraryBrowseNotifier, LibraryBrowseState, LibraryBrowseRequest>(
@@ -192,6 +242,7 @@ class LibraryBrowseNotifier extends AsyncNotifier<LibraryBrowseState> {
             sort: request.sort,
             limit: limit,
             completeness: request.completeness,
+            source: request.source,
           ),
     offset: offset,
     cursor: request.artists ? null : cursor,

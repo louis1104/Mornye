@@ -9,6 +9,7 @@ import 'package:mornye/theme/app_motion.dart';
 import 'package:mornye/theme/mornye_theme.dart';
 import 'package:mornye/widgets/mornye_chrome.dart';
 import 'package:mornye/widgets/mornye_liquid_backdrop.dart';
+import 'package:mornye/widgets/repainting_slide_transition.dart';
 
 /// The iOS 27 slider: a thin track, an accent active part and a white
 /// capsule thumb that turns into a clear lens while a finger holds it.
@@ -65,6 +66,23 @@ class MornyeSlider extends ConsumerStatefulWidget {
   ConsumerState<MornyeSlider> createState() => _MornyeSliderState();
 }
 
+typedef _SliderColors = ({
+  Color active,
+  Color inactive,
+  Color activeStop,
+  Color inactiveStop,
+});
+
+typedef _SliderStyle = ({
+  _SliderColors colors,
+  Color? focus,
+  bool vertical,
+  bool reversed,
+  bool centered,
+  int? divisions,
+  bool lens,
+});
+
 class _MornyeSliderState extends ConsumerState<MornyeSlider>
     with TickerProviderStateMixin {
   /// How far the thumb has lifted into a lens; it may overshoot 1.
@@ -79,7 +97,9 @@ class _MornyeSliderState extends ConsumerState<MornyeSlider>
     value: _fraction,
   );
   late double _target = _position.value;
-  late final Listenable _motion = Listenable.merge([_hold, _position]);
+  _SliderStyle? _style;
+  late Widget _visual;
+  late SliderThemeData _engineTheme;
   final _focus = FocusNode(debugLabel: 'MornyeSlider');
   bool _held = false;
   bool _lensAllowed = false;
@@ -97,6 +117,25 @@ class _MornyeSliderState extends ConsumerState<MornyeSlider>
     super.initState();
     _focus.addListener(_focusChanged);
     FocusManager.instance.addHighlightModeListener(_highlightChanged);
+  }
+
+  @override
+  void didChangeDependencies() {
+    super.didChangeDependencies();
+    // Value changes leave the native slider's geometry and bubble unchanged.
+    final theme = SliderTheme.of(context);
+    _engineTheme = theme.copyWith(
+      trackHeight: MornyeSlider.trackThickness,
+      trackShape: const _TrackGeometry(),
+      thumbShape: const _Space(
+        Size(MornyeSlider.thumbLength, MornyeSlider.thumbThickness),
+      ),
+      overlayShape: const _Space(Size.square(MornyeSlider.touchExtent)),
+      tickMarkShape: SliderTickMarkShape.noTickMark,
+      valueIndicatorShape: _RaisedIndicator(
+        theme.valueIndicatorShape ?? const DropSliderValueIndicatorShape(),
+      ),
+    );
   }
 
   @override
@@ -176,7 +215,7 @@ class _MornyeSliderState extends ConsumerState<MornyeSlider>
     final enabled = widget.onChanged != null;
     final scheme = Theme.of(context).colorScheme;
     final dark = scheme.brightness == Brightness.dark;
-    final colors = _SliderColors(
+    final colors = (
       active: enabled
           ? scheme.primary
           : CupertinoColors.inactiveGray.resolveFrom(context),
@@ -188,20 +227,25 @@ class _MornyeSliderState extends ConsumerState<MornyeSlider>
     );
     final rtl =
         !widget.vertical && Directionality.of(context) == TextDirection.rtl;
+    // A controlled slider gets a new value on every drag update. Keep the
+    // track and lens mounted while only their painted position changes.
+    final style = (
+      colors: colors,
+      focus: _showFocus ? scheme.primary.withValues(alpha: 0.6) : null,
+      vertical: widget.vertical,
+      reversed: widget.vertical || rtl,
+      centered: widget.centered,
+      divisions: _discrete ? widget.divisions : null,
+      lens: _lensAllowed && enabled,
+    );
+    if (style != _style) {
+      _style = style;
+      _visual = LayoutBuilder(
+        builder: (_, constraints) => _controls(constraints.biggest, style),
+      );
+    }
     Widget engine = SliderTheme(
-      data: SliderTheme.of(context).copyWith(
-        trackHeight: MornyeSlider.trackThickness,
-        trackShape: const _TrackGeometry(),
-        thumbShape: const _Space(
-          Size(MornyeSlider.thumbLength, MornyeSlider.thumbThickness),
-        ),
-        overlayShape: const _Space(Size.square(MornyeSlider.touchExtent)),
-        tickMarkShape: SliderTickMarkShape.noTickMark,
-        valueIndicatorShape: _RaisedIndicator(
-          SliderTheme.of(context).valueIndicatorShape ??
-              const DropSliderValueIndicatorShape(),
-        ),
-      ),
+      data: _engineTheme,
       child: Slider(
         value: widget.value,
         min: widget.min,
@@ -226,43 +270,17 @@ class _MornyeSliderState extends ConsumerState<MornyeSlider>
       clipBehavior: Clip.none,
       children: [
         engine,
-        Positioned.fill(
-          child: IgnorePointer(
-            child: LayoutBuilder(
-              builder: (context, constraints) => AnimatedBuilder(
-                animation: _motion,
-                builder: (context, _) => _visual(
-                  constraints.biggest,
-                  colors: colors,
-                  rtl: rtl,
-                  enabled: enabled,
-                ),
-              ),
-            ),
-          ),
-        ),
+        Positioned.fill(child: IgnorePointer(child: _visual)),
       ],
     );
   }
 
-  Widget _visual(
-    Size size, {
-    required _SliderColors colors,
-    required bool rtl,
-    required bool enabled,
-  }) {
-    final vertical = widget.vertical;
-    final extent = vertical ? size.height : size.width;
-    final geometry = _Geometry(
-      extent: extent,
-      discrete: _discrete,
-      reversed: vertical || rtl,
+  Widget _controls(Size size, _SliderStyle style) {
+    final geometry = (
+      extent: style.vertical ? size.height : size.width,
+      discrete: style.divisions != null,
+      reversed: style.reversed,
     );
-    final fraction = _position.value.clamp(0.0, 1.0);
-    final along = geometry.center(fraction);
-    final across = (vertical ? size.width : size.height) / 2;
-    final center = vertical ? Offset(across, along) : Offset(along, across);
-    final held = _lensAllowed && enabled ? _hold.value : 0.0;
     return Stack(
       clipBehavior: Clip.none,
       children: [
@@ -270,29 +288,33 @@ class _MornyeSliderState extends ConsumerState<MornyeSlider>
           child: CustomPaint(
             painter: _TrackPainter(
               geometry: geometry,
-              fraction: fraction,
-              centered: widget.centered,
-              vertical: vertical,
-              divisions: _discrete ? widget.divisions : null,
-              colors: colors,
+              position: _position,
+              centered: style.centered,
+              vertical: style.vertical,
+              divisions: style.divisions,
+              colors: style.colors,
             ),
           ),
         ),
-        _thumb(center, held),
+        AnimatedBuilder(
+          animation: _hold,
+          builder: (_, _) => _thumb(size.center(Offset.zero), geometry, style),
+        ),
       ],
     );
   }
 
-  Widget _thumb(Offset center, double held) {
+  Widget _thumb(Offset center, _Geometry geometry, _SliderStyle style) {
+    final held = style.lens ? _hold.value : 0.0;
     final lift = held.clamp(0.0, 1.0);
     // It may swell past its size as it lifts, never shrink below it.
     final scale = 1 + MornyeSlider.heldGrowth * (held < 0 ? 0 : held);
     final length = MornyeSlider.thumbLength * scale;
     final thickness = MornyeSlider.thumbThickness * scale;
-    final size = widget.vertical
+    final size = style.vertical
         ? Size(thickness, length)
         : Size(length, thickness);
-    final resting = widget.vertical
+    final resting = style.vertical
         ? const Size(MornyeSlider.thumbThickness, MornyeSlider.thumbLength)
         : const Size(MornyeSlider.thumbLength, MornyeSlider.thumbThickness);
     final radius = BorderRadius.circular(thickness / 2);
@@ -308,14 +330,12 @@ class _MornyeSliderState extends ConsumerState<MornyeSlider>
           boxShadow: _thumbShadow(1),
         ),
         position: DecorationPosition.background,
-        child: _showFocus
+        child: style.focus != null
             ? DecoratedBox(
                 decoration: ShapeDecoration(
                   shape: StadiumBorder(
                     side: BorderSide(
-                      color: Theme.of(
-                        context,
-                      ).colorScheme.primary.withValues(alpha: 0.6),
+                      color: style.focus!,
                       width: 3,
                       strokeAlign: BorderSide.strokeAlignOutside,
                     ),
@@ -368,12 +388,21 @@ class _MornyeSliderState extends ConsumerState<MornyeSlider>
         ],
       );
     }
+    // Lay out at the midpoint. Translate in thumb lengths so the track and
+    // thumb always use the same center, even while the lens is swelling.
+    final position = _position.drive(
+      Animatable<Offset>.fromCallback((value) {
+        final along = geometry.center(value.clamp(0.0, 1.0));
+        final delta = (along - geometry.extent / 2) / length;
+        return style.vertical ? Offset(0, delta) : Offset(delta, 0);
+      }),
+    );
     return Positioned(
       left: center.dx - size.width / 2,
       top: center.dy - size.height / 2,
       width: size.width,
       height: size.height,
-      child: thumb,
+      child: RepaintingSlideTransition(position: position, child: thumb),
     );
   }
 
@@ -386,43 +415,11 @@ class _MornyeSliderState extends ConsumerState<MornyeSlider>
   ];
 }
 
-class _SliderColors {
-  const _SliderColors({
-    required this.active,
-    required this.inactive,
-    required this.activeStop,
-    required this.inactiveStop,
-  });
-
-  final Color active, inactive, activeStop, inactiveStop;
-
-  @override
-  bool operator ==(Object other) =>
-      other is _SliderColors &&
-      other.active == active &&
-      other.inactive == inactive &&
-      other.activeStop == activeStop &&
-      other.inactiveStop == inactiveStop;
-
-  @override
-  int get hashCode => Object.hash(active, inactive, activeStop, inactiveStop);
-}
-
 /// Where the thumb stands along the slider. It mirrors the hidden [Slider]'s
 /// own geometry ([_TrackGeometry]), so a finger and the thumb agree.
-class _Geometry {
-  const _Geometry({
-    required this.extent,
-    required this.discrete,
-    required this.reversed,
-  });
+typedef _Geometry = ({double extent, bool discrete, bool reversed});
 
-  final double extent;
-  final bool discrete;
-
-  /// Max at the start: right-to-left, or bottom to top.
-  final bool reversed;
-
+extension on _Geometry {
   static const _inset = MornyeSlider.thumbLength / 2;
   static const _track = MornyeSlider.trackThickness;
 
@@ -430,71 +427,49 @@ class _Geometry {
     final width = extent - 2 * _inset;
     final visual = reversed ? 1 - fraction : fraction;
     // The framework keeps half a track of room at each end for stops.
-    final offset = discrete
+    return discrete
         ? _inset + _track / 2 + visual * (width - _track)
         : _inset + visual * width;
-    return offset;
   }
-
-  @override
-  bool operator ==(Object other) =>
-      other is _Geometry &&
-      other.extent == extent &&
-      other.discrete == discrete &&
-      other.reversed == reversed;
-
-  @override
-  int get hashCode => Object.hash(extent, discrete, reversed);
 }
 
 class _TrackPainter extends CustomPainter {
-  const _TrackPainter({
+  _TrackPainter({
     required this.geometry,
-    required this.fraction,
+    required this.position,
     required this.centered,
     required this.vertical,
     required this.divisions,
     required this.colors,
-  });
+  }) : super(repaint: position);
 
   final _Geometry geometry;
-  final double fraction;
+  final Animation<double> position;
   final bool centered;
   final bool vertical;
   final int? divisions;
   final _SliderColors colors;
+  final _ink = Paint();
 
   static const _stopRadius = MornyeSlider.trackThickness / 4;
 
   @override
   void paint(Canvas canvas, Size size) {
-    const thickness = MornyeSlider.trackThickness;
+    const half = MornyeSlider.trackThickness / 2;
+    const radius = Radius.circular(half);
     final across = (vertical ? size.width : size.height) / 2;
-    Rect span(double a, double b) {
-      final low = a < b ? a : b;
-      final high = a < b ? b : a;
-      return vertical
-          ? Rect.fromLTRB(
-              across - thickness / 2,
-              low,
-              across + thickness / 2,
-              high,
-            )
-          : Rect.fromLTRB(
-              low,
-              across - thickness / 2,
-              high,
-              across + thickness / 2,
-            );
-    }
-
-    const radius = Radius.circular(thickness / 2);
-    final extent = geometry.extent;
-    canvas.drawRRect(
-      RRect.fromRectAndRadius(span(0, extent), radius),
-      Paint()..color = colors.inactive,
+    final near = across - half;
+    final far = across + half;
+    void span(double low, double high, Color color) => canvas.drawRRect(
+      vertical
+          ? RRect.fromLTRBR(near, low, far, high, radius)
+          : RRect.fromLTRBR(low, near, high, far, radius),
+      _ink..color = color,
     );
-    final thumb = geometry.center(fraction);
+
+    final extent = geometry.extent;
+    span(0, extent, colors.inactive);
+    final thumb = geometry.center(position.value.clamp(0.0, 1.0));
     // The active part runs from the minimum's end of the track, or from its
     // middle, to the thumb.
     final from = centered
@@ -502,30 +477,25 @@ class _TrackPainter extends CustomPainter {
         : geometry.reversed
         ? extent
         : 0.0;
-    if (from != thumb) {
-      canvas.drawRRect(
-        RRect.fromRectAndRadius(span(from, thumb), radius),
-        Paint()..color = colors.active,
-      );
-    }
+    final low = from < thumb ? from : thumb;
+    final high = from < thumb ? thumb : from;
+    if (low != high) span(low, high, colors.active);
+
     final divisions = this.divisions;
     if (divisions == null) return;
     final first = geometry.center(0);
     final last = geometry.center(1);
     // Stops closer than three dots apart would read as a dotted line.
     if ((last - first).abs() / divisions < 6 * _stopRadius) return;
-    final low = from < thumb ? from : thumb;
-    final high = from < thumb ? thumb : from;
-    final paint = Paint();
     for (var i = 0; i <= divisions; i++) {
       final at = geometry.center(i / divisions);
-      paint.color = at >= low && at <= high
+      _ink.color = at >= low && at <= high
           ? colors.activeStop
           : colors.inactiveStop;
       canvas.drawCircle(
         vertical ? Offset(across, at) : Offset(at, across),
         _stopRadius,
-        paint,
+        _ink,
       );
     }
   }
@@ -533,7 +503,7 @@ class _TrackPainter extends CustomPainter {
   @override
   bool shouldRepaint(_TrackPainter oldDelegate) =>
       oldDelegate.geometry != geometry ||
-      oldDelegate.fraction != fraction ||
+      oldDelegate.position != position ||
       oldDelegate.centered != centered ||
       oldDelegate.vertical != vertical ||
       oldDelegate.divisions != divisions ||

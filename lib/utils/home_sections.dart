@@ -1,6 +1,9 @@
+import 'package:flutter/foundation.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:mornye/l10n/app_localizations.dart';
 import 'package:mornye/models/home_layout.dart';
+import 'package:mornye/utils/android_tv.dart';
+import 'package:mornye/utils/desktop_platform.dart';
 
 /// The title Home gives [section].
 String homeSectionName(AppLocalizations l10n, HomeSection section) =>
@@ -32,12 +35,15 @@ String homeSectionName(AppLocalizations l10n, HomeSection section) =>
     };
 
 /// One line on what [section] shows, for the page that arranges Home.
-/// [pinsApart] when the style has its own Pinned section.
+/// [pinsApart] when the style has its own Pinned section; [stage] as in
+/// [homeSectionName].
 String homeSectionAbout(
   AppLocalizations l10n,
   HomeSection section, {
   bool pinsApart = false,
+  bool stage = false,
 }) => switch (section) {
+  HomeSection.mixes when stage => l10n.homeSectionAboutComputerPicks,
   HomeSection.downloads => l10n.homeSectionAboutDownloads,
   HomeSection.topPicks => l10n.homeSectionAboutTopPicks,
   HomeSection.recentlyPlayed => l10n.homeSectionAboutRecentlyPlayed,

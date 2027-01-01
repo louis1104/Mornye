@@ -43,10 +43,21 @@ other userInfo values are omitted so playback errors cannot expose NAS credentia
 
 ### External playback
 
-`WrappedMediaPlayer` sets `player.allowsExternalPlayback = false`. Audio then
-follows the system route (AirPlay audio) through the tap, instead of handing
-the item to the receiver as an external video session that bypasses the
-equalizer.
+`WrappedMediaPlayer` keeps `player.allowsExternalPlayback = false` to avoid
+handing the item to the receiver as an external video session that bypasses
+the equalizer.
+
+On macOS the plugin registers an `AVRoutePickerView` for AirPlay audio.
+The player bar passes the active music player's ID. The picker binds to
+that player's `AVPlayer` and hides if the player is unavailable. This leaves
+the system output and other players alone. The registration is per engine.
+
+Each view has a channel, `com.zarz.mornye/airplay/<id>`. The view sends
+`presenting` as its list opens and closes. The app sends `update` with the
+creation arguments (`playerId`, `dark` and the optional ARGB `color` and
+`active`) and `open` to show the list. With a `color` the app draws the
+button: the view then ignores the pointer and hides from accessibility, and
+a transparent color leaves only the place where the list opens.
 
 ### Accurate audio seeking
 
@@ -58,14 +69,15 @@ from tens of seconds earlier or later. This affects both macOS and iOS,
 including lyric taps and timeline scrubbing. Preparing a variable-bitrate
 network asset can take longer because its timing must be indexed.
 
-A URL with the fragment `#mornye-arriving` is the exception: the app marks
-a song a paired phone is still sending (Mornye Link), served over loopback
-HTTP while it is written. Indexing reads to the end of the file, which
-stalls until the upload ends, and AVPlayer fails with a request timeout
-when the upload is slower than about 2 MB/s. Such an asset is created
-without the precise key, from the URL without the fragment, so it starts
-at once; its seeks may be approximate until it plays again from the whole
-file.
+A URL with the fragment `#mornye-arriving` marks a song a paired phone is
+still sending over Mornye Link. The app serves the growing file over
+loopback HTTP. Reading to its end to build an index can time out, so the
+wrapper strips the fragment and starts playback without the precise key.
+On macOS the first nonzero seek in a FLAC, MP3 or raw AAC stream waits for
+the file to finish arriving and opens the local file on the same player.
+This gives AVPlayer a precise index without delaying the start of playback.
+While waiting, the latest seek and play or pause request take effect when
+the file opens. Changing tracks discards the pending seek.
 
 ### Spatial audio
 
@@ -115,6 +127,49 @@ per player. A missing value returns a `DarwinAudioError`. A player starts at
 - The tap resets the shifter on `kMTAudioProcessingTapFlag_StartOfStream`.
   AVFoundation did not set that flag after a seek on macOS, so after a seek
   the old position plays for the latency before the new one.
+
+### A song in its parts
+
+A global `songPartsSupported` tells what can take a song apart: `builtIn`,
+a unit of the system for the vocals alone (iOS 18, macOS 15), and `model`,
+an engine the app registered in `SongParts.openModel`. `setSongParts`
+(arguments `vocals`, `drums`, `bass` and `other`, 0 to 1, `armed`, and
+`model`, the path of a model or null for the unit) sets how loud each part
+plays; `armed` prepares the parts while the sliders are open, before one
+moves. `getSongParts` returns `state` (`off`, `preparing`, `ready`,
+`unavailable`, `slow`) and how loud each part is right now, for the picture
+of the sliders. With the unit all of the music counts as `other`.
+
+- SongMixer.swift (new) decodes the song a second time, 10 s ahead of the
+  player, and has an engine take it apart on a thread of its own. The tap
+  adds those parts to the song or takes them away, at the same place of the
+  song, so the sound stays in time however late the engine is. A tap alone
+  cannot do this: it hears the song only about 0.25 s before the listener and
+  must not run anything slow.
+- SongPartsEngine.swift (new) has the two engines: Apple's AUSoundIsolation
+  (high quality voice), which gives the vocals, and the app's model, which
+  gives the vocals, the drums and the bass. What is left is the rest.
+- A tap that needs the parts is created with
+  `kMTAudioProcessingTapCreationFlag_PreEffects`: only then the times it
+  gives are exact places of the song, and both decodes agree bit by bit.
+  The equalizer and the pitch shift follow in the same tap.
+- Every 16th sample of both decodes is compared. A file whose decodes
+  differ is left alone and reports `unavailable`, as do live streams. A
+  device that needs more than 80% of the song's time reports `slow`, counted
+  over every new start: a song that keeps overtaking the engine ends there.
+- With enough in hand a piece takes its time and leaves the processor to the
+  app. It cannot be hurried later, so how much is enough follows from how
+  long the last pieces took.
+- The mixer starts as far ahead of the player as its last pieces took. A
+  piece that comes too late is not thrown away: starting over each time would
+  never catch up with a model that needs a second or more.
+- Exchanging the tap of an item that plays stops the sound for 0.4 to 0.6 s
+  on macOS. The first use while a song plays therefore opens the song on a
+  second AVPlayer with the tap, on the same clock, and fades over to it.
+- A seek waits for the parts at the new place (0.5 s at most with the unit,
+  1.5 s with the model) while the player goes on at the old one.
+- A song from the network is fetched once more into a temporary file (400 MB
+  at most), because only files can be read ahead.
 
 ### Rate changes keep the clock
 
@@ -186,6 +241,20 @@ swiftc darwin/audioplayers_darwin/Sources/audioplayers_darwin/PitchShifter.swift
   tests/PitchShifterTests.swift -o /tmp/pitch_shifter_tests && /tmp/pitch_shifter_tests
 ```
 
+`tests/SongMixerTests.swift` feeds a generated song to the mixer the way the
+tap does, with Apple's unit and with a stand-in for the model: the whole song
+stays bit-exact, the parts add up to it, equal levels are one gain, jumps far
+ahead and back find the parts, and a different or live source is left alone.
+It says nothing about how clean the parts are. It needs macOS 15 and takes
+about 40 seconds:
+
+```bash
+cd third_party/audioplayers_darwin
+swiftc -parse-as-library -O \
+  darwin/audioplayers_darwin/Sources/audioplayers_darwin/{SongMixer,SongPartsEngine}.swift \
+  tests/SongMixerTests.swift -o /tmp/song_mixer_tests && /tmp/song_mixer_tests
+```
+
 `tests/PitchPlaybackTests.swift` plays generated sine files (muted) through
 the production wrapper and a real AVPlayer, and measures the shifter's
 output: `setPitch` while paused attaches the tap without playing, a change
@@ -197,7 +266,7 @@ a minute:
 
 ```bash
 cd third_party/audioplayers_darwin
-swiftc darwin/audioplayers_darwin/Sources/audioplayers_darwin/{WrappedMediaPlayer,Utils,AudioPlayerError,EqualizerAudioTap,EqualizerDSP,PitchShifter}.swift \
+swiftc darwin/audioplayers_darwin/Sources/audioplayers_darwin/{WrappedMediaPlayer,Utils,AudioPlayerError,EqualizerAudioTap,EqualizerDSP,PitchShifter,SongMixer,SongPartsEngine}.swift \
   tests/PitchPlaybackTests.swift -o /tmp/pitch_playback_tests
 /tmp/pitch_playback_tests
 ```
@@ -210,7 +279,7 @@ precisely indexed reference, with and without a MIME override:
 
 ```bash
 cd third_party/audioplayers_darwin
-swiftc darwin/audioplayers_darwin/Sources/audioplayers_darwin/{WrappedMediaPlayer,Utils,AudioPlayerError,EqualizerAudioTap,EqualizerDSP,PitchShifter}.swift \
+swiftc darwin/audioplayers_darwin/Sources/audioplayers_darwin/{WrappedMediaPlayer,Utils,AudioPlayerError,EqualizerAudioTap,EqualizerDSP,PitchShifter,SongMixer,SongPartsEngine}.swift \
   tests/AccurateSeekTests.swift -o /tmp/accurate_seek_tests
 /tmp/accurate_seek_tests /path/to/variable-bitrate.flac
 ```
@@ -228,7 +297,7 @@ about 20 seconds:
 
 ```bash
 cd third_party/audioplayers_darwin
-swiftc darwin/audioplayers_darwin/Sources/audioplayers_darwin/{WrappedMediaPlayer,Utils,AudioPlayerError,EqualizerAudioTap,EqualizerDSP,PitchShifter}.swift \
+swiftc darwin/audioplayers_darwin/Sources/audioplayers_darwin/{WrappedMediaPlayer,Utils,AudioPlayerError,EqualizerAudioTap,EqualizerDSP,PitchShifter,SongMixer,SongPartsEngine}.swift \
   tests/RateChangeTests.swift -o /tmp/rate_change_tests
 /tmp/rate_change_tests
 ```
@@ -240,7 +309,7 @@ It does not need an external music fixture:
 
 ```bash
 cd third_party/audioplayers_darwin
-swiftc darwin/audioplayers_darwin/Sources/audioplayers_darwin/{WrappedMediaPlayer,Utils,AudioPlayerError,EqualizerAudioTap,EqualizerDSP,PitchShifter}.swift \
+swiftc darwin/audioplayers_darwin/Sources/audioplayers_darwin/{WrappedMediaPlayer,Utils,AudioPlayerError,EqualizerAudioTap,EqualizerDSP,PitchShifter,SongMixer,SongPartsEngine}.swift \
   tests/SourceLifecycleTests.swift -o /tmp/source_lifecycle_tests
 /tmp/source_lifecycle_tests
 ```
@@ -252,16 +321,39 @@ proxy route. The fixture serves generated WAV audio as generic bytes and checks
 that the native player can prepare it through the proxy with byte-range reads.
 This host check does not replace testing on a physical iPhone.
 
+### macOS AirPlay
+
+Run from the application root with the Flutter macOS engine cached.
+
+```sh
+framework="$PWD/.fvm/flutter_sdk/bin/cache/artifacts/engine/darwin-x64/FlutterMacOS.xcframework/macos-arm64_x86_64"
+plugin=third_party/audioplayers_darwin
+swiftc -F "$framework" -Xlinker -rpath -Xlinker "$framework" \
+  "$plugin/darwin/audioplayers_darwin/Sources/audioplayers_darwin/AirPlayPicker.swift" \
+  "$plugin/tests/AirPlayPickerTests.swift" -o "$TMPDIR/airplay-picker-tests"
+"$TMPDIR/airplay-picker-tests"
+```
+
+This checks binding, the app's own button and presentation using AppKit. A
+small window opens in the corner for two seconds. For a routing check,
+send a song to a physical receiver, change tracks and play separate audio
+in another app. Verify that the other app stays on the Mac.
+
 ## Changed Files
 
 Compared against the pub.dev 6.5.0 package in the local pub cache:
 
 - `darwin/audioplayers_darwin.podspec`
 - `darwin/audioplayers_darwin/Sources/audioplayers_darwin/AudioplayersDarwinPlugin.swift`
+- `darwin/audioplayers_darwin/Sources/audioplayers_darwin/AirPlayPicker.swift` (new)
+- `tests/AirPlayPickerTests.swift` (new)
 - `darwin/audioplayers_darwin/Sources/audioplayers_darwin/WrappedMediaPlayer.swift`
 - `darwin/audioplayers_darwin/Sources/audioplayers_darwin/EqualizerAudioTap.swift` (new)
 - `darwin/audioplayers_darwin/Sources/audioplayers_darwin/EqualizerDSP.swift` (new)
 - `darwin/audioplayers_darwin/Sources/audioplayers_darwin/PitchShifter.swift` (new)
+- `darwin/audioplayers_darwin/Sources/audioplayers_darwin/SongMixer.swift` (new)
+- `darwin/audioplayers_darwin/Sources/audioplayers_darwin/SongPartsEngine.swift` (new)
+- `tests/SongMixerTests.swift` (new)
 - `tests/EqualizerDSPTests.swift` (new)
 - `tests/PitchShifterTests.swift` (new)
 - `tests/PitchPlaybackTests.swift` (new)

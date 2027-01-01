@@ -1,9 +1,27 @@
+import 'package:mornye/models/library_artist_grouping.dart';
 import 'package:mornye/services/sqlite_helpers.dart' as sqlite;
 import 'package:mornye/utils/audio_format_utils.dart';
+import 'package:mornye/utils/int_utils.dart';
+import 'package:mornye/utils/string_utils.dart';
 
 // v4 records ReplayGain availability; older rows rescan once.
 const libraryAudioMetadataScanVersion = 4;
 const libraryLyricsMetadataScanVersion = 3;
+
+/// Tags a file can lack: the reader's key and the stored field's name.
+const optionalTagFields = {
+  'album_artist': 'albumArtist',
+  'isrc': 'isrc',
+  'track_number': 'trackNumber',
+  'total_tracks': 'totalTracks',
+  'disc_number': 'discNumber',
+  'total_discs': 'totalDiscs',
+  'date': 'releaseDate',
+  'genre': 'genre',
+  'composer': 'composer',
+  'label': 'label',
+  'copyright': 'copyright',
+};
 
 typedef LibraryFilePathRow = ({String id, String sourceId, String filePath});
 
@@ -29,6 +47,10 @@ class LocalLibraryItem {
   final String? coverPath;
   final DateTime scannedAt;
   final int? fileModTime;
+
+  /// When the file came into the Library, in milliseconds. A scan leaves it
+  /// out and [stampLibraryAddedDates] settles it.
+  final int? addedAt;
   final String? networkFileVersion;
   final String? isrc;
   final int? trackNumber;
@@ -60,6 +82,7 @@ class LocalLibraryItem {
     this.coverPath,
     required this.scannedAt,
     this.fileModTime,
+    this.addedAt,
     this.networkFileVersion,
     this.isrc,
     this.trackNumber,
@@ -92,6 +115,7 @@ class LocalLibraryItem {
     'coverPath': coverPath,
     'scannedAt': scannedAt.toIso8601String(),
     'fileModTime': fileModTime,
+    'addedAt': addedAt,
     'networkFileVersion': networkFileVersion,
     'isrc': isrc,
     'trackNumber': trackNumber,
@@ -117,14 +141,15 @@ class LocalLibraryItem {
       LocalLibraryItem(
         id: json['id'] as String,
         sourceId: json['sourceId'] as String? ?? legacySourceId,
-        trackName: json['trackName'] as String,
+        trackName: composeUnicode(json['trackName'] as String),
         artistName: json['artistName'] as String,
-        albumName: json['albumName'] as String,
+        albumName: composeUnicode(json['albumName'] as String),
         albumArtist: json['albumArtist'] as String?,
         filePath: json['filePath'] as String,
         coverPath: json['coverPath'] as String?,
         scannedAt: DateTime.parse(json['scannedAt'] as String),
         fileModTime: (json['fileModTime'] as num?)?.toInt(),
+        addedAt: (json['addedAt'] as num?)?.toInt(),
         networkFileVersion: json['networkFileVersion'] as String?,
         isrc: json['isrc'] as String?,
         trackNumber: (json['trackNumber'] as num?)?.toInt(),
@@ -168,6 +193,7 @@ class LocalLibraryItem {
       coverPath: coverPath,
       scannedAt: scannedAt,
       fileModTime: fileModTime,
+      addedAt: addedAt,
       networkFileVersion: networkFileVersion,
       isrc: isrc,
       trackNumber: trackNumber,
@@ -190,9 +216,50 @@ class LocalLibraryItem {
     );
   }
 
+  /// This song with the tags just read back from its edited file. The file
+  /// time stays old, so the next scan still picks up a changed cover.
+  LocalLibraryItem withFileTags(
+    Map<String, dynamic> tags, {
+    required String fileName,
+  }) {
+    String? text(String key) =>
+        normalizeOptionalString(tags[key]?.toString().trim());
+    return LocalLibraryItem.fromJson({
+      ...toJson(),
+      'trackName':
+          text('title') ?? fileName.replaceFirst(RegExp(r'\.[^.]+$'), ''),
+      'artistName': text('artist') ?? 'Unknown Artist',
+      'albumName': text('album') ?? 'Unknown Album',
+      for (final MapEntry(key: tag, value: field) in optionalTagFields.entries)
+        field:
+            const {
+              'trackNumber',
+              'totalTracks',
+              'discNumber',
+              'totalDiscs',
+            }.contains(field)
+            ? readPositiveInt(tags[tag])
+            : text(tag),
+    });
+  }
+
   String get albumKey =>
       sqlite.libraryAlbumKey(albumName, albumArtist, artistName);
+
+  DateTime? get modifiedDate => switch (fileModTime) {
+    final int time when time > 0 => DateTime.fromMillisecondsSinceEpoch(time),
+    _ => null,
+  };
+
+  DateTime get addedDate => switch (addedAt) {
+    final int time when time > 0 => DateTime.fromMillisecondsSinceEpoch(time),
+    _ => modifiedDate ?? scannedAt,
+  };
 }
+
+/// Songs shown in the Library for a scan folder, grouped by how they got
+/// there. A download shadowing a scanned file counts only as a download.
+typedef LibraryFolderCounts = ({int scanned, int downloaded});
 
 class LocalLibrarySource {
   final String id;
@@ -203,6 +270,8 @@ class LocalLibrarySource {
   final bool isRemovable;
   final bool enabled;
   final bool available;
+
+  /// Rows owned by the scanner, including those kept while offline.
   final int trackCount;
   final DateTime? lastScannedAt;
   final DateTime? lastSeenAt;
@@ -323,6 +392,10 @@ class QueueLibraryDbQuery {
   final String? albumKey;
   final String? albumArtist;
 
+  /// Set by the Artists browser. Other callers keep their own album filter
+  /// and can still search across every credit.
+  final LibraryArtistGrouping? artistGrouping;
+
   /// Songs whose genre tag, trimmed and case-folded, is one of these. A
   /// genre names every tag that lists it (`libraryGenreTagsFromRows`).
   final List<String>? genreTags;
@@ -335,13 +408,27 @@ class QueueLibraryDbQuery {
   final int offset;
   final String filterMode;
   final String? searchQuery;
+
+  /// 'downloaded', 'local' or 'on-device'; null reads every source.
   final String? source;
+
+  /// The Library folder whose scanned songs alone are read. Downloads
+  /// belong to no folder, so this goes with the 'local' [source].
+  final String? sourceId;
   final String? quality;
   final String? format;
   final String? metadata;
   final String sortMode;
+
+  /// Snapshot of collection keys for a favorite sort, bound as one SQLite
+  /// parameter even when the user has thousands of favorites.
+  final String favoriteKeysJson;
   final bool includeLocal;
   final bool excludeNetwork;
+
+  /// For track pages used only to build a playback queue. Fields used by
+  /// the Library's details and editing screens can be omitted.
+  final bool playbackOnly;
   final QueueLibraryDbCursor? cursor;
 
   const QueueLibraryDbQuery({
@@ -349,6 +436,7 @@ class QueueLibraryDbQuery {
     this.combineAlbumSources = false,
     this.albumKey,
     this.albumArtist,
+    this.artistGrouping,
     this.genreTags,
     this.creditedArtist,
     this.limit = 100,
@@ -356,14 +444,17 @@ class QueueLibraryDbQuery {
     this.filterMode = 'all',
     this.searchQuery,
     this.source,
+    this.sourceId,
     this.quality,
     this.format,
     this.metadata,
     this.sortMode = 'latest',
+    this.favoriteKeysJson = '[]',
     this.includeLocal = true,
     this.excludeNetwork = false,
+    this.playbackOnly = false,
     this.cursor,
-  });
+  }) : assert(sourceId == null || source == 'local');
 }
 
 /// Opaque seek cursor for queue Library pagination.

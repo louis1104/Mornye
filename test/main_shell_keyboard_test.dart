@@ -13,15 +13,19 @@ import 'package:mornye/providers/explore_provider.dart';
 import 'package:mornye/providers/extension_provider.dart';
 import 'package:mornye/providers/music_player_provider.dart';
 import 'package:mornye/providers/recent_access_provider.dart';
+import 'package:mornye/providers/repo_provider.dart';
 import 'package:mornye/providers/settings_provider.dart';
 import 'package:mornye/routes/now_playing_route.dart';
 import 'package:mornye/screens/home_tab.dart';
 import 'package:mornye/screens/main_shell.dart';
+import 'package:mornye/screens/settings/appearance_settings_page.dart';
 import 'package:mornye/services/playable_media.dart';
+import 'package:mornye/services/shell_navigation_service.dart';
 import 'package:mornye/theme/mornye_theme.dart';
 import 'package:mornye/theme/app_theme.dart';
 import 'package:mornye/utils/android_tv.dart';
 import 'package:mornye/utils/adaptive_layout.dart';
+import 'package:mornye/widgets/tv/tv_room_shell.dart';
 import 'package:mornye/widgets/tv_navigation.dart';
 import 'package:mornye/widgets/tv_shell.dart';
 import 'package:mornye/widgets/expressive_navigation_bar.dart';
@@ -29,19 +33,25 @@ import 'package:mornye/widgets/mornye_bottom_bar.dart';
 import 'package:mornye/widgets/mini_player.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
+import 'support/tooltip_finder.dart';
+
 void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
   const backend = MethodChannel('com.zarz.mornye/backend');
   final messenger =
       TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger;
   final languageTags = <Object?>[];
+  var left = 0;
 
   setUp(() {
     SharedPreferences.setMockInitialValues({});
     languageTags.clear();
+    left = 0;
     messenger.setMockMethodCallHandler(backend, (call) async {
       if (call.method == 'setMetadataLanguage') {
         languageTags.add((call.arguments as Map)['tag']);
+      } else if (call.method == 'exitApp') {
+        left++;
       }
       return null;
     });
@@ -54,6 +64,7 @@ void main() {
     bool mornye = true,
     bool externalPlayer = false,
     bool search = false,
+    bool covers = false,
     Stream<MediaItem?>? media,
   }) async {
     debugAndroidTvOverride = tv;
@@ -71,7 +82,7 @@ void main() {
       ProviderScope(
         overrides: [
           settingsProvider.overrideWith(
-            () => _Settings(externalPlayer: externalPlayer),
+            () => _Settings(externalPlayer: externalPlayer, covers: covers),
           ),
           if (media != null)
             currentMediaItemProvider.overrideWithBuild(
@@ -97,6 +108,7 @@ void main() {
           ],
           extensionProvider.overrideWith(() => _Extensions(search: search)),
           exploreProvider.overrideWith(_Explore.new),
+          repoProvider.overrideWith(_Repo.new),
           downloadHistoryProvider.overrideWith(_History.new),
           recentAccessProvider.overrideWith(_Recent.new),
         ],
@@ -113,10 +125,12 @@ void main() {
                     ).copyWith(navigationMode: NavigationMode.directional),
                     child: AdaptiveUiScaler(
                       child: SafeArea(
-                        minimum: const EdgeInsets.symmetric(
-                          horizontal: 40,
-                          vertical: 24,
-                        ),
+                        minimum: mornye
+                            ? const EdgeInsets.symmetric(
+                                horizontal: 40,
+                                vertical: 24,
+                              )
+                            : EdgeInsets.zero,
                         child: TvNavigation(child: child!),
                       ),
                     ),
@@ -163,11 +177,14 @@ void main() {
         matching: find.byType(CustomScrollView),
       );
       final scroll = page(HomeTabMode.browse);
-      final bar = find.byType(ExpressiveNavigationBar);
+      final bar = find.byType(FloatingNavigationBar);
+      // Only the selected destination shows its label; each keeps a tooltip.
       Finder destination(String label) =>
-          find.descendant(of: bar, matching: find.text(label));
-      expect(find.text('Continue listening'), findsOneWidget);
-      expect(find.text('Shortcuts'), findsOneWidget);
+          find.descendant(of: bar, matching: findByTooltip(label));
+      // A loaded song folds Continue listening away (the player has it); the
+      // shortcut pills stay.
+      expect(find.text('Continue listening'), findsNothing);
+      expect(find.text('Equalizer'), findsOneWidget);
       expect(find.byType(TextField), findsNothing);
       expect(tester.getRect(scroll).bottom, 932);
       // The field lives on Search.
@@ -193,10 +210,10 @@ void main() {
       expect(tester.getRect(searchScroll).bottom, 932);
       await tester.tap(destination('Home'));
       await settleFrames();
-      expect(find.text('Shortcuts'), findsOneWidget);
+      expect(find.text('Equalizer'), findsOneWidget);
       expect(tester.getRect(scroll).bottom, 932);
       // Home fits this screen; a shorter one gives the drag room to scroll.
-      tester.view.physicalSize = const Size(430, 560);
+      tester.view.physicalSize = const Size(430, 300);
       await tester.pump();
       final player = tester.getRect(find.byType(MiniPlayer));
       final viewport = tester.state<ScrollableState>(
@@ -210,12 +227,14 @@ void main() {
       expect(viewport.position.pixels, greaterThan(0));
       tester.view.physicalSize = const Size(430, 932);
       await tester.pump();
-      await tester.tap(destination('Settings'));
+      // Settings opens from Home's profile button, not the bar.
+      expect(destination('Settings'), findsNothing);
+      await tester.tap(destination('Library'));
       await settleFrames();
-      expect(tester.widget<ExpressiveNavigationBar>(bar).selectedIndex, 4);
+      expect(tester.widget<FloatingNavigationBar>(bar).selectedIndex, 1);
       await tester.tap(destination('Home'));
       await settleFrames();
-      expect(tester.widget<ExpressiveNavigationBar>(bar).selectedIndex, 0);
+      expect(tester.widget<FloatingNavigationBar>(bar).selectedIndex, 0);
       expect(tester.getRect(scroll).bottom, 932);
       expect(tester.takeException(), isNull);
     },
@@ -238,6 +257,12 @@ void main() {
   }
 
   void scrollHome(WidgetTester tester, {required double pixels}) {
+    // Search also uses HomeTab and can already be mounted behind Home.
+    final home = tester.element(
+      find.byWidgetPredicate(
+        (w) => w is HomeTab && w.mode == HomeTabMode.browse,
+      ),
+    );
     ScrollUpdateNotification(
       metrics: FixedScrollMetrics(
         minScrollExtent: 0,
@@ -247,10 +272,10 @@ void main() {
         axisDirection: AxisDirection.down,
         devicePixelRatio: 1,
       ),
-      context: tester.element(find.byType(HomeTab).first),
+      context: home,
       scrollDelta: 40,
       dragDetails: DragUpdateDetails(globalPosition: Offset.zero),
-    ).dispatch(tester.element(find.byType(HomeTab).first));
+    ).dispatch(home);
   }
 
   testWidgets('keyboard frames do not re-run the shell side effects', (
@@ -314,46 +339,236 @@ void main() {
     expect(tester.takeException(), isNull);
   });
 
-  for (final mornye in [false, true]) {
-    testWidgets(
-      'TV remote opens Settings and Back returns Home, Mornye: $mornye',
-      (tester) async {
-        await pumpShell(tester, tv: true, mornye: mornye);
-        await tester.pump(const Duration(milliseconds: 200));
-        expect(find.byType(MornyeBottomBar), findsNothing);
-        final tvShell = tester.widget<TvShell>(find.byType(TvShell));
-        for (var i = 1; i < tvShell.destinations.length; i++) {
-          await tester.sendKeyEvent(LogicalKeyboardKey.arrowDown);
-          await tester.pump();
+  for (final covers in [false, true]) {
+    testWidgets('Back leaves a search with its words, as covers: $covers', (
+      tester,
+    ) async {
+      Future<void> settle() async {
+        for (var i = 0; i < 24; i++) {
+          await tester.pump(const Duration(milliseconds: 50));
         }
-        await tester.sendKeyEvent(LogicalKeyboardKey.select);
-        await tester.pump();
-        await tester.pump(const Duration(milliseconds: 300));
-        expect(
-          tester.widget<TvShell>(find.byType(TvShell)).selectedIndex,
-          tvShell.destinations.length - 1,
-        );
-        final back = tester.binding.handlePopRoute();
-        await tester.pump();
-        await back;
-        await tester.pump();
-        expect(tester.widget<TvShell>(find.byType(TvShell)).selectedIndex, 0);
-        expect(tester.takeException(), isNull);
-        await tester.pump(const Duration(seconds: 1));
-      },
-    );
+      }
+
+      await pumpShell(tester, mornye: false, search: true, covers: covers);
+      ShellNavigationService.requestTab(ShellTab.search);
+      await settle();
+      final field = find.byType(EditableText).hitTestable();
+      await tester.tap(field);
+      await settle();
+      await tester.enterText(field, 'example song');
+      await tester.testTextInput.receiveAction(TextInputAction.search);
+      await settle();
+      // The keyboard is gone, as after the first Back, but not the focus.
+      tester.widget<EditableText>(field).focusNode.requestFocus();
+      await tester.pump();
+      await tester.binding.handlePopRoute();
+      await settle();
+      expect(tester.widget<EditableText>(field).controller.text, isEmpty);
+      expect(tester.widget<EditableText>(field).focusNode.hasFocus, isFalse);
+    });
   }
+
+  testWidgets('TV remote opens Settings and Back returns Home', (tester) async {
+    await pumpShell(tester, tv: true);
+    await tester.pump(const Duration(milliseconds: 200));
+    expect(find.byType(MornyeBottomBar), findsNothing);
+    final tvShell = tester.widget<TvShell>(find.byType(TvShell));
+    for (var i = 1; i < tvShell.destinations.length; i++) {
+      await tester.sendKeyEvent(LogicalKeyboardKey.arrowDown);
+      await tester.pump();
+    }
+    await tester.sendKeyEvent(LogicalKeyboardKey.select);
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 300));
+    expect(
+      tester.widget<TvShell>(find.byType(TvShell)).selectedIndex,
+      tvShell.destinations.length - 1,
+    );
+    final back = tester.binding.handlePopRoute();
+    await tester.pump();
+    await back;
+    await tester.pump();
+    expect(tester.widget<TvShell>(find.byType(TvShell)).selectedIndex, 0);
+    expect(left, 0);
+    final leave = tester.binding.handlePopRoute();
+    await tester.pump();
+    await leave;
+    expect(left, 1);
+    expect(tester.takeException(), isNull);
+    await tester.pump(const Duration(seconds: 1));
+  });
+
+  testWidgets('a remote gets back to the TV menu from every tab', (
+    tester,
+  ) async {
+    await pumpShell(tester, tv: true, search: true);
+    await tester.pump(const Duration(milliseconds: 200));
+    Future<void> press(LogicalKeyboardKey key) async {
+      await tester.sendKeyEvent(key);
+      await tester.pump(const Duration(milliseconds: 100));
+    }
+
+    FocusNode? focused() => FocusManager.instance.primaryFocus;
+    bool onMenu() =>
+        focused()?.debugLabel?.startsWith('TV destination') ?? false;
+    final count = tester
+        .widget<TvShell>(find.byType(TvShell))
+        .destinations
+        .length;
+    var fields = 0;
+    for (var tab = 0; tab < count; tab++) {
+      String target() => 'TV destination $tab';
+      final above = int.parse(focused()!.debugLabel!.split(' ').last) > tab;
+      while (focused()?.debugLabel != target()) {
+        expect(onMenu(), isTrue);
+        await press(
+          above ? LogicalKeyboardKey.arrowUp : LogicalKeyboardKey.arrowDown,
+        );
+      }
+      await press(LogicalKeyboardKey.select);
+      await tester.pump(const Duration(milliseconds: 400));
+      expect(focused()?.debugLabel, target());
+      await press(LogicalKeyboardKey.arrowRight);
+      expect(onMenu(), isFalse, reason: 'tab $tab has nothing to select');
+      for (var down = 0; down < 6 && !onMenu(); down++) {
+        await press(LogicalKeyboardKey.arrowDown);
+      }
+      final input = find.byType(EditableText).hitTestable();
+      if (input.evaluate().isNotEmpty) {
+        fields++;
+        final field = tester.widget<EditableText>(input.first).focusNode;
+        field.requestFocus();
+        await tester.pump();
+        expect(field.hasPrimaryFocus, isTrue);
+        await press(LogicalKeyboardKey.arrowDown);
+        expect(field.hasPrimaryFocus, isFalse, reason: 'field in tab $tab');
+      }
+      for (var left = 0; left < 12 && !onMenu(); left++) {
+        await press(LogicalKeyboardKey.arrowLeft);
+      }
+      expect(onMenu(), isTrue, reason: 'tab $tab at ${focused()?.rect}');
+    }
+    expect(fields, greaterThan(0));
+    expect(tester.testTextInput.isVisible, isFalse);
+    expect(tester.takeException(), isNull);
+    await tester.pump(const Duration(seconds: 1));
+  });
+
+  group('the Material television', () {
+    TvRoomShell shell(WidgetTester tester) =>
+        tester.widget<TvRoomShell>(find.byType(TvRoomShell));
+    String? focused() => FocusManager.instance.primaryFocus?.debugLabel;
+    Future<void> press(WidgetTester tester, LogicalKeyboardKey key) async {
+      await tester.sendKeyEvent(key);
+      for (var i = 0; i < 8; i++) {
+        await tester.pump(const Duration(milliseconds: 50));
+      }
+    }
+
+    Future<void> back(WidgetTester tester) async {
+      final done = tester.binding.handlePopRoute();
+      await tester.pump();
+      await done;
+      await tester.pump(const Duration(milliseconds: 400));
+    }
+
+    testWidgets('every page gives the remote a place and the rail back', (
+      tester,
+    ) async {
+      await pumpShell(tester, tv: true, mornye: false, search: true);
+      await tester.pump(const Duration(milliseconds: 600));
+      expect(find.byType(TvShell), findsNothing);
+      final destinations = shell(tester).destinations;
+      expect(focused(), isNot('TV rail'));
+      for (final (at, destination) in destinations.indexed) {
+        for (var left = 0; left < 12 && focused() != 'TV rail'; left++) {
+          await press(tester, LogicalKeyboardKey.arrowLeft);
+        }
+        expect(focused(), 'TV rail', reason: 'before ${destination.label}');
+        for (var up = 0; up < destinations.length; up++) {
+          await press(tester, LogicalKeyboardKey.arrowUp);
+        }
+        for (var down = 0; down < at; down++) {
+          await press(tester, LogicalKeyboardKey.arrowDown);
+        }
+        await press(tester, LogicalKeyboardKey.select);
+        await tester.pump(const Duration(milliseconds: 600));
+        expect(shell(tester).selected, destination.index);
+        // Home still waits for the Library, which no test database answers.
+        if (destination.index == 0) continue;
+        expect(focused(), isNotNull, reason: destination.label);
+        expect(focused(), isNot('TV rail'), reason: destination.label);
+      }
+      expect(tester.takeException(), isNull);
+      await tester.pump(const Duration(seconds: 1));
+    });
+
+    testWidgets('Back goes to the rail, then Home, then out', (tester) async {
+      await pumpShell(tester, tv: true, mornye: false);
+      await tester.pump(const Duration(milliseconds: 600));
+      ShellNavigationService.requestTab(ShellTab.settings);
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 600));
+      expect(focused(), 'TV settings');
+      await back(tester);
+      expect(focused(), 'TV rail');
+      expect(shell(tester).selected, isNot(0));
+      await back(tester);
+      expect(shell(tester).selected, 0);
+      expect(left, 0);
+      if (focused() != 'TV rail') await back(tester);
+      await back(tester);
+      expect(left, 1);
+      expect(tester.takeException(), isNull);
+      await tester.pump(const Duration(seconds: 1));
+    });
+
+    testWidgets('Settings opens a page beside the list and returns to it', (
+      tester,
+    ) async {
+      await pumpShell(tester, tv: true, mornye: false);
+      await tester.pump(const Duration(milliseconds: 600));
+      ShellNavigationService.requestTab(ShellTab.settings);
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 600));
+      expect(find.byType(AppearanceSettingsPage), findsOneWidget);
+      await press(tester, LogicalKeyboardKey.arrowDown);
+      expect(find.byType(AppearanceSettingsPage), findsNothing);
+      expect(focused(), 'TV settings');
+      await press(tester, LogicalKeyboardKey.arrowRight);
+      expect(focused(), isNot('TV settings'));
+      expect(focused(), isNot('TV rail'));
+      for (var left = 0; left < 6 && focused() != 'TV settings'; left++) {
+        await press(tester, LogicalKeyboardKey.arrowLeft);
+      }
+      expect(focused(), 'TV settings');
+      await press(tester, LogicalKeyboardKey.select);
+      expect(focused(), isNot('TV settings'));
+      await back(tester);
+      expect(focused(), 'TV settings');
+      expect(tester.takeException(), isNull);
+      await tester.pump(const Duration(seconds: 1));
+    });
+  });
+}
+
+/// The saved repositories were read, and there are none.
+class _Repo extends RepoNotifier {
+  @override
+  RepoState build() => const RepoState(isInitialized: true);
 }
 
 class _Settings extends SettingsNotifier {
-  _Settings({this.externalPlayer = false});
+  _Settings({this.externalPlayer = false, this.covers = false});
 
   final bool externalPlayer;
+  final bool covers;
 
   @override
   AppSettings build() => AppSettings(
     searchProvider: 'example',
     hasSearchedBefore: true,
+    coverSearch: covers,
     playerMode: externalPlayer ? 'external' : 'internal',
   );
 }

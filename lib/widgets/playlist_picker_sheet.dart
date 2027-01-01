@@ -7,6 +7,7 @@ import 'package:mornye/l10n/l10n.dart';
 import 'package:mornye/models/track.dart';
 import 'package:mornye/providers/library_collections_provider.dart';
 import 'package:mornye/providers/local_library_provider.dart';
+import 'package:mornye/theme/mornye_icons.dart';
 import 'package:mornye/theme/mornye_theme.dart';
 import 'package:mornye/utils/desktop_platform.dart';
 import 'package:mornye/utils/logger.dart';
@@ -17,7 +18,10 @@ import 'package:mornye/widgets/app_alert_dialog.dart';
 import 'package:mornye/widgets/app_text_field.dart';
 import 'package:mornye/widgets/app_bottom_sheet.dart';
 import 'package:mornye/widgets/app_snack_bar.dart';
+import 'package:mornye/widgets/playlist_pocket/playlist_pocket_sheet.dart';
 import 'package:mornye/widgets/settings_group.dart';
+import 'package:mornye/widgets/sheet_pages.dart';
+import 'package:mornye/widgets/text_prompt_page.dart';
 import 'package:mornye/widgets/app_loading_indicator.dart';
 import 'package:mornye/widgets/expressive_button.dart';
 import 'package:mornye/widgets/cached_cover_image.dart';
@@ -43,16 +47,35 @@ Future<void> showAddTrackToPlaylistSheet(
   return showAddTracksToPlaylistSheet(context, ref, [track]);
 }
 
+/// Lets the listener put [tracks] into their playlists. With [toNewPlaylist]
+/// the refreshed Material sheet only names a new one for them.
 Future<void> showAddTracksToPlaylistSheet(
   BuildContext context,
   WidgetRef ref,
   List<Track> tracks, {
   String? playlistNamePrefill,
   bool preserveOccurrences = false,
+  bool toNewPlaylist = false,
 }) async {
   if (tracks.isEmpty) return;
 
   if (!context.mounted) return;
+
+  if (materialRefreshedLayout(context)) {
+    await showAppModalBottomSheet<void>(
+      context: context,
+      useRootNavigator: true,
+      showDragHandle: false,
+      isScrollControlled: true,
+      builder: (_) => PlaylistPocketSheet(
+        tracks: tracks,
+        namePrefill: playlistNamePrefill,
+        preserveOccurrences: preserveOccurrences,
+        naming: toNewPlaylist,
+      ),
+    );
+    return;
+  }
 
   await showAppModalBottomSheet<void>(
     context: context,
@@ -303,7 +326,7 @@ class _PlaylistPickerSheetContentState
             ),
           ] else
             ListTile(
-              leading: const Icon(Icons.playlist_add),
+              leading: Icon(context.adaptiveIcon(Icons.playlist_add)),
               title: Text(context.l10n.collectionAddToPlaylist),
               subtitle: Text(subtitle),
             ),
@@ -665,7 +688,7 @@ class _DesktopPlaylistRow extends StatelessWidget {
 }
 
 /// Asks for a non-empty playlist name and returns it trimmed, or null when
-/// the dialog is cancelled.
+/// it is cancelled. Asked by a row of a menu, it is a page of the menu.
 Future<String?> promptPlaylistName(
   BuildContext context, {
   required String title,
@@ -673,18 +696,31 @@ Future<String?> promptPlaylistName(
   String? initialName,
   TextInputAction? textInputAction,
   bool isDefault = false,
-}) {
-  return showAppDialog<String>(
-    context: context,
-    builder: (_) => _PlaylistNameDialog(
-      title: title,
-      confirmLabel: confirmLabel,
-      initialName: initialName,
-      textInputAction: textInputAction,
-      isDefault: isDefault,
-    ),
-  );
-}
+}) =>
+    SheetPagesController.takeOver<String>(
+      (page) => TextPromptPage(
+        title: title,
+        confirmLabel: confirmLabel,
+        initialText: initialName,
+        hint: page.l10n.collectionPlaylistNameHint,
+        validator: (value) => _missingName(page, value),
+      ),
+    ) ??
+    showAppDialog<String>(
+      context: context,
+      builder: (_) => _PlaylistNameDialog(
+        title: title,
+        confirmLabel: confirmLabel,
+        initialName: initialName,
+        textInputAction: textInputAction,
+        isDefault: isDefault,
+      ),
+    );
+
+String? _missingName(BuildContext context, String? name) =>
+    (name?.trim() ?? '').isEmpty
+    ? context.l10n.collectionPlaylistNameRequired
+    : null;
 
 class _PlaylistNameDialog extends StatefulWidget {
   const _PlaylistNameDialog({
@@ -733,13 +769,7 @@ class _PlaylistNameDialogState extends State<_PlaylistNameDialog> {
           autofocus: true,
           textInputAction: widget.textInputAction,
           hint: context.l10n.collectionPlaylistNameHint,
-          validator: (value) {
-            final trimmed = value?.trim() ?? '';
-            if (trimmed.isEmpty) {
-              return context.l10n.collectionPlaylistNameRequired;
-            }
-            return null;
-          },
+          validator: (value) => _missingName(context, value),
           onSubmitted: (_) => _submit(),
         ),
       ),
@@ -891,7 +921,7 @@ class _PlaylistPickerThumbnail extends StatelessWidget {
                   border: Border.all(color: colorScheme.primary, width: 1.5),
                 ),
                 child: Icon(
-                  Icons.check,
+                  context.adaptiveIcon(Icons.check),
                   color: colorScheme.onPrimary,
                   size: 14,
                 ),

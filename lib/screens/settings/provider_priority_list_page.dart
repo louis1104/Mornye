@@ -1,7 +1,9 @@
+import 'package:flutter/foundation.dart' show listEquals;
 import 'package:material_ui/material_ui.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:mornye/l10n/l10n.dart';
 import 'package:mornye/providers/extension_provider.dart';
+import 'package:mornye/utils/adaptive_layout.dart';
 import 'package:mornye/widgets/discard_changes_dialog.dart';
 import 'package:mornye/widgets/error_card.dart';
 import 'package:mornye/widgets/priority_settings_scaffold.dart';
@@ -44,6 +46,7 @@ class ProviderPriorityListPage extends ConsumerStatefulWidget {
 class _ProviderPriorityListPageState
     extends ConsumerState<ProviderPriorityListPage> {
   late List<String> _providers;
+  late List<String> _savedProviders;
   bool _hasChanges = false;
 
   @override
@@ -67,6 +70,7 @@ class _ProviderPriorityListPageState
     } else {
       _providers = allProviders;
     }
+    _savedProviders = List.of(_providers);
   }
 
   @override
@@ -88,6 +92,17 @@ class _ProviderPriorityListPageState
                     icon: Icons.extension_outlined,
                     message: widget.emptyTitle(context),
                   )
+                : materialRefreshedLayout(context)
+                ? Padding(
+                    padding: EdgeInsets.symmetric(
+                      horizontal: 16 + wideListInset(context),
+                    ),
+                    child: EmptyState(
+                      inline: true,
+                      icon: Icons.extension_outlined,
+                      title: widget.emptyTitle(context),
+                    ),
+                  )
                 : EmptyState(
                     icon: Icons.extension_outlined,
                     title: widget.emptyTitle(context),
@@ -97,6 +112,7 @@ class _ProviderPriorityListPageState
           SliverPriorityPadding(
             sliver: SliverReorderableList(
               proxyDecorator: priorityDragProxy(context),
+              onReorderStart: priorityPickUpTick(context),
               itemCount: _providers.length,
               itemBuilder: (context, index) {
                 final provider = _providers[index];
@@ -121,7 +137,7 @@ class _ProviderPriorityListPageState
                 setState(() {
                   final item = _providers.removeAt(oldIndex);
                   _providers.insert(newIndex, item);
-                  _hasChanges = true;
+                  _hasChanges = !listEquals(_providers, _savedProviders);
                 });
               },
             ),
@@ -134,6 +150,7 @@ class _ProviderPriorityListPageState
     await widget.save(ref, _providers);
     if (!mounted) return;
     setState(() {
+      _savedProviders = List.of(_providers);
       _hasChanges = false;
     });
     ScaffoldMessenger.of(

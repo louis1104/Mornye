@@ -5,6 +5,7 @@ import 'package:shared_preferences/shared_preferences.dart';
 import 'package:mornye/l10n/app_localizations.dart';
 import 'package:mornye/providers/settings_provider.dart';
 import 'package:mornye/screens/settings/metadata_separator_settings_page.dart';
+import 'package:mornye/screens/settings/metadata_settings_page.dart';
 import 'package:mornye/theme/mornye_theme.dart';
 import 'package:mornye/widgets/app_bottom_sheet.dart';
 import 'package:mornye/widgets/settings_form.dart';
@@ -16,6 +17,39 @@ import 'support/fixed_settings.dart';
 void main() {
   setUp(() => SharedPreferences.setMockInitialValues({}));
   for (final mornye in [false, true]) {
+    testWidgets(
+      'download comment and genre switches are independent ($mornye)',
+      (tester) async {
+        tester.view.physicalSize = const Size(900, 2000);
+        tester.view.devicePixelRatio = 1;
+        addTearDown(tester.view.reset);
+        final container = ProviderContainer(
+          overrides: [settingsProvider.overrideWith(FixedSettingsNotifier.new)],
+        );
+        addTearDown(container.dispose);
+        await tester.pumpWidget(
+          UncontrolledProviderScope(
+            container: container,
+            child: MaterialApp(
+              theme: ThemeData(extensions: [if (mornye) const MornyeTheme()]),
+              localizationsDelegates: AppLocalizations.localizationsDelegates,
+              supportedLocales: AppLocalizations.supportedLocales,
+              home: const MetadataSettingsPage(),
+            ),
+          ),
+        );
+        await tester.pumpAndSettle();
+        for (final label in ['Comment', 'Genre', 'Comment']) {
+          await tester.tap(find.text(label));
+          await tester.pumpAndSettle();
+        }
+        expect(container.read(settingsProvider).excludedDownloadTags, [
+          'genre',
+        ]);
+        expect(container.read(settingsProvider).embedMetadata, isTrue);
+      },
+    );
+
     for (final size in [const Size(390, 844), const Size(844, 390)]) {
       testWidgets(
         'separator preview, save, cancel and reset ($mornye, $size)',
@@ -41,6 +75,22 @@ void main() {
             ),
           );
           await tester.pumpAndSettle();
+          if (!mornye && size.width < 600) {
+            // A Material phone's intro is the quiet note colour.
+            final intro = tester.widget<Text>(
+              find.text(
+                lookupAppLocalizations(
+                  const Locale('en'),
+                ).metadataSeparatorsDescription,
+              ),
+            );
+            expect(
+              intro.style?.color,
+              Theme.of(
+                tester.element(find.byType(MetadataSeparatorSettingsPage)),
+              ).colorScheme.onSurfaceVariant,
+            );
+          }
           Future<void> tap(String text) async {
             final target = find.text(text).last;
             await tester.ensureVisible(target);

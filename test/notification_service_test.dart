@@ -6,6 +6,7 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:mornye/l10n/app_localizations.dart';
 import 'package:mornye/services/notification_service.dart';
 import 'package:mornye/services/verification_notification.dart';
+import 'package:mornye/utils/desktop_platform.dart';
 
 void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
@@ -130,6 +131,78 @@ void main() {
   });
 
   test(
+    'batch fallback replaces progress with one dismissible result',
+    () async {
+      final service = NotificationService();
+      await service.showBatchProgress(
+        kind: 'batch_test',
+        id: 110,
+        title: 'Converting',
+        body: '2 / 4',
+        progress: 25,
+      );
+      await service.showBatchResult(id: 110, title: 'Finished', body: '3 of 4');
+      final shown = [
+        for (final call in methodCalls)
+          if (call.method == 'show') call.arguments as Map<Object?, Object?>,
+      ];
+      expect(shown.map((a) => a['id']), [110, 110]);
+      final first = shown.first['platformSpecifics'] as Map<Object?, Object?>;
+      final last = shown.last['platformSpecifics'] as Map<Object?, Object?>;
+      expect(first['channelId'], NotificationService.batchChannelId);
+      expect(first['ongoing'], isTrue);
+      expect(first['progress'], 25);
+      expect(first['playSound'], isFalse);
+      expect(last['ongoing'], isFalse);
+      expect(last['autoCancel'], isTrue);
+      expect(last['showProgress'], isFalse);
+      expect(shown.last['body'], '3 of 4');
+    },
+  );
+
+  test('several downloads at once show a count in the app language', () async {
+    debugDesktopPlatformOverride = false;
+    addTearDown(() => debugDesktopPlatformOverride = null);
+    final service = NotificationService();
+    service.updateStrings(
+      await AppLocalizations.delegate.load(const Locale('id')),
+    );
+    expect(service.downloadingCountLabel(3), 'Mendownload (3)');
+    await service.showDownloadProgress(
+      trackName: service.downloadingCountLabel(3),
+      artistName: '',
+      progress: 1,
+      total: 4,
+      run: (done: 0, total: 12, percent: 8),
+      downloads: 3,
+    );
+    final shown =
+        methodCalls.lastWhere((call) => call.method == 'show').arguments
+            as Map<Object?, Object?>;
+    expect(shown['title'], 'Mendownload (3)');
+    expect(shown['body'], '25%');
+  });
+
+  test('a Live Activity counts songs, or percent for a single one', () async {
+    final service = NotificationService();
+    service.updateStrings(
+      await AppLocalizations.delegate.load(const Locale('id')),
+    );
+    expect(service.downloadPaceLabel(0, null), isEmpty);
+    expect(
+      service.downloadPaceLabel(2.36, const Duration(seconds: 72)),
+      '2.4 MB/s • Sisa 1:12',
+    );
+    Object? short(int done, int total) => NotificationService.downloadActivity(
+      headline: 'Song',
+      run: (done: done, total: total, percent: 78),
+    )['short'];
+    expect(short(12, 25), '12/25');
+    expect(short(0, 1), '78%');
+    expect(service.activityLabels['waiting'], 'Buka Mornye untuk melanjutkan');
+  });
+
+  test(
     'scan with unknown total shows count and indeterminate progress',
     () async {
       final service = NotificationService();
@@ -188,7 +261,7 @@ void main() {
             as Map<Object?, Object?>;
     final completeDetails =
         completeArguments['platformSpecifics'] as Map<Object?, Object?>;
-    expect(completeArguments['body'], '2000 tracks indexed');
+    expect(completeArguments['body'], '2,000 songs indexed');
     expect(completeDetails['showProgress'], isFalse);
     expect(completeDetails['ongoing'], isFalse);
     expect(completeDetails['autoCancel'], isTrue);

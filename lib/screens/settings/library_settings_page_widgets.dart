@@ -2,9 +2,13 @@ part of 'library_settings_page.dart';
 
 class _LibrarySourceSettingsItem extends StatelessWidget {
   final LocalLibrarySource source;
+  final LibraryFolderCounts? counts;
 
   /// Whether [source] is a paired computer or phone over Mornye Link.
   final bool link;
+
+  /// Whether that device is a phone.
+  final bool phone;
 
   /// Files the last finished scan of [source] could not read.
   final LibraryScanFailures? failures;
@@ -18,11 +22,15 @@ class _LibrarySourceSettingsItem extends StatelessWidget {
   final ValueChanged<bool> onEnabledChanged;
   final VoidCallback onScan;
   final VoidCallback onFullScan;
-  final VoidCallback onRemove;
+
+  /// Asks first, in the sheet of the folder's actions.
+  final Future<void> Function() onRemove;
 
   const _LibrarySourceSettingsItem({
     required this.source,
+    required this.counts,
     this.link = false,
+    this.phone = false,
     required this.failures,
     required this.isScanning,
     required this.isFinalizing,
@@ -54,18 +62,19 @@ class _LibrarySourceSettingsItem extends StatelessWidget {
     if (diff.inHours < 1) return context.l10n.timeMinutesAgo(diff.inMinutes);
     if (diff.inDays < 1) return context.l10n.timeHoursAgo(diff.inHours);
     if (diff.inDays < 7) return context.l10n.dateDaysAgo(diff.inDays);
-    return '${value.day}/${value.month}/${value.year}';
+    return DateFormat.yMMMd(
+      Localizations.localeOf(context).toLanguageTag(),
+    ).format(value);
   }
 
   Future<void> _showActions(BuildContext context) async {
     final canScan =
         enabled && source.enabled && source.available && !isScanning;
     final hasFailures = !isScanning && failures?.files.isNotEmpty == true;
-    final action = await showAppBottomSheet<String>(
+    final action = await showPagedBottomSheet<String>(
       context: context,
-      useRootNavigator: true,
       title: _title(),
-      builder: (context) => Column(
+      builder: (sheet) => Column(
         mainAxisSize: MainAxisSize.min,
         children: [
           AppSheetOptions(
@@ -75,29 +84,30 @@ class _LibrarySourceSettingsItem extends StatelessWidget {
                 leading: const AppIcon(Icons.refresh_rounded),
                 title: Text(context.l10n.libraryScan),
                 subtitle: Text(context.l10n.libraryScanSubtitle),
-                onTap: canScan ? () => Navigator.pop(context, 'scan') : null,
+                onTap: canScan ? () => Navigator.pop(sheet, 'scan') : null,
               ),
               AppSheetOption(
                 enabled: canScan,
                 leading: const AppIcon(Icons.sync_rounded),
                 title: Text(context.l10n.libraryForceFullScan),
                 subtitle: Text(context.l10n.libraryForceFullScanSubtitle),
-                onTap: canScan
-                    ? () => Navigator.pop(context, 'full_scan')
-                    : null,
+                onTap: canScan ? () => Navigator.pop(sheet, 'full_scan') : null,
               ),
               if (hasFailures)
                 AppSheetOption(
                   leading: const AppIcon(Icons.report_outlined),
                   title: Text(context.l10n.libraryUnreadableFilesTitle),
                   subtitle: Text(context.l10n.libraryUnreadableFilesAction),
-                  onTap: () => Navigator.pop(context, 'failures'),
+                  onTap: () => continueInSheet(sheet, () async {
+                    if (!context.mounted) return;
+                    await _showFailures(context, failures!);
+                  }),
                 ),
               if (canRevealInFileManager(source.path))
                 AppSheetOption(
                   leading: const AppIcon(revealInFileManagerIcon),
                   title: Text(revealInFileManagerLabel(context.l10n)),
-                  onTap: () => Navigator.pop(context, 'reveal'),
+                  onTap: () => Navigator.pop(sheet, 'reveal'),
                 ),
               AppSheetOption(
                 leading: AppIcon(
@@ -108,7 +118,7 @@ class _LibrarySourceSettingsItem extends StatelessWidget {
                   context.l10n.libraryRemoveFolder,
                   style: TextStyle(color: Theme.of(context).colorScheme.error),
                 ),
-                onTap: () => Navigator.pop(context, 'remove'),
+                onTap: () => continueInSheet(sheet, onRemove),
               ),
             ],
           ),
@@ -122,12 +132,8 @@ class _LibrarySourceSettingsItem extends StatelessWidget {
         onScan();
       case 'full_scan':
         onFullScan();
-      case 'failures':
-        await _showFailures(context, failures!);
       case 'reveal':
         await revealWithFeedback(context, source.path);
-      case 'remove':
-        onRemove();
     }
   }
 
@@ -204,17 +210,24 @@ class _LibrarySourceSettingsItem extends StatelessWidget {
         ? context.l10n.notifLibraryScanFailed
         : context.l10n.librarySourceOnline;
     final pathLine = source.displayName == title ? null : source.displayName;
+    final scanned = counts?.scanned ?? source.trackCount;
+    final downloaded = counts?.downloaded ?? 0;
+    final lastScan = context.l10n.libraryLastScanned(_lastScanned(context));
     final details = [
       status,
-      context.l10n.tracksCount(source.trackCount),
-      context.l10n.libraryLastScanned(_lastScanned(context)),
+      if (counts == null && !isScanning) context.l10n.libraryFilterLocal,
+      context.l10n.tracksCount(scanned + downloaded),
+      if (downloaded == 0) lastScan,
     ].join(' · ');
+    late final number = NumberFormat.decimalPattern(context.l10n.localeName);
 
     return SettingsDimmed(
       enabled: enabled,
       child: SettingsItem(
         icon: link
-            ? Icons.computer
+            ? phone
+                  ? Icons.phone_android
+                  : Icons.computer
             : source.path.startsWith('network://')
             ? Icons.dns_outlined
             : source.isRemovable
@@ -230,6 +243,11 @@ class _LibrarySourceSettingsItem extends StatelessWidget {
         subtitle: [
           ?pathLine,
           details,
+          if (downloaded > 0) ...[
+            '${context.l10n.libraryFilterLocal} ${number.format(scanned)} · '
+                '${context.l10n.libraryFilterDownloaded} ${number.format(downloaded)}',
+            lastScan,
+          ],
           if (!isScanning && source.lastScanError?.trim().isNotEmpty == true)
             context.friendlyError(source.lastScanError!)
           else if (!isScanning && failures != null)
@@ -318,9 +336,20 @@ class _AnimatedScanCount extends StatelessWidget {
   }
 }
 
+/// When the library was last scanned, in words.
+String _lastScanned(AppLocalizations l10n, DateTime? at) {
+  if (at == null) return l10n.libraryLastScannedNever;
+  final since = DateTime.now().difference(at);
+  if (since.inMinutes < 1) return l10n.timeJustNow;
+  if (since.inHours < 1) return l10n.timeMinutesAgo(since.inMinutes);
+  if (since.inDays < 1) return l10n.timeHoursAgo(since.inHours);
+  if (since.inDays < 7) return l10n.dateDaysAgo(since.inDays);
+  return DateFormat.yMMMd(l10n.localeName.replaceAll('_', '-')).format(at);
+}
+
 class _LibraryHeroCard extends StatelessWidget {
   final int itemCount;
-  final int excludedDownloadedCount;
+  final String countSource;
   final bool isScanning;
   final bool scanIsFinalizing;
   final bool scanIsPaused;
@@ -332,7 +361,7 @@ class _LibraryHeroCard extends StatelessWidget {
 
   const _LibraryHeroCard({
     required this.itemCount,
-    required this.excludedDownloadedCount,
+    required this.countSource,
     required this.isScanning,
     required this.scanIsFinalizing,
     required this.scanIsPaused,
@@ -342,19 +371,6 @@ class _LibraryHeroCard extends StatelessWidget {
     required this.scannedFiles,
     this.lastScannedAt,
   });
-
-  String _formatLastScanned(BuildContext context) {
-    if (lastScannedAt == null) return context.l10n.libraryLastScannedNever;
-    final now = DateTime.now();
-    final diff = now.difference(lastScannedAt!);
-
-    if (diff.inMinutes < 1) return context.l10n.timeJustNow;
-    if (diff.inHours < 1) return context.l10n.timeMinutesAgo(diff.inMinutes);
-    if (diff.inDays < 1) return context.l10n.timeHoursAgo(diff.inHours);
-    if (diff.inDays < 7) return context.l10n.dateDaysAgo(diff.inDays);
-
-    return '${lastScannedAt!.day}/${lastScannedAt!.month}/${lastScannedAt!.year}';
-  }
 
   String _scanStatus(BuildContext context) => scanIsFinalizing
       ? context.l10n.libraryScanFinalizing
@@ -396,26 +412,18 @@ class _LibraryHeroCard extends StatelessWidget {
     final note = theme.textTheme.bodyMedium?.copyWith(
       color: theme.colorScheme.onSurfaceVariant,
     );
-    final unit = isScanning
-        ? context.l10n.libraryFilesUnit(scannedFiles)
-        : context.l10n.libraryTracksUnit(displayCount);
     final file = scanCurrentFile?.trim() ?? '';
     return Column(
       crossAxisAlignment: CrossAxisAlignment.start,
       children: [
         Text(
-          '$displayCount $unit',
+          isScanning
+              ? '$displayCount ${context.l10n.libraryFilesUnit(scannedFiles)}'
+              : '$countSource · ${context.l10n.tracksCount(displayCount)}',
           style: theme.textTheme.bodyLarge?.copyWith(
             fontWeight: FontWeight.w600,
           ),
         ),
-        if (!isScanning && excludedDownloadedCount > 0)
-          Text(
-            context.l10n.libraryDownloadsHistoryExcluded(
-              excludedDownloadedCount,
-            ),
-            style: note,
-          ),
         if (isScanning) ...[
           const SizedBox(height: 6),
           AppProgressIndicator.linear(
@@ -438,12 +446,26 @@ class _LibraryHeroCard extends StatelessWidget {
             ),
         ] else
           Text(
-            context.l10n.libraryLastScanned(_formatLastScanned(context)),
+            context.l10n.libraryLastScanned(
+              _lastScanned(context.l10n, lastScannedAt),
+            ),
             style: note,
           ),
       ],
     );
   }
+
+  /// The big count.
+  Widget _count(BuildContext context, int count) => Text(
+    count.toString(),
+    style: TextStyle(
+      fontSize: 48,
+      fontWeight: FontWeight.bold,
+      color: Theme.of(context).colorScheme.onSurface,
+      height: 1.0,
+      letterSpacing: -2,
+    ),
+  );
 
   @override
   Widget build(BuildContext context) {
@@ -455,9 +477,7 @@ class _LibraryHeroCard extends StatelessWidget {
         (scanIsFinalizing ||
             scanTotalFiles <= 0 ||
             (scannedFiles <= 0 && scanProgress <= 0));
-    final displayCount = isScanning
-        ? scannedFiles
-        : itemCount + excludedDownloadedCount;
+    final displayCount = isScanning ? scannedFiles : itemCount;
 
     if (MornyeSettingsForm.of(context)) {
       return _buildForm(
@@ -483,6 +503,27 @@ class _LibraryHeroCard extends StatelessWidget {
       );
     }
 
+    if (context.isMornye) {
+      // A phone or tablet states it in a plain group, as its other settings.
+      return SettingsGroup(
+        children: [
+          Padding(
+            padding: EdgeInsets.symmetric(
+              horizontal: context.tokens.rowPaddingH,
+              vertical: context.tokens.gapMd,
+            ),
+            child: SizedBox(
+              width: double.infinity,
+              child: _summary(
+                context,
+                displayCount: displayCount,
+                indeterminate: showIndeterminateProgress,
+              ),
+            ),
+          ),
+        ],
+      );
+    }
     return Container(
       margin: EdgeInsets.symmetric(
         horizontal: 16 + wideListInset(context),
@@ -599,44 +640,19 @@ class _LibraryHeroCard extends StatelessWidget {
                 FittedBox(
                   fit: BoxFit.scaleDown,
                   alignment: AlignmentDirectional.centerStart,
-                  child: Text(
-                    displayCount.toString(),
-                    style: TextStyle(
-                      fontSize: 48,
-                      fontWeight: FontWeight.bold,
-                      color: colorScheme.onSurface,
-                      height: 1.0,
-                      letterSpacing: -2,
-                    ),
-                  ),
+                  child: _count(context, displayCount),
                 ),
                 const SizedBox(height: 4),
                 Text(
                   isScanning
                       ? context.l10n.libraryFilesUnit(scannedFiles)
-                      : context.l10n.libraryTracksUnit(displayCount),
+                      : '${context.l10n.libraryTracksUnit(displayCount)} · $countSource',
                   style: TextStyle(
                     fontSize: 16,
                     color: colorScheme.onSurfaceVariant,
                     fontWeight: FontWeight.w500,
                   ),
                 ),
-                if (!isScanning && excludedDownloadedCount > 0) ...[
-                  const SizedBox(height: 4),
-                  Text(
-                    context.l10n.libraryDownloadsHistoryExcluded(
-                      excludedDownloadedCount,
-                    ),
-                    maxLines: 1,
-                    overflow: TextOverflow.ellipsis,
-                    style: TextStyle(
-                      fontSize: 12,
-                      color: colorScheme.onSurfaceVariant.withValues(
-                        alpha: 0.8,
-                      ),
-                    ),
-                  ),
-                ],
                 if (isScanning) ...[
                   const SizedBox(height: 16),
                   AppProgressIndicator.linear(
@@ -689,7 +705,7 @@ class _LibraryHeroCard extends StatelessWidget {
                       const SizedBox(width: 6),
                       Text(
                         context.l10n.libraryLastScanned(
-                          _formatLastScanned(context),
+                          _lastScanned(context.l10n, lastScannedAt),
                         ),
                         style: TextStyle(
                           fontSize: 12,

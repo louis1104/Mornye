@@ -13,7 +13,8 @@
 #
 # All formats install lib/mornye with bin/mornye pointing at the runner,
 # plus the files from linux/packaging: the desktop entry (which registers
-# x-scheme-handler/mornye), the AppStream metainfo and hicolor icons.
+# x-scheme-handler/mornye), the type of a shared player, the AppStream
+# metainfo and hicolor icons.
 #
 # The AppImage is built with a pinned appimagetool and type2 runtime that are
 # checked against SHA-256 sums. It uses the host's GTK 3, GLib and
@@ -112,7 +113,17 @@ install_tree() {
     done
   fi
 
-  install -Dm644 "$PACKAGING_DIR/$APP_ID.desktop" "$share/applications/$APP_ID.desktop"
+  mkdir -p "$share/applications"
+  # Names the actions of the launcher icon in the app's languages.
+  awk -f "$PACKAGING_DIR/translate_desktop_entry.awk" \
+    "$PROJECT_DIR"/lib/l10n/arb/app_*.arb "$PACKAGING_DIR/$APP_ID.desktop" \
+    > "$share/applications/$APP_ID.desktop"
+  chmod 644 "$share/applications/$APP_ID.desktop"
+  if command -v desktop-file-validate >/dev/null 2>&1; then
+    desktop-file-validate "$share/applications/$APP_ID.desktop"
+  fi
+  install -Dm644 "$PACKAGING_DIR/$APP_ID.mime.xml" \
+    "$share/mime/packages/$APP_ID.xml"
   mkdir -p "$share/metainfo"
   awk -v version="$UPSTREAM_VERSION" -v date="$release_date" '
     /<\/component>/ {
@@ -246,7 +257,7 @@ Architecture: $DEB_ARCH
 Maintainer: zarzet <42882290+zarzet@users.noreply.github.com>
 Installed-Size: $installed_size
 Depends: $depends
-Recommends: gstreamer1.0-plugins-base, gstreamer1.0-plugins-good, xdg-utils, xdg-desktop-portal, pulseaudio-utils
+Recommends: gstreamer1.0-plugins-base, gstreamer1.0-plugins-good, xdg-utils, xdg-desktop-portal, pulseaudio-utils, libayatana-appindicator3-1 | libappindicator3-1
 Section: sound
 Priority: optional
 Homepage: https://github.com/mornyeapp/Mornye

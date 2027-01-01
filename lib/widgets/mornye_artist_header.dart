@@ -4,17 +4,25 @@ import 'dart:ui';
 import 'package:flutter/foundation.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
+import 'package:liquid_glass_widgets/liquid_glass_widgets.dart'
+    show GlassBackdropGroup;
 import 'package:mornye/providers/runtime_profile_provider.dart';
 import 'package:mornye/theme/app_motion.dart';
 import 'package:mornye/theme/cover_palette.dart';
 import 'package:mornye/theme/mornye_theme.dart';
+import 'package:mornye/theme/status_icons.dart';
 import 'package:mornye/services/shell_navigation_service.dart';
 import 'package:mornye/utils/adaptive_layout.dart';
 import 'package:mornye/utils/desktop_platform.dart';
 import 'package:mornye/utils/image_cache_utils.dart';
 import 'package:mornye/widgets/album_detail_header.dart';
 import 'package:mornye/widgets/cached_cover_image.dart';
+import 'package:mornye/widgets/desktop/desktop_top_row.dart';
+import 'package:mornye/widgets/desktop/desktop_window.dart'
+    show desktopOwnTitleBarPlatform;
+import 'package:mornye/widgets/mornye_tablet_scope.dart';
 import 'package:mornye/widgets/sliver_layout_info_builder.dart';
+import 'package:mornye/widgets/top_bar_frost.dart';
 
 /// Share the same artwork-derived dark surface while loading and after the
 /// artist metadata arrives, including when the app itself uses light mode.
@@ -23,11 +31,17 @@ class MornyeArtistSurface extends StatefulWidget {
     super.key,
     required this.imageSource,
     required this.child,
+    this.previewSource,
     this.logoSource,
     this.neutralActions = false,
+    this.tintsShell = true,
   });
 
+  /// Whether the navigation around the page takes its tint and artwork too.
+  final bool tintsShell;
+
   final String? imageSource;
+  final String? previewSource;
   final String? logoSource;
   final Widget child;
 
@@ -159,8 +173,11 @@ class _MornyeArtistSurfaceState extends State<MornyeArtistSurface> {
           owner: this,
           route: route,
           brightness: Brightness.dark,
-          surface: surface,
-          backdrop: isDesktopPlatform && !widget.neutralActions ? source : null,
+          surface: widget.tintsShell ? surface : null,
+          backdrop:
+              isDesktopPlatform && !widget.neutralActions && widget.tintsShell
+              ? source
+              : null,
         );
       }
       Widget finish(BuildContext context) {
@@ -212,7 +229,10 @@ class _MornyeArtistSurfaceState extends State<MornyeArtistSurface> {
         }
         final page = HeaderPalette(
           scheme: _innerTheme.colorScheme,
-          child: widget.child,
+          // Album pages have a group in their scaffold.
+          child: widget.neutralActions
+              ? widget.child
+              : _SharedBackdrop(child: widget.child),
         );
         return Theme(
           data: _innerTheme,
@@ -233,6 +253,7 @@ class _MornyeArtistSurfaceState extends State<MornyeArtistSurface> {
       );
     }
 
+    final preview = widget.previewSource;
     return Theme(
       data: _outerTheme,
       child: widget.neutralActions
@@ -241,7 +262,11 @@ class _MornyeArtistSurfaceState extends State<MornyeArtistSurface> {
               builder: (context, sourceColor) => buildFromPalette(
                 context,
                 palette: _outerTheme.colorScheme,
-                resolvedSourceColor: sourceColor,
+                resolvedSourceColor:
+                    sourceColor ??
+                    (preview == null
+                        ? null
+                        : CoverPalette.peekSourceColor(preview)),
               ),
             )
           : CoverPaletteBuilder(
@@ -254,6 +279,19 @@ class _MornyeArtistSurfaceState extends State<MornyeArtistSurface> {
             ),
     );
   }
+}
+
+/// Glass on an artist page reads what is behind it once, as an album page's
+/// does.
+class _SharedBackdrop extends StatelessWidget {
+  const _SharedBackdrop({required this.child});
+
+  final Widget child;
+
+  @override
+  Widget build(BuildContext context) => isDesktopPlatform
+      ? child
+      : GlassBackdropGroup(child: BackdropGroup(child: child));
 }
 
 /// Portrait and centered identity from Mornye's MobileArtistView. Actions stay
@@ -291,7 +329,12 @@ class MornyeArtistHeader extends StatelessWidget {
   @override
   Widget build(BuildContext context) => buildSlivers(context).single;
 
-  List<Widget> buildSlivers(BuildContext context) {
+  List<Widget> buildSlivers(BuildContext context) => [
+    for (final sliver in _slivers(context))
+      DesktopTopRow(trailing: 8, child: sliver),
+  ];
+
+  List<Widget> _slivers(BuildContext context) {
     final surface = Theme.of(context).colorScheme.surface;
     // The title dissolves in on the effects spring, and with reduced motion
     // as well.
@@ -300,7 +343,9 @@ class MornyeArtistHeader extends StatelessWidget {
       const AppMotionSpec(Duration(milliseconds: 180), Curves.linear),
     );
     final back = Padding(
-      padding: EdgeInsetsDirectional.only(start: isDesktopPlatform ? 8 : 12),
+      padding: EdgeInsetsDirectional.only(
+        start: isDesktopPlatform ? 8 : mornyeBarDiscInset,
+      ),
       child: Align(
         alignment: AlignmentDirectional.centerStart,
         widthFactor: 1,
@@ -362,20 +407,27 @@ class MornyeArtistHeader extends StatelessWidget {
                   (viewportHeight * 0.82).clamp(420.0, 820.0),
                 )
               : photoHeight + contentHeight;
+          // The songs pass under the bar, which frosts them.
+          Widget frosted(Widget space) => pagesPassUnderBars
+              ? FrostedBarSpace(color: surface, child: space)
+              : space;
           return SliverAppBar(
             pinned: true,
             stretch: !MediaQuery.disableAnimationsOf(context),
             expandedHeight: expandedHeight - MediaQuery.paddingOf(context).top,
-            backgroundColor: surface,
+            backgroundColor: pagesPassUnderBars ? Colors.transparent : surface,
             surfaceTintColor: Colors.transparent,
+            scrolledUnderElevation: 0,
+            systemOverlayStyle: statusIconsOver(surface),
             leadingWidth: 64,
             leading: back,
             actions: toolbarActions.isEmpty
                 ? null
                 : [MornyeActionCapsule(children: toolbarActions)],
             actionsPadding: EdgeInsetsDirectional.only(
-              end: isDesktopPlatform ? 8 : 12,
+              end: isDesktopPlatform ? 8 : mornyeBarEdge,
             ),
+            centerTitle: MornyeTabletScope.underTabsOf(context) ? false : null,
             // The desktop hero already displays the artist's name.
             title: isDesktopPlatform
                 ? null
@@ -386,74 +438,85 @@ class MornyeArtistHeader extends StatelessWidget {
                       opacity: showTitle ? 1 : 0,
                       duration: titleFade.duration,
                       curve: titleFade.curve,
-                      child: Text(
-                        name,
-                        maxLines: 1,
-                        overflow: TextOverflow.ellipsis,
-                        style: const TextStyle(
-                          fontSize: 17,
-                          fontWeight: FontWeight.w600,
+                      child: MornyeTabletScope.besideTabs(
+                        context,
+                        Text(
+                          name,
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                          style: const TextStyle(
+                            fontSize: 17,
+                            fontWeight: FontWeight.w600,
+                          ),
                         ),
                       ),
                     ),
                   ),
-            flexibleSpace: FlexibleSpaceBar(
-              collapseMode: CollapseMode.pin,
-              stretchModes: const [StretchMode.zoomBackground],
-              background: Stack(
-                fit: StackFit.expand,
-                children: [
-                  _ArtistCollapsingArtwork(surface: surface, child: artwork),
-                  Align(
-                    alignment: Alignment.bottomCenter,
-                    child: Padding(
-                      padding: EdgeInsets.fromLTRB(
-                        mornyePageMargin(),
-                        0,
-                        mornyePageMargin(),
-                        32,
-                      ),
-                      child: Column(
-                        mainAxisSize: MainAxisSize.min,
-                        children: [
-                          if (badge != null)
-                            Padding(
-                              padding: const EdgeInsets.only(bottom: 8),
-                              child: badge,
-                            ),
-                          ConstrainedBox(
-                            constraints: BoxConstraints(
-                              maxHeight: identityHeight,
-                            ),
-                            child: _buildIdentity(context),
-                          ),
-                          if (listeners != null) ...[
-                            const SizedBox(height: 7),
-                            Text(
-                              listeners!,
-                              textAlign: TextAlign.center,
-                              style: TextStyle(
-                                fontSize: 13,
-                                color: Colors.white.withValues(alpha: 0.7),
+            flexibleSpace: frosted(
+              FlexibleSpaceBar(
+                collapseMode: CollapseMode.pin,
+                stretchModes: const [StretchMode.zoomBackground],
+                background: Stack(
+                  fit: StackFit.expand,
+                  children: [
+                    _ArtistCollapsingArtwork(surface: surface, child: artwork),
+                    if (desktopOwnTitleBarPlatform)
+                      DesktopWindowButtonShade(color: surface),
+                    Align(
+                      alignment: Alignment.bottomCenter,
+                      child: Padding(
+                        padding: EdgeInsets.fromLTRB(
+                          mornyePageMargin(),
+                          0,
+                          mornyePageMargin(),
+                          32,
+                        ),
+                        child: Column(
+                          mainAxisSize: MainAxisSize.min,
+                          children: [
+                            if (badge != null)
+                              Padding(
+                                padding: const EdgeInsets.only(bottom: 8),
+                                child: badge,
                               ),
-                            ),
-                          ],
-                          if (actions.isNotEmpty) ...[
-                            const SizedBox(height: 16),
-                            SizedBox(
-                              height: 74,
-                              child: Row(
-                                mainAxisAlignment: MainAxisAlignment.center,
-                                spacing: 24,
-                                children: actions,
+                            ConstrainedBox(
+                              constraints: BoxConstraints(
+                                maxHeight: identityHeight,
                               ),
+                              child: _buildIdentity(context),
                             ),
+                            if (listeners != null) ...[
+                              const SizedBox(height: 7),
+                              Text(
+                                listeners!,
+                                textAlign: TextAlign.center,
+                                style: TextStyle(
+                                  fontSize: 13,
+                                  color: Colors.white.withValues(alpha: 0.7),
+                                ),
+                              ),
+                            ],
+                            if (actions.isNotEmpty) ...[
+                              const SizedBox(height: 16),
+                              SizedBox(
+                                height: 74,
+                                // Apart from the toolbar, which they scroll
+                                // under and fade out behind.
+                                child: _SharedBackdrop(
+                                  child: Row(
+                                    mainAxisAlignment: MainAxisAlignment.center,
+                                    spacing: 24,
+                                    children: actions,
+                                  ),
+                                ),
+                              ),
+                            ],
                           ],
-                        ],
+                        ),
                       ),
                     ),
-                  ),
-                ],
+                  ],
+                ),
               ),
             ),
           );
@@ -487,7 +550,10 @@ class MornyeArtistHeader extends StatelessWidget {
       excludeSemantics: true,
       child: Image(
         image: ResizeImage(
-          cachedCoverImageProvider(logo),
+          cachedCoverImageProvider(
+            logo,
+            width: (logoSize.width * pixelRatio).ceil(),
+          ),
           width: (logoSize.width * pixelRatio).ceil(),
           height: (logoSize.height * pixelRatio).ceil(),
           policy: ResizeImagePolicy.fit,

@@ -10,6 +10,7 @@ import 'package:mornye/models/download_item.dart';
 import 'package:mornye/models/settings.dart';
 import 'package:mornye/models/track.dart';
 import 'package:mornye/providers/download_queue_provider.dart';
+import 'package:mornye/providers/extension_provider.dart';
 import 'package:mornye/providers/local_library_provider.dart';
 import 'package:mornye/providers/settings_provider.dart';
 import 'package:mornye/services/library_database.dart';
@@ -74,11 +75,27 @@ class _Library extends LocalLibraryNotifier {
   LocalLibraryState build() => LocalLibraryState(isLoading: true);
 }
 
+class _Extensions extends ExtensionNotifier {
+  @override
+  ExtensionState build() => ExtensionState(
+    extensions: [
+      for (final id in ['example-other', 'example-provider'])
+        Extension.fromJson({
+          'id': id,
+          'enabled': true,
+          'has_download_provider': true,
+        }),
+    ],
+    providerPriority: const ['example-provider', 'example-other'],
+  );
+}
+
 class _Queue extends DownloadQueueNotifier {
   _Queue([this.items = const []]);
 
   final List<DownloadItem> items;
   final added = <Track>[];
+  final services = <String>[];
   final playlists = <String?>[];
 
   @override
@@ -94,6 +111,7 @@ class _Queue extends DownloadQueueNotifier {
     List<int?>? playlistPositions,
   }) {
     added.addAll(tracks);
+    services.add(service);
     playlists.add(playlistName);
   }
 }
@@ -161,6 +179,24 @@ void main() {
       }
     },
   );
+  testWidgets('bulk download replaces a missing default using priority', (
+    tester,
+  ) async {
+    final queue = _Queue();
+    await _pump(
+      tester,
+      database: _Database(),
+      queue: queue,
+      settings: const AppSettings(
+        defaultService: 'example-gone',
+        askQualityBeforeDownload: false,
+      ),
+    );
+    await tester.tap(find.text('Download All'));
+    await tester.pumpAndSettle();
+    expect(queue.services, ['example-provider']);
+  });
+
   for (final showIndicator in [false, true]) {
     testWidgets(
       'bulk download checks persisted local files with indicator=$showIndicator',
@@ -209,7 +245,7 @@ void main() {
     await tester.pumpAndSettle();
     expect(queue.added, isEmpty);
     expect(
-      find.text('All 2 tracks are already downloaded or queued'),
+      find.text('All 2 songs are already downloaded or queued'),
       findsOneWidget,
     );
     expect(tester.takeException(), isNull);
@@ -229,7 +265,7 @@ void main() {
       await tester.pumpAndSettle();
       expect(queue.added, isEmpty);
       expect(
-        find.text('All 3 tracks are already downloaded or queued'),
+        find.text('All 3 songs are already downloaded or queued'),
         findsOneWidget,
       );
     },
@@ -316,7 +352,7 @@ void main() {
         await tester.pumpAndSettle();
         expect(queue.added, isEmpty);
         expect(
-          find.text('This track is already downloaded or queued'),
+          find.text('This song is already downloaded or queued'),
           findsOneWidget,
         );
       });
@@ -450,6 +486,89 @@ void main() {
       expect(await matches(tester, _FailingDatabase()), isEmpty);
     });
   });
+
+  group('a whole list', () {
+    Future<List<Completer<void>>> tapped(
+      WidgetTester tester,
+      AppSettings settings,
+    ) async {
+      final started = <Completer<void>>[];
+      await tester.pumpWidget(
+        ProviderScope(
+          overrides: [
+            settingsProvider.overrideWith(
+              () => FixedSettingsNotifier(settings),
+            ),
+          ],
+          child: MaterialApp(
+            locale: const Locale('en'),
+            localizationsDelegates: AppLocalizations.localizationsDelegates,
+            supportedLocales: AppLocalizations.supportedLocales,
+            home: Scaffold(
+              body: Consumer(
+                builder: (context, ref, _) => TextButton(
+                  onPressed: () => confirmDownloadAll(context, ref, 20, () {
+                    started.add(Completer<void>());
+                    return started.last.future;
+                  }),
+                  child: const Text('Take all'),
+                ),
+              ),
+            ),
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('Take all'));
+      await tester.pumpAndSettle();
+      return started;
+    }
+
+    for (final settings in const [
+      AppSettings(askQualityBeforeDownload: true),
+      AppSettings(askQualityBeforeDownload: false, allowQualityVariants: true),
+    ]) {
+      testWidgets('needs no question where the picker follows: '
+          '${settings.allowQualityVariants}', (tester) async {
+        final started = await tapped(tester, settings);
+        expect(find.text('Download 20 songs?'), findsNothing);
+        expect(started, hasLength(1));
+
+        // The picker is still on its way.
+        await tester.tap(find.text('Take all'));
+        await tester.pumpAndSettle();
+        expect(started, hasLength(1));
+
+        started.single.complete();
+        await tester.pumpAndSettle();
+        await tester.tap(find.text('Take all'));
+        await tester.pumpAndSettle();
+        expect(started, hasLength(2));
+        started.last.complete();
+        await tester.pumpAndSettle();
+      });
+    }
+
+    testWidgets('is asked for where it downloads at once', (tester) async {
+      final started = await tapped(
+        tester,
+        const AppSettings(askQualityBeforeDownload: false),
+      );
+      expect(find.text('Download 20 songs?'), findsOneWidget);
+      expect(started, isEmpty);
+      await tester.tap(find.text('Cancel'));
+      await tester.pumpAndSettle();
+      expect(started, isEmpty);
+
+      await tester.tap(find.text('Take all'));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('Download'));
+      await tester.pumpAndSettle();
+      expect(started, hasLength(1));
+      started.single.complete();
+      await tester.pumpAndSettle();
+    });
+  });
 }
 
 class _FailingDatabase extends Fake implements LibraryDatabase {
@@ -478,6 +597,7 @@ Future<void> _pump(
     ProviderScope(
       overrides: [
         settingsProvider.overrideWith(() => FixedSettingsNotifier(settings)),
+        extensionProvider.overrideWith(_Extensions.new),
         localLibraryProvider.overrideWith(() => _Library(database)),
         downloadQueueProvider.overrideWith(() => queue),
         downloadHistoryBatchExistsProvider.overrideWith((ref, request) async {
@@ -502,7 +622,6 @@ Future<void> _pump(
                 artistNameForPicker: 'Example playlist',
                 matchAlbum: matchAlbum,
                 playlistName: 'Example playlist',
-                resolveDefaultService: false,
               ),
               child: const Text('Download All'),
             ),

@@ -13,13 +13,18 @@ import 'package:mornye/widgets/app_icon.dart';
 import 'package:mornye/widgets/app_slider.dart';
 import 'package:mornye/widgets/desktop/desktop_volume_scroll.dart';
 import 'package:mornye/widgets/mornye_player_slider.dart';
+import 'package:mornye/widgets/motion/glyph_swap.dart';
 import 'package:mornye/utils/logger.dart';
 import 'package:mornye/utils/loud_volume_guard.dart';
 import 'package:mornye/services/music_playback_deck.dart';
+import 'package:mornye/services/playback_output_volume.dart';
+import 'package:mornye/services/cast_output.dart';
+import 'package:mornye/widgets/playback_route_label.dart'
+    show wirelessOutputNameProvider;
 
 export 'package:mornye/providers/system_volume_provider.dart';
 
-/// System (or USB hardware) volume slider for the player and USB settings.
+/// Volume slider for the player and USB settings.
 /// Mornye draws its glass slider between speaker glyphs; Material draws the
 /// expressive slider between volume icons.
 class PlayerVolumeControl extends ConsumerStatefulWidget {
@@ -29,13 +34,22 @@ class PlayerVolumeControl extends ConsumerStatefulWidget {
     this.compact = false,
     this.trackOnly = false,
     this.levelBelow = false,
+    this.upright = false,
+    this.dac,
   });
+
+  /// The settings page targets only its DAC, even while another device
+  /// plays or before a song opens the USB output.
+  final ({UsbVolumeState level, Future<void> Function(double) write})? dac;
+
+  /// Material only: stands and fills from the bottom, in a tall box.
+  final bool upright;
 
   /// Mornye only: the tint of the slider and glyphs over the player artwork.
   final Color foreground;
 
-  /// Mornye only: the desktop player's small capsule, with the slider and
-  /// one loud speaker glyph after it.
+  /// The desktop player's small form, with one speaker glyph: after the
+  /// slider in the Mornye capsule, before it in the Material island.
   final bool compact;
 
   /// Mornye only: the player bar's volume pill, a bare track; the pill's
@@ -58,12 +72,66 @@ class _PlayerVolumeControlState extends ConsumerState<PlayerVolumeControl> {
   bool _writing = false;
   final _loud = LoudVolumeGuard();
 
+  /// How a finger holds the Mornye track, for the speakers beside it.
+  final _touch = ValueNotifier(MornyePlayerSlider.restingTouch);
+
+  /// The value a touch on the Mornye bar began with, until it moves away.
+  double? _resting;
+
   /// The volume the platform last reported, kept by [build].
   double? _volume;
+  Object? _gestureRoute;
+
+  @override
+  void dispose() {
+    _touch.dispose();
+    super.dispose();
+  }
+
+  Object get _route {
+    if (widget.dac case final control?) {
+      final level = control.level;
+      return (level.deviceId, level.token, level.software);
+    }
+    final remote = ref.read(soundsBesideRemoteProvider)
+        ? null
+        : ref.read(activeRemotePlaybackProvider);
+    return remote ??
+        (
+          usbHardwareVolume.value?.token,
+          usbHardwareVolume.value?.software,
+          useFineVolume,
+          usbAudioStatus.value.device,
+          CastOutput.instance.deviceId,
+          fineVolumeAvailable
+              ? ref.read(wirelessOutputNameProvider).value
+              : null,
+        );
+  }
 
   void _startGesture() {
     _dragging = true;
+    _gestureRoute = _route;
     _loud.startGesture();
+  }
+
+  void _changeStart(double value) {
+    _startGesture();
+    _resting = value;
+  }
+
+  /// The slider first repeats the value it has, which is not a change.
+  void _change(double value) {
+    if (value == _resting) return;
+    _resting = null;
+    _request(value);
+  }
+
+  /// Ends a touch that leaves the volume where it is.
+  void _letGo() {
+    if (!_dragging) return;
+    _dragging = false;
+    if (!_writing && mounted) setState(() => _preview = null);
   }
 
   /// A change made on the bar, including one it sends to a paired device.
@@ -71,6 +139,19 @@ class _PlayerVolumeControlState extends ConsumerState<PlayerVolumeControl> {
   /// asks. Volume buttons and commands from a paired device never come
   /// through here.
   void _request(double value) {
+    if (_gestureRoute != null && _gestureRoute != _route) return;
+    final remote =
+        widget.dac == null &&
+        !ref.read(soundsBesideRemoteProvider) &&
+        ref.read(activeRemotePlaybackProvider) != null;
+    final usb = widget.dac?.level ?? usbHardwareVolume.value;
+    if (!remote) {
+      if (usb != null) {
+        value = usb.snap(value);
+      } else if (useFineVolume) {
+        value = (value * 100).round() / 100;
+      }
+    }
     final settings = ref.read(settingsProvider);
     final level = settings.confirmLoudVolume
         ? settings.loudVolumeLevel / 100
@@ -80,7 +161,11 @@ class _PlayerVolumeControlState extends ConsumerState<PlayerVolumeControl> {
       to: value,
       level: level,
     );
-    _setVolume(step.value);
+    final intervals = remote ? null : usb?.intervals;
+    final limited = step.value < value && intervals != null
+        ? (step.value * intervals).floor() / intervals
+        : step.value;
+    _setVolume(limited);
     if (step.ask) unawaited(_confirmLoud(level!));
   }
 
@@ -97,6 +182,7 @@ class _PlayerVolumeControlState extends ConsumerState<PlayerVolumeControl> {
   }
 
   Future<void> _confirmLoud(double level) async {
+    final route = _route;
     final l10n = context.l10n;
     final confirmed = await showAppConfirmDialog(
       context,
@@ -107,7 +193,7 @@ class _PlayerVolumeControlState extends ConsumerState<PlayerVolumeControl> {
       filled: false,
     );
     final target = _loud.answer(confirmed: confirmed);
-    if (target != null && mounted) _setVolume(target);
+    if (target != null && mounted && route == _route) _setVolume(target);
   }
 
   void _setVolume(double value) {
@@ -121,15 +207,19 @@ class _PlayerVolumeControlState extends ConsumerState<PlayerVolumeControl> {
     final remote = ref.read(soundsBesideRemoteProvider)
         ? null
         : ref.read(activeRemotePlaybackProvider);
-    final write = remote == null
-        ? ref.read(systemVolumeWriterProvider)
-        : remote.setVolume;
-    final usbToken = usbHardwareVolume.value?.token;
+    final Future<void> Function(double) write =
+        widget.dac?.write ??
+        remote?.setVolume ??
+        (useFineVolume
+            ? (double value) =>
+                  FinePlayerVolume.instance.setPercent((value * 100).round())
+            : ref.read(systemVolumeWriterProvider));
+    final route = _route;
     try {
       // Send changes during the gesture. If the platform is still processing
       // a write, keep only the newest value instead of queuing stale positions.
       while (mounted && _pendingVolume != null) {
-        if (usbHardwareVolume.value?.token != usbToken) {
+        if (_route != route) {
           _pendingVolume = null;
           break;
         }
@@ -138,7 +228,7 @@ class _PlayerVolumeControlState extends ConsumerState<PlayerVolumeControl> {
         try {
           await write(value);
         } catch (error) {
-          AppLogger('PlayerVolume').w('Could not set system volume: $error');
+          AppLogger('PlayerVolume').w('Could not set volume: $error');
         }
       }
     } finally {
@@ -149,27 +239,53 @@ class _PlayerVolumeControlState extends ConsumerState<PlayerVolumeControl> {
 
   @override
   Widget build(BuildContext context) {
+    if (widget.dac == null && fineVolumeAvailable) {
+      ref.watch(wirelessOutputNameProvider);
+    }
     // While another device plays in this one's place, the slider sets its
     // volume. While this one sounds too, it sets this one's.
     final remote =
+        widget.dac == null &&
         ref.watch(activeRemotePlaybackProvider) != null &&
         !ref.watch(soundsBesideRemoteProvider);
     final usb = remote
         ? null
-        : ref.watch(usbVolumeProvider).value ?? usbHardwareVolume.value;
+        : widget.dac?.level ??
+              ref.watch(usbVolumeProvider).value ??
+              usbHardwareVolume.value;
+    final fine = !remote && usb == null && fineVolumeAvailable
+        ? ref.watch(fineVolumeProvider).value
+        : null;
     final volume = remote
         ? ref.watch(activeRemoteVolumeProvider).value
+        : fine != null
+        ? fine / 100
         : usb == null
         ? ref.watch(systemVolumeProvider).value
         : usb.available
         ? usb.fraction
         : null;
     _volume = volume;
-    final value = (_preview ?? volume ?? 0).clamp(0.0, 1.0);
-    String percentage(double volume) => '${(volume * 100).round()}%';
+    final value =
+        ((_gestureRoute == null || _gestureRoute == _route ? _preview : null) ??
+                volume ??
+                0)
+            .clamp(0.0, 1.0);
+    final delta = usb?.intervals != null
+        ? 1 / usb!.intervals!
+        : fine != null
+        ? 0.01
+        : 0.05;
+    String percentage(double volume) => usb == null
+        ? '${(volume * 100).round()}%'
+        : usb.dbLabel(usb.minDb + usb.snap(volume) * (usb.maxDb - usb.minDb));
     final control = Semantics(
       label: usb == null
-          ? context.l10n.nowPlayingVolume
+          ? fine == null
+                ? context.l10n.nowPlayingVolume
+                : context.l10n.precisePlayerVolume
+          : usb.software
+          ? context.l10n.usbSoftwareVolume
           : context.l10n.usbHardwareVolume,
       slider: true,
       enabled: volume != null,
@@ -177,25 +293,27 @@ class _PlayerVolumeControlState extends ConsumerState<PlayerVolumeControl> {
       value: volume == null ? null : percentage(value),
       increasedValue: volume == null
           ? null
-          : percentage((value + 0.05).clamp(0, 1)),
+          : percentage((value + delta).clamp(0, 1)),
       decreasedValue: volume == null
           ? null
-          : percentage((value - 0.05).clamp(0, 1)),
+          : percentage((value - delta).clamp(0, 1)),
       onIncrease: volume == null
           ? null
           : () {
               _loud.startGesture();
-              _request((value + 0.05).clamp(0, 1));
+              _gestureRoute = _route;
+              _request((value + delta).clamp(0, 1));
             },
       onDecrease: volume == null
           ? null
           : () {
               _loud.startGesture();
-              _request((value - 0.05).clamp(0, 1));
+              _gestureRoute = _route;
+              _request((value - delta).clamp(0, 1));
             },
       child: Padding(
         // The compact track starts 12 pt in; the speaker ends 12.5 pt in.
-        padding: widget.trackOnly
+        padding: widget.trackOnly || (widget.compact && !context.isMornye)
             ? EdgeInsets.zero
             : widget.compact
             ? const EdgeInsetsDirectional.fromSTEB(12, 0, 12.5, 0)
@@ -213,24 +331,30 @@ class _PlayerVolumeControlState extends ConsumerState<PlayerVolumeControl> {
                 // An 8 pt white track with no knob, as the reference app's
                 // player bar pill; muted, the whole track is dim.
                 child: MornyePlayerSlider(
+                  label: fine != null || usb != null ? percentage(value) : null,
                   value: value,
                   height: 24,
                   inset: 0,
                   trackHeight: 8,
                   activeColor: widget.foreground,
                   inactiveColor: widget.foreground.withValues(alpha: 0.33),
-                  onChangeStart: (_) => _startGesture(),
-                  onChanged: _request,
+                  onChangeStart: _changeStart,
+                  onChanged: _change,
                   onChangeEnd: _changeEnd,
+                  onChangeCancel: _letGo,
                 ),
               )
             : Row(
                 children: [
                   if (!widget.compact) ...[
-                    Icon(
-                      CupertinoIcons.speaker_fill,
-                      size: 16,
-                      color: widget.foreground.withValues(alpha: 0.54),
+                    _VolumeSpeaker(
+                      touch: _touch,
+                      left: Directionality.of(context) == TextDirection.ltr,
+                      icon: Icon(
+                        CupertinoIcons.speaker_fill,
+                        size: 16,
+                        color: widget.foreground,
+                      ),
                     ),
                     const SizedBox(width: 10),
                   ],
@@ -243,6 +367,9 @@ class _PlayerVolumeControlState extends ConsumerState<PlayerVolumeControl> {
                           // Compact: the capsule's 35 pt, a 6 pt track and a
                           // 24 by 13 pt white knob, as the reference app's.
                           child: MornyePlayerSlider(
+                            label: fine != null || usb != null
+                                ? percentage(value)
+                                : null,
                             value: value,
                             height: widget.compact ? 35 : 44,
                             inset: widget.compact
@@ -255,27 +382,42 @@ class _PlayerVolumeControlState extends ConsumerState<PlayerVolumeControl> {
                             inactiveColor: widget.foreground.withValues(
                               alpha: 0.12,
                             ),
-                            onChangeStart: (_) => _startGesture(),
-                            onChanged: _request,
+                            touch: _touch,
+                            onChangeStart: _changeStart,
+                            onChanged: _change,
                             onChangeEnd: _changeEnd,
+                            onChangeCancel: _letGo,
                           ),
                         ),
                       ),
                     ),
                   ),
                   SizedBox(width: widget.compact ? 13 : 10),
-                  Icon(
-                    CupertinoIcons.speaker_3_fill,
-                    size: widget.compact ? 22 : 16,
-                    color: widget.foreground.withValues(
-                      alpha: widget.compact ? 0.9 : 0.54,
+                  if (widget.compact)
+                    Icon(
+                      CupertinoIcons.speaker_3_fill,
+                      size: 22,
+                      color: widget.foreground.withValues(alpha: 0.9),
+                    )
+                  else
+                    _VolumeSpeaker(
+                      touch: _touch,
+                      left: Directionality.of(context) == TextDirection.rtl,
+                      icon: Icon(
+                        CupertinoIcons.speaker_3_fill,
+                        size: 16,
+                        color: widget.foreground,
+                      ),
                     ),
-                  ),
                 ],
               ),
       ),
     );
-    return DesktopVolumeScroll(child: control);
+    return DesktopVolumeScroll(
+      child: widget.upright && !context.isMornye
+          ? RotatedBox(quarterTurns: 3, child: control)
+          : control,
+    );
   }
 
   /// The expressive slider has no drag-start callback, so the pointer marks
@@ -288,18 +430,21 @@ class _PlayerVolumeControlState extends ConsumerState<PlayerVolumeControl> {
     required String level,
   }) {
     final colors = Theme.of(context).colorScheme;
-    void release() {
-      if (!_dragging) return;
-      _dragging = false;
-      if (!_writing && mounted) setState(() => _preview = null);
-    }
-
     return Row(
       children: [
-        AppIcon(
-          value <= 0 ? Icons.volume_mute_rounded : Icons.volume_down_rounded,
-          size: 20,
-          color: colors.onSurfaceVariant,
+        // The speaker pops to muted and back as the level reaches zero.
+        RotatedBox(
+          quarterTurns: widget.upright ? 1 : 0,
+          child: GlyphSwap(
+            value: value <= 0,
+            child: AppIcon(
+              value <= 0
+                  ? Icons.volume_mute_rounded
+                  : Icons.volume_down_rounded,
+              size: 20,
+              color: colors.onSurfaceVariant,
+            ),
+          ),
         ),
         const SizedBox(width: 8),
         Expanded(
@@ -309,15 +454,16 @@ class _PlayerVolumeControlState extends ConsumerState<PlayerVolumeControl> {
               opacity: enabled ? 1 : 0.4,
               child: Listener(
                 onPointerDown: (_) => _startGesture(),
-                onPointerUp: (_) => release(),
-                onPointerCancel: (_) => release(),
+                onPointerUp: (_) => _letGo(),
+                onPointerCancel: (_) => _letGo(),
                 child: AppSlider(
                   // As thin as the seek bar above it, with a shorter handle,
                   // so volume stays secondary to it.
                   trackThickness: 4,
                   thumbLength: 20,
                   value: value,
-                  label: level,
+                  // A bubble would lie on its side beside a standing one.
+                  label: widget.upright ? null : level,
                   valueIndicatorBelow: widget.levelBelow,
                   onChanged: enabled ? _request : null,
                   onChangeEnd: _end,
@@ -326,13 +472,42 @@ class _PlayerVolumeControlState extends ConsumerState<PlayerVolumeControl> {
             ),
           ),
         ),
-        const SizedBox(width: 8),
-        AppIcon(
-          Icons.volume_up_rounded,
-          size: 20,
-          color: colors.onSurfaceVariant,
-        ),
+        if (!widget.compact) ...[
+          const SizedBox(width: 8),
+          AppIcon(
+            Icons.volume_up_rounded,
+            size: 20,
+            color: colors.onSurfaceVariant,
+          ),
+        ],
       ],
     );
   }
+}
+
+/// A speaker at the [left] or right end of the Mornye volume track. It
+/// brightens with the held track and moves aside when its end is pulled.
+class _VolumeSpeaker extends StatelessWidget {
+  const _VolumeSpeaker({
+    required this.touch,
+    required this.left,
+    required this.icon,
+  });
+
+  final ValueNotifier<MornyeSliderTouch> touch;
+  final bool left;
+  final Widget icon;
+
+  @override
+  Widget build(BuildContext context) => ValueListenableBuilder(
+    valueListenable: touch,
+    child: icon,
+    builder: (context, touch, icon) {
+      final (:held, :pull) = touch;
+      return Transform.translate(
+        offset: Offset(left == pull < 0 ? pull : 0, 0),
+        child: Opacity(opacity: 0.54 + 0.46 * held.clamp(0, 1), child: icon),
+      );
+    },
+  );
 }

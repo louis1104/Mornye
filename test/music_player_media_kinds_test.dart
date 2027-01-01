@@ -1,7 +1,10 @@
+import 'dart:async';
+
 import 'package:audio_service/audio_service.dart';
 import 'package:flutter/foundation.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:mornye/models/settings.dart';
+import 'package:mornye/providers/music_player_provider.dart';
 import 'package:mornye/services/app_state_database.dart';
 import 'package:mornye/services/autoplay_history.dart';
 import 'package:mornye/services/autoplay_personalization.dart';
@@ -11,6 +14,8 @@ import 'package:mornye/services/media_kind.dart';
 import 'package:mornye/services/media_progress.dart';
 import 'package:mornye/services/music_player_service.dart';
 import 'package:mornye/services/playback_deck.dart';
+import 'package:mornye/services/remote_playback.dart';
+import 'package:mornye/services/song_tempo_store.dart';
 import 'package:mornye/services/stream_gateway.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 import 'package:sqflite_common_ffi/sqflite_ffi.dart';
@@ -38,6 +43,8 @@ class _Gateway implements StreamGateway {
   @override
   ValueListenable<LiveStreamInfo?> get live => info;
 }
+
+class _OtherDevice extends Fake implements RemotePlayback {}
 
 /// Keeps every saved queue; nothing reaches a database.
 class _Sessions extends Fake implements AppStateDatabase {
@@ -164,6 +171,7 @@ void main() {
   late Database database;
   late MediaProgressStore progress;
   late MediaChapters chapters;
+  late SongTempoStore songTempos;
   late MusicPlayerRuntime runtime;
   late MusicPlayerHandler handler;
   late FakeAutoMixAnalyzer analyzer;
@@ -183,6 +191,7 @@ void main() {
     learning = _Learning();
     recorder = _Recorder();
     chapters = MediaChapters();
+    songTempos = SongTempoStore(read: () async => null, write: (_) async {});
     analyzer = FakeAutoMixAnalyzer();
     autoplayLoads = 0;
     time.zone.run(() {
@@ -201,6 +210,7 @@ void main() {
         dependencies: PlaybackDependencies(
           streamGateway: gateway,
           progressStore: progress,
+          songTempoStore: songTempos,
           chapters: chapters,
           sessionDatabase: sessions,
           recorder: recorder,
@@ -439,6 +449,58 @@ void main() {
       expect((await stored())!.finished, isFalse);
     });
 
+    MusicPlayerController controller() =>
+        MusicPlayerController(runtime: runtime);
+
+    kindTest('keeps a mark made by hand while it is loaded', () async {
+      await handler.setQueueAndPlay([_episode], initialPosition: _minute * 20);
+      await until(() => position() == (_minute * 20).inMilliseconds);
+      await until(() => handler.mediaItem.value?.duration == _minute * 60);
+      await handler.pause();
+      await controller().followMark({_episode.id}, finished: true);
+      expect(position(), (_minute * 60).inMilliseconds);
+      // Leaving it saves its place once more.
+      await handler.setQueueAndPlay([_song]);
+      await until(() => source() == _song.source);
+      await eventually(() async => (await stored())?.finished ?? false);
+
+      await handler.setQueueAndPlay([_episode], initialPosition: _minute * 20);
+      await until(() => position() == (_minute * 20).inMilliseconds);
+      await handler.pause();
+      await controller().followMark({_episode.id}, finished: false);
+      expect(position(), 0);
+      // Another item stays where it is.
+      await handler.seek(_minute * 5);
+      await controller().followMark({_song.id}, finished: true);
+      expect(position(), (_minute * 5).inMilliseconds);
+    });
+
+    kindTest('starts over with Previous before a restored one plays', () async {
+      await progress.save(
+        mediaId: _episode.id,
+        kind: MediaKind.episode,
+        collectionId: _episode.collectionId!,
+        position: _minute * 20,
+        duration: _minute * 60,
+      );
+      await handler.restoreSession(
+        items: [_episode],
+        index: 0,
+        position: Duration.zero,
+        shuffle: false,
+      );
+      await handler.skipToPrevious();
+      expect(handler.playbackState.value.position, Duration.zero);
+      await eventually(
+        () async => (await stored())?.position == Duration.zero,
+        reason: 'the start saved',
+      );
+      await handler.play();
+      await until(() => native.playing.contains('music-player'));
+      await Future<void>.delayed(const Duration(seconds: 2));
+      expect(position() ?? 0, lessThan(_minute.inMilliseconds));
+    });
+
     kindTest('starts at a given zero instead of resuming', () async {
       await progress.save(
         mediaId: _episode.id,
@@ -541,6 +603,169 @@ void main() {
       await handler.setQueueAndPlay([_song], initialPosition: _minute);
       await until(() => position() == _minute.inMilliseconds);
     });
+
+    kindTest('Next on the last one starts over with Repeat all', () async {
+      const other = PlayableMedia(
+        id: 'other',
+        source: '/music/other.flac',
+        title: 'Other',
+        artist: 'Artist',
+      );
+      await handler.setQueueAndPlay([_song, other], initialIndex: 1);
+      await until(() => source() == other.source);
+      // Without Repeat all it stays, and says that nothing follows.
+      final ends = queueEndReached.value;
+      await handler.skipToNext();
+      expect(handler.playbackState.value.queueIndex, 1);
+      expect(queueEndReached.value, ends + 1);
+      await handler.setRepeatMode(AudioServiceRepeatMode.one);
+      await handler.skipToNext();
+      expect(handler.playbackState.value.queueIndex, 1);
+      expect(queueEndReached.value, ends + 2);
+
+      await handler.setRepeatMode(AudioServiceRepeatMode.all);
+      await handler.skipToNext();
+      await until(() => source() == _song.source);
+      await handler.skipToNext();
+      expect(queueEndReached.value, ends + 2);
+      await until(() => source() == other.source);
+      await handler.skipToNext();
+      await until(() => source() == _song.source);
+
+      await handler.setShuffleMode(AudioServiceShuffleMode.all);
+      await handler.skipToNext();
+      await handler.skipToNext();
+      await until(() => handler.playbackState.value.queueIndex == 0);
+    });
+
+    kindTest(
+      'plays at its own speed and pitch, the next at the app\'s',
+      () async {
+        const other = PlayableMedia(
+          id: 'other',
+          source: '/music/other.flac',
+          title: 'Other',
+          artist: 'Artist',
+        );
+        const own = SongTempo(speed: 1.5, keepPitch: false, pitch: 2);
+        await songTempos.save(SongTempoStore.keyFor(_song), own);
+        await progress.setSpeed(_book, 1.75);
+        await handler.setQueueAndPlay([_song, other, _bookPart(0), _episode]);
+        await until(() => native.playing.contains('music-player'));
+        expect(handler.songTempo.value, own);
+        expect(playbackSpeed.value, 1.5);
+        expect(
+          playbackPitch.value,
+          const PlaybackPitch(semitones: 2, followsRate: true),
+        );
+
+        // A song without its own values plays at the settings.
+        await handler.skipToNext();
+        await until(() => source() == other.source);
+        expect(handler.songTempo.value, isNull);
+        expect(playbackSpeed.value, 1.25);
+        expect(playbackPitch.value, PlaybackPitch.none);
+
+        // Remembering applies at once, and changes follow.
+        await handler.setSongTempo(const SongTempo(speed: 0.75));
+        expect(playbackSpeed.value, 0.75);
+        expect(songTempos.tempoFor(SongTempoStore.keyFor(other))?.speed, 0.75);
+        await handler.setSongTempo(const SongTempo(speed: 0.75, pitch: -1));
+        expect(playbackPitch.value, const PlaybackPitch(semitones: -1));
+        // Forgetting returns to the settings.
+        await handler.setSongTempo(null);
+        expect(songTempos.tempoFor(SongTempoStore.keyFor(other)), isNull);
+        expect(playbackSpeed.value, 1.25);
+        expect(playbackPitch.value, PlaybackPitch.none);
+
+        // A book keeps its own speed and voices their pitch; a song's values
+        // never reach it, and the song API leaves it alone.
+        await handler.skipToQueueItem(2);
+        await until(() => source() == _bookPart(0).source);
+        await until(
+          () => playbackSpeed.value == 1.75,
+          reason: 'the book speed',
+        );
+        expect(handler.songTempo.value, isNull);
+        expect(playbackPitch.value, PlaybackPitch.none);
+        await handler.setSongTempo(const SongTempo(speed: 0.5));
+        expect(playbackSpeed.value, 1.75);
+
+        // A show without a speed of its own plays at the app's speed.
+        await handler.skipToQueueItem(3);
+        await until(() => source() == _episode.source);
+        await until(() => playbackSpeed.value == 1.25, reason: 'the app speed');
+        expect(handler.songTempo.value, isNull);
+
+        // Back to the remembered song, which starts at its own values.
+        await handler.skipToQueueItem(0);
+        await until(() => source() == _song.source);
+        expect(playbackSpeed.value, 1.5);
+        expect(
+          playbackPitch.value,
+          const PlaybackPitch(semitones: 2, followsRate: true),
+        );
+      },
+    );
+
+    kindTest('Play together sets its values aside until it ends', () async {
+      const own = SongTempo(speed: 1.5, pitch: 2);
+      await songTempos.save(SongTempoStore.keyFor(_song), own);
+      await handler.setQueueAndPlay([_song]);
+      await until(() => native.playing.contains('music-player'));
+      expect(playbackSpeed.value, 1.5);
+
+      runtime.overrideSettings((s) => s.copyWith(playbackSpeed: 1));
+      expect(playbackSpeed.value, 1);
+      expect(playbackPitch.value, PlaybackPitch.none);
+      runtime.overrideSettings(null);
+      expect(playbackSpeed.value, 1.5);
+      expect(playbackPitch.value, const PlaybackPitch(semitones: 2));
+    });
+
+    kindTest(
+      'values that finish loading late reach the playing song',
+      () async {
+        final stored = Completer<String?>();
+        await handler.dispose();
+        await runtime.dispose();
+        songTempos = SongTempoStore(
+          read: () => stored.future,
+          write: (_) async {},
+        );
+        time.zone.run(() {
+          runtime = MusicPlayerRuntime(
+            settings: runtime.settings,
+            dependencies: PlaybackDependencies(
+              streamGateway: gateway,
+              progressStore: progress,
+              songTempoStore: songTempos,
+              chapters: chapters,
+              sessionDatabase: sessions,
+              recorder: recorder,
+              createPersonalization: _Learning.new,
+            ),
+          );
+          runtime.configure(runtime.settings);
+          handler = MusicPlayerHandler(
+            runtime: runtime,
+            autoMixAnalyzer: analyzer,
+            autoplayHistory: AutoplayHistory(
+              read: () async => null,
+              write: (_) async {},
+            ),
+          );
+        });
+        await handler.setQueueAndPlay([_song]);
+        await until(() => native.playing.contains('music-player'));
+        expect(playbackSpeed.value, 1.25);
+        stored.complete(
+          '{"${SongTempoStore.keyFor(_song)}":{"s":0.5,"k":true,"p":0}}',
+        );
+        await until(() => playbackSpeed.value == 0.5, reason: 'the late speed');
+        expect(handler.songTempo.value, const SongTempo(speed: 0.5));
+      },
+    );
   });
 
   group('music features', () {
@@ -590,6 +815,57 @@ void main() {
 
     setUp(() {
       chapters.register(MediaKind.book, (_) async => chapterList);
+    });
+
+    kindTest('plays its files in order with shuffle on', () async {
+      await handler.setShuffleMode(AudioServiceShuffleMode.all);
+      final parts = [for (var part = 0; part < 12; part++) _bookPart(part)];
+      await handler.setQueueAndPlay(parts, initialIndex: 3);
+      await until(() => handler.currentChapters.value.length == 3);
+      expect(
+        [for (final item in handler.queue.value) item.id],
+        [for (final part in parts) part.id],
+      );
+      expect(handler.playbackState.value.queueIndex, 3);
+
+      await handler.skipToPrevious();
+      await until(() => handler.mediaItem.value?.id == _bookPart(2).id);
+
+      // Repeat all left on for songs does not begin the book again.
+      await handler.setRepeatMode(AudioServiceRepeatMode.all);
+      await handler.skipToQueueItem(11);
+      await until(() => handler.currentChapters.value.length == 3);
+      await handler.seek(const Duration(seconds: 25));
+      await handler.skipToNext();
+      expect(handler.mediaItem.value?.id, _bookPart(11).id);
+    });
+
+    kindTest('stops when it is marked finished while it plays', () async {
+      native.durations[_bookPart(0).source] = 60 * 60000;
+      await handler.setQueueAndPlay([_bookPart(0), _bookPart(1)]);
+      await until(() => native.playing.contains('music-player'));
+      await until(() => handler.mediaItem.value?.duration == _minute * 60);
+      await MusicPlayerController(runtime: runtime).followMark(
+        {_bookPart(0).id, _bookPart(1).id},
+        finished: true,
+        pause: true,
+      );
+      expect(handler.playbackState.value.playing, isFalse);
+      expect(handler.mediaItem.value?.id, _bookPart(0).id);
+    });
+
+    kindTest('pauses before the computer sleeps, not another device', () async {
+      native.durations[_bookPart(0).source] = 60 * 60000;
+      await handler.setQueueAndPlay([_bookPart(0)]);
+      await until(() => native.playing.contains('music-player'));
+      await MusicPlayerController(
+        runtime: runtime,
+        remote: _OtherDevice.new,
+      ).pauseHere();
+      expect(handler.playbackState.value.playing, isTrue);
+      await MusicPlayerController(runtime: runtime).pauseHere();
+      expect(handler.playbackState.value.playing, isFalse);
+      expect(handler.mediaItem.value?.id, _bookPart(0).id);
     });
 
     kindTest('starts a file at a given zero, resumes the others', () async {
@@ -699,6 +975,7 @@ void main() {
       await until(() => !native.playing.contains('music-player'));
       expect(handler.playbackState.value.playing, isFalse);
       expect(handler.sleepTimerMode.value, SleepTimerMode.off);
+      expect(handler.pausedBySleepTimer.value, isTrue);
     });
   });
 }

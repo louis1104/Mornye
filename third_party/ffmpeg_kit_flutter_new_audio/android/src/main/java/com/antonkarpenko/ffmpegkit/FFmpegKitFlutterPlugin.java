@@ -43,9 +43,12 @@ import java.util.Iterator;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
+import java.util.Set;
+import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.function.Predicate;
 
 import io.flutter.embedding.engine.plugins.FlutterPlugin;
 import io.flutter.embedding.engine.plugins.activity.ActivityAware;
@@ -86,6 +89,7 @@ public class FFmpegKitFlutterPlugin implements FlutterPlugin, ActivityAware, Met
     public static final String KEY_SESSION_CREATE_TIME = "createTime";
     public static final String KEY_SESSION_START_TIME = "startTime";
     public static final String KEY_SESSION_COMMAND = "command";
+    public static final String KEY_SESSION_ARGUMENTS = "arguments";
     public static final String KEY_SESSION_TYPE = "type";
     public static final String KEY_SESSION_MEDIA_INFORMATION = "mediaInformation";
 
@@ -127,6 +131,16 @@ public class FFmpegKitFlutterPlugin implements FlutterPlugin, ActivityAware, Met
     private EventChannel.EventSink eventSink;
     private final FFmpegKitFlutterMethodResultHandler resultHandler;
 
+    // Sessions this plugin created, until Dart's object for each is collected and
+    // Dart calls releaseSession. The session history can drop a session Dart still
+    // uses, so lookups check here first.
+    private final Map<Long, Session> retainedSessions = new ConcurrentHashMap<>();
+
+    // Retained sessions the session history has dropped. FFmpegKit adds a log line or
+    // statistics entry to a session only while the history has it, so the plugin adds
+    // them to these.
+    private final Set<Long> droppedSessions = ConcurrentHashMap.newKeySet();
+
     // FFmpegKit's native callbacks are global (last registration wins), so they are
     // registered exactly once and dispatch to every attached plugin instance that has
     // a live event sink. Registering them per-instance let the most recently attached
@@ -164,6 +178,7 @@ public class FFmpegKitFlutterPlugin implements FlutterPlugin, ActivityAware, Met
 
         FFmpegKitConfig.enableLogCallback(log -> {
             for (FFmpegKitFlutterPlugin plugin : attachedPlugins) {
+                plugin.keepLog(log);
                 if (plugin.logsEnabled.get() && plugin.eventSink != null) {
                     plugin.emitLog(log);
                 }
@@ -172,6 +187,7 @@ public class FFmpegKitFlutterPlugin implements FlutterPlugin, ActivityAware, Met
 
         FFmpegKitConfig.enableStatisticsCallback(statistics -> {
             for (FFmpegKitFlutterPlugin plugin : attachedPlugins) {
+                plugin.keepStatistics(statistics);
                 if (plugin.statisticsEnabled.get() && plugin.eventSink != null) {
                     plugin.emitStatistics(statistics);
                 }
@@ -427,7 +443,7 @@ public class FFmpegKitFlutterPlugin implements FlutterPlugin, ActivityAware, Met
                     resultHandler.errorAsync(result, "INVALID_SESSION", "Invalid session id.");
                 }
                 break;
-            case "thereAreAsynchronousMessagesInTransmit":
+            case "abstractSessionThereAreAsynchronousMessagesInTransmit":
                 if (sessionId != null) {
                     abstractSessionThereAreAsynchronousMessagesInTransmit(sessionId, result);
                 } else {
@@ -650,6 +666,15 @@ public class FFmpegKitFlutterPlugin implements FlutterPlugin, ActivityAware, Met
                     resultHandler.errorAsync(result, "INVALID_SESSION", "Invalid session id.");
                 }
                 break;
+            case "releaseSession":
+                if (sessionId != null) {
+                    retainedSessions.remove(sessionId.longValue());
+                    droppedSessions.remove(sessionId.longValue());
+                    resultHandler.successAsync(result, null);
+                } else {
+                    resultHandler.errorAsync(result, "INVALID_SESSION", "Invalid session id.");
+                }
+                break;
             case "getLastSession":
                 getLastSession(result);
                 break;
@@ -791,8 +816,50 @@ public class FFmpegKitFlutterPlugin implements FlutterPlugin, ActivityAware, Met
 
     // AbstractSession
 
+    private Session findSession(@NonNull final Integer sessionId) {
+        final Session session = retainedSessions.get(sessionId.longValue());
+        return session != null ? session : FFmpegKitConfig.getSession(sessionId.longValue());
+    }
+
+    private void keepLog(final com.antonkarpenko.ffmpegkit.Log log) {
+        final Session session = droppedSession(log.getSessionId(), s -> last(s.getLogs()) == log);
+        if (session != null) {
+            session.addLog(log);
+        }
+    }
+
+    private void keepStatistics(final Statistics statistics) {
+        final Session session = droppedSession(statistics.getSessionId(),
+                s -> s.isFFmpeg() && last(((FFmpegSession) s).getStatistics()) == statistics);
+        if (session != null && session.isFFmpeg()) {
+            ((FFmpegSession) session).addStatistics(statistics);
+        }
+    }
+
+    // The retained session the current log line or statistics entry belongs to, if the
+    // session history has dropped it and FFmpegKit didn't add the entry before the drop.
+    // FFmpegKit calls back on a single thread, so an entry it added is still the
+    // session's last one here.
+    @Nullable
+    private Session droppedSession(final long sessionId, final Predicate<Session> addedBeforeDrop) {
+        final Session session = retainedSessions.get(sessionId);
+        if (session == null || droppedSessions.contains(sessionId)) {
+            return session;
+        }
+        if (FFmpegKitConfig.getSession(sessionId) != null) {
+            return null;
+        }
+        droppedSessions.add(sessionId);
+        return addedBeforeDrop.test(session) ? null : session;
+    }
+
+    @Nullable
+    private static Object last(final List<?> list) {
+        return list.isEmpty() ? null : list.get(list.size() - 1);
+    }
+
     protected void abstractSessionGetEndTime(@NonNull final Integer sessionId, @NonNull final Result result) {
-        final Session session = FFmpegKitConfig.getSession(sessionId.longValue());
+        final Session session = findSession(sessionId);
         if (session == null) {
             resultHandler.errorAsync(result, "SESSION_NOT_FOUND", "Session not found.");
         } else {
@@ -806,7 +873,7 @@ public class FFmpegKitFlutterPlugin implements FlutterPlugin, ActivityAware, Met
     }
 
     protected void abstractSessionGetDuration(@NonNull final Integer sessionId, @NonNull final Result result) {
-        final Session session = FFmpegKitConfig.getSession(sessionId.longValue());
+        final Session session = findSession(sessionId);
         if (session == null) {
             resultHandler.errorAsync(result, "SESSION_NOT_FOUND", "Session not found.");
         } else {
@@ -815,7 +882,7 @@ public class FFmpegKitFlutterPlugin implements FlutterPlugin, ActivityAware, Met
     }
 
     protected void abstractSessionGetAllLogs(@NonNull final Integer sessionId, @Nullable final Integer waitTimeout, @NonNull final Result result) {
-        final Session session = FFmpegKitConfig.getSession(sessionId.longValue());
+        final Session session = findSession(sessionId);
         if (session == null) {
             resultHandler.errorAsync(result, "SESSION_NOT_FOUND", "Session not found.");
         } else {
@@ -831,7 +898,7 @@ public class FFmpegKitFlutterPlugin implements FlutterPlugin, ActivityAware, Met
     }
 
     protected void abstractSessionGetLogs(@NonNull final Integer sessionId, @NonNull final Result result) {
-        final Session session = FFmpegKitConfig.getSession(sessionId.longValue());
+        final Session session = findSession(sessionId);
         if (session == null) {
             resultHandler.errorAsync(result, "SESSION_NOT_FOUND", "Session not found.");
         } else {
@@ -841,7 +908,7 @@ public class FFmpegKitFlutterPlugin implements FlutterPlugin, ActivityAware, Met
     }
 
     protected void abstractSessionGetAllLogsAsString(@NonNull final Integer sessionId, @Nullable final Integer waitTimeout, @NonNull final Result result) {
-        final Session session = FFmpegKitConfig.getSession(sessionId.longValue());
+        final Session session = findSession(sessionId);
         if (session == null) {
             resultHandler.errorAsync(result, "SESSION_NOT_FOUND", "Session not found.");
         } else {
@@ -857,7 +924,7 @@ public class FFmpegKitFlutterPlugin implements FlutterPlugin, ActivityAware, Met
     }
 
     protected void abstractSessionGetState(@NonNull final Integer sessionId, @NonNull final Result result) {
-        final Session session = FFmpegKitConfig.getSession(sessionId.longValue());
+        final Session session = findSession(sessionId);
         if (session == null) {
             resultHandler.errorAsync(result, "SESSION_NOT_FOUND", "Session not found.");
         } else {
@@ -866,7 +933,7 @@ public class FFmpegKitFlutterPlugin implements FlutterPlugin, ActivityAware, Met
     }
 
     protected void abstractSessionGetReturnCode(@NonNull final Integer sessionId, @NonNull final Result result) {
-        final Session session = FFmpegKitConfig.getSession(sessionId.longValue());
+        final Session session = findSession(sessionId);
         if (session == null) {
             resultHandler.errorAsync(result, "SESSION_NOT_FOUND", "Session not found.");
         } else {
@@ -880,7 +947,7 @@ public class FFmpegKitFlutterPlugin implements FlutterPlugin, ActivityAware, Met
     }
 
     protected void abstractSessionGetFailStackTrace(@NonNull final Integer sessionId, @NonNull final Result result) {
-        final Session session = FFmpegKitConfig.getSession(sessionId.longValue());
+        final Session session = findSession(sessionId);
         if (session == null) {
             resultHandler.errorAsync(result, "SESSION_NOT_FOUND", "Session not found.");
         } else {
@@ -889,7 +956,7 @@ public class FFmpegKitFlutterPlugin implements FlutterPlugin, ActivityAware, Met
     }
 
     protected void abstractSessionThereAreAsynchronousMessagesInTransmit(@NonNull final Integer sessionId, @NonNull final Result result) {
-        final Session session = FFmpegKitConfig.getSession(sessionId.longValue());
+        final Session session = findSession(sessionId);
         if (session == null) {
             resultHandler.errorAsync(result, "SESSION_NOT_FOUND", "Session not found.");
         } else {
@@ -907,11 +974,12 @@ public class FFmpegKitFlutterPlugin implements FlutterPlugin, ActivityAware, Met
 
     protected void ffmpegSession(@NonNull final List<String> arguments, @NonNull final Result result) {
         final FFmpegSession session = FFmpegSession.create(arguments.toArray(new String[0]), null, null, null, LogRedirectionStrategy.NEVER_PRINT_LOGS);
+        retainedSessions.put(session.getSessionId(), session);
         resultHandler.successAsync(result, toMap(session));
     }
 
     protected void ffmpegSessionGetAllStatistics(@NonNull final Integer sessionId, @Nullable final Integer waitTimeout, @NonNull final Result result) {
-        final Session session = FFmpegKitConfig.getSession(sessionId.longValue());
+        final Session session = findSession(sessionId);
         if (session == null) {
             resultHandler.errorAsync(result, "SESSION_NOT_FOUND", "Session not found.");
         } else {
@@ -931,7 +999,7 @@ public class FFmpegKitFlutterPlugin implements FlutterPlugin, ActivityAware, Met
     }
 
     protected void ffmpegSessionGetStatistics(@NonNull final Integer sessionId, @NonNull final Result result) {
-        final Session session = FFmpegKitConfig.getSession(sessionId.longValue());
+        final Session session = findSession(sessionId);
         if (session == null) {
             resultHandler.errorAsync(result, "SESSION_NOT_FOUND", "Session not found.");
         } else {
@@ -948,6 +1016,7 @@ public class FFmpegKitFlutterPlugin implements FlutterPlugin, ActivityAware, Met
 
     protected void ffprobeSession(@NonNull final List<String> arguments, @NonNull final Result result) {
         final FFprobeSession session = FFprobeSession.create(arguments.toArray(new String[0]), null, null, LogRedirectionStrategy.NEVER_PRINT_LOGS);
+        retainedSessions.put(session.getSessionId(), session);
         resultHandler.successAsync(result, toMap(session));
     }
 
@@ -955,11 +1024,12 @@ public class FFmpegKitFlutterPlugin implements FlutterPlugin, ActivityAware, Met
 
     protected void mediaInformationSession(@NonNull final List<String> arguments, @NonNull final Result result) {
         final MediaInformationSession session = MediaInformationSession.create(arguments.toArray(new String[0]), null, null);
+        retainedSessions.put(session.getSessionId(), session);
         resultHandler.successAsync(result, toMap(session));
     }
 
     protected void getMediaInformation(@NonNull final Integer sessionId, @NonNull final Result result) {
-        final Session session = FFmpegKitConfig.getSession(sessionId.longValue());
+        final Session session = findSession(sessionId);
         if (session == null) {
             resultHandler.errorAsync(result, "SESSION_NOT_FOUND", "Session not found.");
         } else {
@@ -1119,7 +1189,7 @@ public class FFmpegKitFlutterPlugin implements FlutterPlugin, ActivityAware, Met
     }
 
     protected void ffmpegSessionExecute(@NonNull final Integer sessionId, @NonNull final Result result) {
-        final Session session = FFmpegKitConfig.getSession(sessionId.longValue());
+        final Session session = findSession(sessionId);
         if (session == null) {
             resultHandler.errorAsync(result, "SESSION_NOT_FOUND", "Session not found.");
         } else {
@@ -1133,7 +1203,7 @@ public class FFmpegKitFlutterPlugin implements FlutterPlugin, ActivityAware, Met
     }
 
     protected void ffprobeSessionExecute(@NonNull final Integer sessionId, @NonNull final Result result) {
-        final Session session = FFmpegKitConfig.getSession(sessionId.longValue());
+        final Session session = findSession(sessionId);
         if (session == null) {
             resultHandler.errorAsync(result, "SESSION_NOT_FOUND", "Session not found.");
         } else {
@@ -1147,7 +1217,7 @@ public class FFmpegKitFlutterPlugin implements FlutterPlugin, ActivityAware, Met
     }
 
     protected void mediaInformationSessionExecute(@NonNull final Integer sessionId, @Nullable final Integer waitTimeout, @NonNull final Result result) {
-        final Session session = FFmpegKitConfig.getSession(sessionId.longValue());
+        final Session session = findSession(sessionId);
         if (session == null) {
             resultHandler.errorAsync(result, "SESSION_NOT_FOUND", "Session not found.");
         } else {
@@ -1167,7 +1237,7 @@ public class FFmpegKitFlutterPlugin implements FlutterPlugin, ActivityAware, Met
     }
 
     protected void asyncFFmpegSessionExecute(@NonNull final Integer sessionId, @NonNull final Result result) {
-        final Session session = FFmpegKitConfig.getSession(sessionId.longValue());
+        final Session session = findSession(sessionId);
         if (session == null) {
             resultHandler.errorAsync(result, "SESSION_NOT_FOUND", "Session not found.");
         } else {
@@ -1181,7 +1251,7 @@ public class FFmpegKitFlutterPlugin implements FlutterPlugin, ActivityAware, Met
     }
 
     protected void asyncFFprobeSessionExecute(@NonNull final Integer sessionId, @NonNull final Result result) {
-        final Session session = FFmpegKitConfig.getSession(sessionId.longValue());
+        final Session session = findSession(sessionId);
         if (session == null) {
             resultHandler.errorAsync(result, "SESSION_NOT_FOUND", "Session not found.");
         } else {
@@ -1195,7 +1265,7 @@ public class FFmpegKitFlutterPlugin implements FlutterPlugin, ActivityAware, Met
     }
 
     protected void asyncMediaInformationSessionExecute(@NonNull final Integer sessionId, @Nullable final Integer waitTimeout, @NonNull final Result result) {
-        final Session session = FFmpegKitConfig.getSession(sessionId.longValue());
+        final Session session = findSession(sessionId);
         if (session == null) {
             resultHandler.errorAsync(result, "SESSION_NOT_FOUND", "Session not found.");
         } else {
@@ -1233,7 +1303,7 @@ public class FFmpegKitFlutterPlugin implements FlutterPlugin, ActivityAware, Met
     }
 
     protected void getSession(@NonNull final Integer sessionId, @NonNull final Result result) {
-        final Session session = FFmpegKitConfig.getSession(sessionId.longValue());
+        final Session session = findSession(sessionId);
         if (session == null) {
             resultHandler.errorAsync(result, "SESSION_NOT_FOUND", "Session not found.");
         } else {
@@ -1428,6 +1498,7 @@ public class FFmpegKitFlutterPlugin implements FlutterPlugin, ActivityAware, Met
         sessionMap.put(KEY_SESSION_CREATE_TIME, toLong(session.getCreateTime()));
         sessionMap.put(KEY_SESSION_START_TIME, toLong(session.getStartTime()));
         sessionMap.put(KEY_SESSION_COMMAND, session.getCommand());
+        sessionMap.put(KEY_SESSION_ARGUMENTS, Arrays.asList(session.getArguments()));
 
         if (session.isFFmpeg()) {
             sessionMap.put(KEY_SESSION_TYPE, SESSION_TYPE_FFMPEG);
@@ -1517,7 +1588,7 @@ public class FFmpegKitFlutterPlugin implements FlutterPlugin, ActivityAware, Met
             statisticsMap.put(KEY_STATISTICS_VIDEO_FRAME_NUMBER, statistics.getVideoFrameNumber());
             statisticsMap.put(KEY_STATISTICS_VIDEO_FPS, statistics.getVideoFps());
             statisticsMap.put(KEY_STATISTICS_VIDEO_QUALITY, statistics.getVideoQuality());
-            statisticsMap.put(KEY_STATISTICS_SIZE, (statistics.getSize() < Integer.MAX_VALUE) ? (int) statistics.getSize() : (int) (statistics.getSize() % Integer.MAX_VALUE));
+            statisticsMap.put(KEY_STATISTICS_SIZE, statistics.getSize());
             statisticsMap.put(KEY_STATISTICS_TIME, statistics.getTime());
             statisticsMap.put(KEY_STATISTICS_BITRATE, statistics.getBitrate());
             statisticsMap.put(KEY_STATISTICS_SPEED, statistics.getSpeed());

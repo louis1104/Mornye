@@ -139,6 +139,7 @@ LibraryBrowseRequest libraryArtistAlbumsRequest(String artist) => (
   sort: 'year-desc',
   limit: albumRelatedShelfLimit + 4,
   completeness: null,
+  source: null,
 );
 
 /// [albums] without the album named [albumName] by [artist], without

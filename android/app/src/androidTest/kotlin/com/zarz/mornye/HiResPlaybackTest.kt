@@ -4,8 +4,10 @@ import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
 import io.flutter.plugin.common.MethodCall
 import java.io.File
+import java.io.RandomAccessFile
 import java.nio.ByteBuffer
 import java.util.concurrent.CountDownLatch
+import java.util.concurrent.LinkedBlockingQueue
 import java.util.concurrent.TimeUnit
 import org.junit.Assert.*
 import org.junit.Test
@@ -13,10 +15,10 @@ import org.junit.runner.RunWith
 
 @RunWith(AndroidJUnit4::class)
 class HiResPlaybackTest {
-    private fun fixture(): File {
+    private fun fixture(name: String = "dsd-pattern.wv"): File {
         val instrumentation = InstrumentationRegistry.getInstrumentation()
-        val file = File.createTempFile("dsd-pattern-", ".wv", instrumentation.targetContext.cacheDir)
-        instrumentation.context.assets.open("dsd-pattern.wv").use { input ->
+        val file = File.createTempFile("pattern-", "." + name.substringAfterLast('.'), instrumentation.targetContext.cacheDir)
+        instrumentation.context.assets.open(name).use { input ->
             file.outputStream().use { input.copyTo(it) }
         }
         return file
@@ -77,6 +79,43 @@ class HiResPlaybackTest {
         } finally { file.delete() }
     }
 
+    /** Reads [file] as a lease that Android refuses to open again. */
+    private fun <T> asRefusedLease(file: File, read: (String) -> T): T =
+        android.os.ParcelFileDescriptor.open(file, android.os.ParcelFileDescriptor.MODE_READ_ONLY).use { fd ->
+            android.system.Os.chmod(file.path, 0)
+            val path = "/proc/self/fd/${fd.fd}"
+            assertThrows(java.io.IOException::class.java) { java.io.FileInputStream(path).close() }
+            read(path)
+        }
+
+    @Test
+    fun aLeaseThatMayNotOpenAgainIsReadThroughADuplicate() {
+        val flac = fixture("pcm24-pattern.flac")
+        val dsd = fixture()
+        try {
+            fun firstBlock(path: String) = UsbPcmSource(path).use { source ->
+                assertEquals("FLAC", source.info.codec)
+                val data = generateSequence { source.read(24) }.first()
+                ByteArray(data.remaining()).also { data.get(it) }
+            }
+            val expected = firstBlock(flac.path)
+            asRefusedLease(flac) { path ->
+                assertEquals("FLAC", UsbPcmSource.probe(path, emptySet()).codec)
+                assertEquals(2, AudioRouteInfo.channels(InstrumentationRegistry.getInstrumentation().targetContext, path))
+                assertArrayEquals(expected, firstBlock(path))
+            }
+            asRefusedLease(dsd) { path ->
+                assertTrue(DsdSource.isDsd(path))
+                requireNotNull(DsdSource.open(path)).use { source ->
+                    val data = requireNotNull(source.readFrames("dsd_be", 4, 1))
+                    for (channel in 0..1) for (index in 0..3) {
+                        assertEquals((index * 17 + channel * 29) and 255, data[channel * 4 + index].toInt() and 255)
+                    }
+                }
+            }
+        } finally { flac.delete(); dsd.delete() }
+    }
+
     @Test
     fun dsdCannotBeSentToAAudioAsPcm() {
         val file = fixture()
@@ -117,9 +156,59 @@ class HiResPlaybackTest {
     }
 
     @Test
+    fun truncatedFlacReportsDecodeFailureInsteadOfRouteLoss() {
+        val file = fixture("gapless-a.flac")
+        val context = InstrumentationRegistry.getInstrumentation().targetContext
+        val errors = LinkedBlockingQueue<Map<String, Any>>()
+        val playback = HiResPlayback(context) { if (it["event"] == "paused") errors.add(it) }
+        fun command(method: String, arguments: Map<String, Any>? = null, expectFailure: Boolean = false): Any? {
+            val latch = CountDownLatch(1)
+            var result: Any? = null
+            var error: String? = null
+            playback.command(MethodCall(method, arguments)) { value, failure ->
+                result = value
+                error = failure
+                latch.countDown()
+            }
+            assertTrue(latch.await(10, TimeUnit.SECONDS))
+            if (expectFailure) assertNotNull(error) else assertNull(error)
+            return result
+        }
+        try {
+            RandomAccessFile(file, "rw").use { it.setLength(it.length() - 1000) }
+            val ready = command("prepare", mapOf(
+                "path" to file.path, "token" to 7,
+                "tuning" to mapOf("aaudioSharing" to "shared", "aaudioFormat" to "float32"),
+            )) as Map<*, *>
+            assertEquals(ready.toString(), true, ready["ready"])
+            command("resume")
+            val paused = requireNotNull(errors.poll(6, TimeUnit.SECONDS))
+            assertEquals(7, paused["token"])
+            assertEquals("decode_failed", paused["reason"])
+            assertEquals("decode_failed", (command("status") as Map<*, *>)["reason"])
+            assertEquals("decode_failed", command("resume", expectFailure = true))
+            assertTrue(errors.isEmpty())
+        } finally { playback.dispose(); file.delete() }
+    }
+
+    @Test
+    fun sharedOutputTakesTheChosenFormatAndBuffer() {
+        val handle = NativeAudio.openOboe(44100, 2, 24, 0, true, 10, 2, 4)
+        try {
+            assertEquals(32, NativeAudio.bitsOboe(handle))
+            val silence = ByteBuffer.allocateDirect(4410 * 2 * 4)
+            assertEquals(silence.capacity(), NativeAudio.writeOboe(handle, silence, 0, silence.capacity()))
+            NativeAudio.startOboe(handle)
+            val deadline = android.os.SystemClock.elapsedRealtime() + 3000
+            while (NativeAudio.framesOboe(handle) < 4410 && android.os.SystemClock.elapsedRealtime() < deadline) Thread.sleep(10)
+            assertEquals(4410L, NativeAudio.framesOboe(handle))
+        } finally { NativeAudio.closeOboe(handle) }
+    }
+
+    @Test
     fun exclusiveOutputEitherVerifiesExactFormatOrRejectsSharedFallback() {
-        assertThrows(IllegalStateException::class.java) { NativeAudio.openOboe(1, 2, 24, 0) }
-        val handle = try { NativeAudio.openOboe(48000, 2, 16, 0) }
+        assertThrows(IllegalStateException::class.java) { NativeAudio.openOboe(1, 2, 24, 0, false, 12, 0, 0) }
+        val handle = try { NativeAudio.openOboe(48000, 2, 16, 0, false, 12, 0, 0) }
         catch (error: IllegalStateException) {
             assertTrue(error.message.orEmpty().contains("exclusive output unavailable"))
             assertTrue(error.message.orEmpty().contains("requested=48000Hz/2ch/16bit"))

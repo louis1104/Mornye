@@ -12,8 +12,8 @@ class _StoredLocation {
   final String fileName;
 }
 
-class _RuleTarget {
-  const _RuleTarget(this.relativeDir, this.fileName);
+class LibraryFileTarget {
+  const LibraryFileTarget(this.relativeDir, this.fileName);
   final String relativeDir;
   final String fileName;
 }
@@ -86,8 +86,20 @@ extension DownloadQueueLibraryReorganization on DownloadQueueNotifier {
       required _TrackFacts facts,
       required List<String> historyIds,
     }) async {
+      final _TrackFacts complete;
+      try {
+        complete = await _withStoredUpc(facts, filePath, settings);
+      } catch (e) {
+        // Without its UPC the file would leave the folder it belongs in.
+        _log.w('Skipping a file with unreadable tags during reorganize: $e');
+        missing++;
+        occupied.add(
+          joinRelativeLibraryPath(location.relativeDir, location.fileName),
+        );
+        return;
+      }
       final target = await _reorganizationTarget(
-        facts,
+        complete,
         settings,
         location,
         safMode: safMode,
@@ -355,9 +367,78 @@ extension DownloadQueueLibraryReorganization on DownloadQueueNotifier {
                     duration: 0,
                   ),
           );
+    final complete = await _withStoredUpcOrNone(facts, item.filePath, settings);
     return normalizeRelativeLibraryDir(
-      await _ruleFolderFor(facts.track, facts, settings),
+      await _ruleFolderFor(complete.track, complete, settings),
     );
+  }
+
+  /// Where the receiver's Files rules place an incoming song. A transfer
+  /// carries no source playlist or existing folder to preserve.
+  Future<LibraryFileTarget> incomingFileTarget(
+    DownloadHistoryItem item,
+    AppSettings settings, {
+    required String extension,
+  }) async {
+    final facts = await _withStoredUpcOrNone(
+      _TrackFacts(
+        _trackFromHistory(item),
+        service: item.service,
+        quality: item.quality ?? '',
+      ),
+      item.filePath,
+      settings,
+    );
+    return _ruleTargetFor(
+      facts.track,
+      facts,
+      settings,
+      extension,
+      safMode: _isSafMode(settings),
+      keepFolder: _keepsPlaylistFolders(settings) ? '' : null,
+    );
+  }
+
+  /// Neither history nor the Local Library keeps the UPC, so rules that name
+  /// it take it from the tags of the file.
+  Future<_TrackFacts> _withStoredUpc(
+    _TrackFacts facts,
+    String filePath,
+    AppSettings settings,
+  ) async {
+    final namesUpc = [
+      settings.filenameFormat,
+      settings.singleFilenameFormat,
+      if (!settings.separateSingles && settings.folderOrganization == 'custom')
+        settings.folderPathTemplate,
+    ].any((rule) => rule.contains('{upc}'));
+    if (!namesUpc) return facts;
+    final tags = await PlatformBridge.readDisplayAudioMetadata(filePath);
+    if (tags['error'] case final Object error) throw StateError('$error');
+    return _TrackFacts(
+      facts.track.copyWith(
+        upc: normalizeOptionalString(
+          (tags['upc'] ?? tags['barcode'])?.toString(),
+        ),
+      ),
+      service: facts.service,
+      quality: facts.quality,
+    );
+  }
+
+  /// Like [_withStoredUpc] for a copy, which is stored without its UPC when
+  /// the tags cannot be read.
+  Future<_TrackFacts> _withStoredUpcOrNone(
+    _TrackFacts facts,
+    String filePath,
+    AppSettings settings,
+  ) async {
+    try {
+      return await _withStoredUpc(facts, filePath, settings);
+    } catch (e) {
+      _log.w('Could not read the UPC of a song: $e');
+      return facts;
+    }
   }
 
   /// Whether the folder rules name the source playlist, which neither
@@ -502,7 +583,7 @@ extension DownloadQueueLibraryReorganization on DownloadQueueNotifier {
   /// other one's folder (say a 3-track EP filed under Singles), the existing
   /// placement wins. Filenames alone are never used as evidence: they are
   /// exactly what a changed filename rule is meant to replace.
-  Future<_RuleTarget> _reorganizationTarget(
+  Future<LibraryFileTarget> _reorganizationTarget(
     _TrackFacts facts,
     AppSettings settings,
     _StoredLocation current, {
@@ -510,13 +591,13 @@ extension DownloadQueueLibraryReorganization on DownloadQueueNotifier {
     required bool keepCurrentFolder,
   }) async {
     final track = facts.track;
-    Future<_RuleTarget> targetFor(Track candidate) => _ruleTargetFor(
+    Future<LibraryFileTarget> targetFor(Track candidate) => _ruleTargetFor(
       candidate,
       facts,
       settings,
-      current,
+      _storedExtension(current.fileName),
       safMode: safMode,
-      keepCurrentFolder: keepCurrentFolder,
+      keepFolder: keepCurrentFolder ? current.relativeDir : null,
     );
     final inferred = await targetFor(track);
     if (!settings.separateSingles ||
@@ -538,13 +619,13 @@ extension DownloadQueueLibraryReorganization on DownloadQueueNotifier {
     return alternativeFitsCurrentFolder ? alternative : inferred;
   }
 
-  Future<_RuleTarget> _ruleTargetFor(
+  Future<LibraryFileTarget> _ruleTargetFor(
     Track track,
     _TrackFacts facts,
     AppSettings settings,
-    _StoredLocation current, {
+    String extension, {
     required bool safMode,
-    required bool keepCurrentFolder,
+    required String? keepFolder,
   }) async {
     final service = facts.service;
     final providerTrackId = service.isEmpty
@@ -553,8 +634,8 @@ extension DownloadQueueLibraryReorganization on DownloadQueueNotifier {
     final quality = facts.quality;
 
     final String relativeDir;
-    if (keepCurrentFolder) {
-      relativeDir = current.relativeDir;
+    if (keepFolder != null) {
+      relativeDir = keepFolder;
     } else {
       final raw = await _ruleFolderFor(track, facts, settings);
       relativeDir = normalizeRelativeLibraryDir(
@@ -585,11 +666,10 @@ extension DownloadQueueLibraryReorganization on DownloadQueueNotifier {
     if (baseName.trim().isEmpty) {
       baseName = '${track.artistName} - ${track.name}';
     }
-    final extension = _storedExtension(current.fileName);
     final fileName = safMode
         ? await _buildSafFileName(baseName, extension)
         : '${await PlatformBridge.sanitizeFilename(baseName)}$extension';
-    return _RuleTarget(relativeDir, fileName);
+    return LibraryFileTarget(relativeDir, fileName);
   }
 
   /// The folder the rules give [track] inside the download folder, as a

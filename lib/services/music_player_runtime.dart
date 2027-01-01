@@ -6,9 +6,12 @@ import 'package:audio_session/audio_session.dart';
 import 'package:flutter/foundation.dart';
 import 'package:flutter/services.dart';
 import 'package:mornye/l10n/supported_locales.dart';
+import 'package:mornye/models/recent_music.dart';
 import 'package:mornye/models/settings.dart';
 import 'package:mornye/services/alsa_output_devices.dart';
 import 'package:mornye/services/app_state_database.dart';
+import 'package:mornye/services/audio_analysis_jobs.dart';
+import 'package:mornye/services/automatic_preamp.dart';
 import 'package:mornye/services/exclusive_output_deck.dart';
 import 'package:mornye/services/file_access_check.dart';
 import 'package:mornye/services/ffmpeg_support.dart' show FFmpegExecution;
@@ -27,12 +30,16 @@ import 'package:mornye/services/library_database.dart';
 import 'package:mornye/services/listening_statistics.dart';
 import 'package:mornye/services/lastfm/lastfm_service.dart';
 import 'package:mornye/services/listenbrainz/listenbrainz_service.dart';
+import 'package:mornye/services/lock_player_service.dart';
 import 'package:mornye/services/lock_screen_lyrics.dart';
+import 'package:mornye/services/lyrics_output.dart';
+import 'package:mornye/services/lyrics_romanization.dart';
 import 'package:mornye/services/media3_playback_deck.dart';
 import 'package:mornye/services/media_chapters.dart';
 import 'package:mornye/services/media_kind.dart';
 import 'package:mornye/services/media_kit_playback_deck.dart';
 import 'package:mornye/services/windows_media_playback_deck.dart';
+import 'package:mornye/services/windows_dolby_loudness.dart';
 import 'package:mornye/services/media_library_browser.dart';
 import 'package:mornye/services/media_progress.dart';
 import 'package:mornye/services/media_session_art_cache.dart';
@@ -43,15 +50,19 @@ import 'package:mornye/services/music_player_service.dart';
 import 'package:mornye/services/network_metadata_service.dart';
 import 'package:mornye/services/network_playback_cache.dart';
 import 'package:mornye/services/network_storage_service.dart';
+import 'package:mornye/services/pcm_analysis.dart' show startPcmWindow;
 import 'package:mornye/services/platform_bridge.dart';
 import 'package:mornye/services/playback_deck.dart';
 import 'package:mornye/services/playback_notification.dart';
 import 'package:mornye/services/playback_output_volume.dart';
+import 'package:mornye/services/player_lyrics_persistence.dart';
 import 'package:mornye/services/player_widget_service.dart';
 import 'package:mornye/services/remote_media_session.dart';
 import 'package:mornye/services/remote_playback.dart';
 import 'package:mornye/services/scrobbling/scrobbler.dart';
 import 'package:mornye/services/song_analysis.dart';
+import 'package:mornye/services/song_gain_store.dart';
+import 'package:mornye/services/song_tempo_store.dart';
 import 'package:mornye/services/source_deletion_events.dart';
 import 'package:mornye/services/source_metadata_events.dart';
 import 'package:mornye/services/stream_gateway.dart';
@@ -98,10 +109,14 @@ class PlaybackDependencies {
     this.createSuggestionOutcomes = SuggestionOutcomes.new,
     this.createSongAnalysis = _createSongAnalysis,
     this.convertAudio = _convertAudio,
+    this.createFileDecoder = _createFileDecoder,
     this.callActive = AudioplayersPlaybackDeck.callActive,
     this.playbackCopies,
     StreamGateway? streamGateway,
     MediaProgressStore? progressStore,
+    SongTempoStore? songTempoStore,
+    SongGainStore? songGainStore,
+    AutomaticPreamp? automaticPreamp,
     MediaChapters? chapters,
     AppStateDatabase? sessionDatabase,
     LibraryDatabase? libraryDatabase,
@@ -120,6 +135,9 @@ class PlaybackDependencies {
     ),
   }) : _streamGateway = streamGateway,
        _progressStore = progressStore,
+       _songTempoStore = songTempoStore,
+       _songGainStore = songGainStore,
+       _automaticPreamp = automaticPreamp,
        _chapters = chapters,
        _sessionDatabase = sessionDatabase,
        _libraryDatabase = libraryDatabase,
@@ -191,6 +209,9 @@ class PlaybackDependencies {
   /// FLAC copies AVPlayer plays in place of formats it cannot open.
   final Future<bool> Function(List<String> arguments) convertAudio;
 
+  /// A separate cancellable FFmpeg session for each Windows player.
+  final AudioAnalysisJobs<bool> Function() createFileDecoder;
+
   /// Whether the phone rings or a call is under way.
   final Future<bool> Function() callActive;
 
@@ -199,6 +220,9 @@ class PlaybackDependencies {
   final Directory? playbackCopies;
   final StreamGateway? _streamGateway;
   final MediaProgressStore? _progressStore;
+  final SongTempoStore? _songTempoStore;
+  final SongGainStore? _songGainStore;
+  final AutomaticPreamp? _automaticPreamp;
   final MediaChapters? _chapters;
 
   /// The gateway the app installed for stations and streamed episodes.
@@ -210,6 +234,17 @@ class PlaybackDependencies {
   /// Where episodes and audiobook files keep their positions.
   MediaProgressStore get progressStore =>
       _progressStore ?? MediaProgressStore.instance;
+
+  /// The songs that keep their own speed and pitch.
+  SongTempoStore get songTempoStore =>
+      _songTempoStore ?? SongTempoStore.instance;
+
+  /// The songs, shows and books that keep their own gain.
+  SongGainStore get songGainStore => _songGainStore ?? SongGainStore.instance;
+
+  /// The pre-amp the Library's quietest song decides.
+  AutomaticPreamp get automaticPreamp =>
+      _automaticPreamp ?? AutomaticPreamp.instance;
   MediaChapters get chapters => _chapters ?? MediaChapters.instance;
   final AppStateDatabase? _sessionDatabase;
   final LibraryDatabase? _libraryDatabase;
@@ -244,6 +279,7 @@ class PlaybackDependencies {
   /// The macOS app, which plays through AVPlayer like iOS.
   bool get isMacOS => _isMacOS ?? (isDesktopPlatform && Platform.isMacOS);
 
+  // Each deck needs a fresh native id while its predecessor is being released.
   static int _media3Decks = 0;
   static int _windowsMediaDecks = 0;
 
@@ -253,30 +289,37 @@ class PlaybackDependencies {
   // macOS plays through AVPlayer and moves to libmpv for exclusive output
   // (hog mode). Android moves ordinary sources to media3 while its beta
   // engine is on.
-  static PlaybackDeck _createDeck(String playerId) {
+  static PlaybackDeck _createDeck(String playerId) => _deckFor(playerId);
+
+  /// A preview plays the whole song, whatever the mixer says.
+  static PlaybackDeck _deckFor(String playerId, {bool preview = false}) {
     if (!kMornyeMobileBuild &&
         playbackEngine == PlaybackEngine.mediaKit &&
         MediaKitPlaybackDeck.isAvailable) {
-      final mpv = MediaKitPlaybackDeck(playerId: playerId);
+      final mpv = MediaKitPlaybackDeck(
+        playerId: playerId,
+        songPartsAvailable: !preview,
+      );
       if (defaultTargetPlatform != TargetPlatform.windows) return mpv;
       // Both engines follow the default output; a change tells libmpv to
       // try exclusive mode on the new device.
       watchWindowsOutputDevice();
+      watchWindowsDolbyLoudness();
       return WindowsDolbyEngineDeck(
         mpv: mpv,
-        // A fresh native id each time, so a player still being released
-        // never shares one with its successor.
         createWindowsMedia: () => WindowsMediaPlaybackDeck(
           playerId: '$playerId-dolby-${_windowsMediaDecks++}',
+          beforeOutput: () => mpv.outputClosed(),
         ),
       );
     }
-    final shared = AudioplayersPlaybackDeck(playerId: playerId);
+    final shared = AudioplayersPlaybackDeck(
+      playerId: playerId,
+      songPartsAvailable: preview ? false : null,
+    );
     if (!isDesktopPlatform && defaultTargetPlatform == TargetPlatform.android) {
       return Media3EngineDeck(
         audioplayers: shared,
-        // A fresh native id each time, so a player still being released
-        // never shares one with its successor.
         createMedia3: () =>
             Media3PlaybackDeck(playerId: '$playerId-media3-${_media3Decks++}'),
       );
@@ -301,17 +344,25 @@ class PlaybackDependencies {
   // whichever engine the music player uses: they are short streamed clips,
   // and a second media3 player would only add one more output to manage.
   static PlaybackDeck _createPreviewDeck(String playerId) => isDesktopPlatform
-      ? _createDeck(playerId)
-      : AudioplayersPlaybackDeck(playerId: playerId, equalizerAvailable: false);
+      ? _deckFor(playerId, preview: true)
+      : AudioplayersPlaybackDeck(
+          playerId: playerId,
+          equalizerAvailable: false,
+          songPartsAvailable: false,
+        );
   static Future<AudioSession> _getAudioSession() => AudioSession.instance;
   static Future<bool> _convertAudio(List<String> arguments) async =>
       (await FFmpegExecution.arguments(arguments)).success;
+  static AudioAnalysisJobs<bool> _createFileDecoder() => AudioAnalysisJobs(
+    start: (args) => startPcmWindow(args, const Duration(seconds: 30)),
+    cancel: FFmpegExecution.cancel,
+  );
   static SongAnalysis _createSongAnalysis(LibraryDatabase library) =>
       SongAnalysis(library: library);
   static Future<Map<String, dynamic>> _readNetworkMetadata(String source) =>
       NetworkMetadataService.instance.read(source);
   static Future<String> _resolveNetworkSource(String source) =>
-      NetworkStorageService.instance.resolve(source);
+      NetworkStorageService.instance.resolve(source, playback: true);
   static Future<String?> _offlineCopy(String source) async {
     final row = await HistoryDatabase.instance.findOfflineCopy(source);
     final path = row?['filePath'] as String?;
@@ -360,6 +411,8 @@ class PlaybackDependencies {
     // Under the filter, so lyrics replace the title for the system alone.
     installLockScreenLyrics();
     installMediaSessionFilter();
+    // Lyrics timing follows the output music plays on (Android and iOS).
+    LyricsOutputWatcher.instance.start();
     late final MusicPlayerHandler handler;
     final skips = _skipIntervals;
     final session = await AudioService.init(
@@ -440,10 +493,23 @@ class MusicPlayerRuntime {
       )..configure(_settings);
   AppSettings _settings;
   MusicPlayerHandler? _handler;
+  final _airPlayPlayerId = ValueNotifier<String?>(null);
+
+  /// The local music player only. A preview or an effects player may also
+  /// be playing through the Darwin plugin at the same time.
+  ValueListenable<String?> get airPlayPlayerId => _airPlayPlayerId;
+
+  void refreshAirPlayPlayer(MusicPlayerHandler owner) {
+    if (!_disposed && identical(owner, _handler)) {
+      _airPlayPlayerId.value = owner.airPlayPlayerId;
+    }
+  }
+
   void Function()? _unsubscribeSourceDeletion;
   void Function()? _unsubscribeSourceMetadata;
   Future<MusicPlayerHandler>? _initFuture;
   Future<void>? _restoreFuture;
+  final _restoreSettled = Completer<void>();
   final _handlers = StreamController<MusicPlayerHandler?>.broadcast(sync: true);
   final _mutedPlaybackEvents = StreamController<void>.broadcast();
   final _unplayableSongs = StreamController<UnplayableSong>.broadcast();
@@ -471,8 +537,26 @@ class MusicPlayerRuntime {
     includeLocal: () => _settings.localLibraryEnabled,
     strings: () => appLocalizationsFor(_settings.locale),
     showsSpoken: () => _settings.showsRadioTab,
+    recent: _recentlyPlayed,
     covers: dependencies.coverStore,
   );
+
+  /// What was played in the last four weeks, as Home's Recently Played reads
+  /// it; nothing while the listening record is off.
+  Future<List<RecentMusic>> _recentlyPlayed(int limit) async {
+    if (!_settings.listeningStatisticsEnabled) return const [];
+    await dependencies.recorder.flush();
+    final now = DateTime.now();
+    final played = await ListeningStatisticsStore.instance.loadReplayableTracks(
+      DateTime(now.year, now.month, now.day - 27),
+      DateTime(now.year, now.month, now.day + 1),
+      limit: limit * 6,
+      latestFirst: true,
+    );
+    return browser.recentOf([
+      for (final total in played) total.track,
+    ], limit: limit);
+  }
 
   AppSettings get settings => _settings;
   MusicPlayerHandler? get handler => _initializing ? null : _handler;
@@ -540,8 +624,32 @@ class MusicPlayerRuntime {
     // Songs after songs leave the speed alone, as Play together sets it.
     if (speed == _itemSpeed) return;
     _itemSpeed = speed;
-    playbackSpeed.value = speed ?? _settings.playbackSpeed;
+    playbackSpeed.value = _speedFor(_settings);
   }
+
+  SongTempo? _songTempo;
+
+  /// The speed and pitch the current song keeps for itself in place of the
+  /// settings; null follows them. Only the handler sets it.
+  SongTempo? get songTempo => _songTempo;
+  set songTempo(SongTempo? tempo) {
+    if (tempo == _songTempo) return;
+    _songTempo = tempo;
+    // Play together sets the speed itself to keep devices in step.
+    if (_override != null) return;
+    playbackSpeed.value = _speedFor(_settings);
+    playbackPitch.value = _pitchFor(_settings);
+  }
+
+  /// The song's own tempo, which gives way to Play together.
+  SongTempo? get _appliedSongTempo => _override == null ? _songTempo : null;
+
+  /// What a song keeping [own] plays at: [own], else the settings.
+  SongTempo songTempoFor(SongTempo? own) =>
+      (_override == null ? own : null) ?? SongTempo.of(_settings);
+
+  double _speedFor(AppSettings settings) =>
+      _itemSpeed ?? _appliedSongTempo?.speed ?? settings.playbackSpeed;
 
   bool _naturalPitch = false;
 
@@ -554,12 +662,14 @@ class MusicPlayerRuntime {
     playbackPitch.value = _pitchFor(_settings);
   }
 
-  PlaybackPitch _pitchFor(AppSettings settings) => _naturalPitch
-      ? PlaybackPitch.none
-      : PlaybackPitch(
-          semitones: settings.playbackPitch,
-          followsRate: !settings.playbackKeepPitch,
-        );
+  PlaybackPitch _pitchFor(AppSettings settings) {
+    if (_naturalPitch) return PlaybackPitch.none;
+    final own = _appliedSongTempo;
+    return PlaybackPitch(
+      semitones: own?.pitch ?? settings.playbackPitch,
+      followsRate: !(own?.keepPitch ?? settings.playbackKeepPitch),
+    );
+  }
 
   /// The settings [configure] was given last, before [_override].
   AppSettings? _requested;
@@ -578,6 +688,7 @@ class MusicPlayerRuntime {
     final settings = _override?.call(requested) ?? requested;
     final previous = _settings;
     _settings = settings;
+    playbackOutputTuning.value = settings.outputTuning;
     _configureExclusiveOutput(settings);
     // The decks read it as each song loads.
     playbackMedia3Engine.value =
@@ -592,16 +703,20 @@ class MusicPlayerRuntime {
     playbackSpatialAudio.value = settings.spatialAudio;
     // Windows decks read it as each song loads.
     playbackWindowsDolbyEngine.value = settings.windowsDolbyEngine;
-    playbackSpeed.value = _itemSpeed ?? settings.playbackSpeed;
+    playbackWindowsDolbyLoudness.value = settings.windowsDolbyLoudness;
+    playbackSpeed.value = _speedFor(settings);
     playbackPitch.value = _pitchFor(settings);
     configureLockScreenLyrics(
       enabled: settings.lockScreenLyrics,
+      preference: settings.lockScreenLyricsPreference,
+      readerScripts: lyricsReaderScriptsFor(settings),
       keepTitle: settings.lockScreenLyricsKeepTitle,
       // iOS already shows the line wherever Mornye is in the background.
       inNotification:
           settings.lockScreenLyricsInNotification && dependencies.isAndroid,
       inWidget: settings.lockScreenLyricsInWidget,
     );
+    LockPlayerService.instance.configure(settings);
     _songAnalysis?.configure(settings);
     _suggestionOutcomes?.enabled = _learns(settings);
     _handler?.applySettings(previous);
@@ -735,6 +850,7 @@ class MusicPlayerRuntime {
       throw StateError('This playback runtime already owns a handler');
     }
     _handler = handler;
+    if (dependencies.isMacOS) refreshAirPlayPlayer(handler);
     if (!identical(existing, handler)) {
       _unsubscribeSourceDeletion = dependencies.sourceDeletionEvents.subscribe(
         handler.onSourceDeleted,
@@ -757,6 +873,7 @@ class MusicPlayerRuntime {
     _unsubscribeSourceMetadata?.call();
     _unsubscribeSourceMetadata = null;
     _handler = null;
+    _airPlayPlayerId.value = null;
     _restoreFuture = null;
     if (!_handlers.isClosed) _handlers.add(null);
   }
@@ -772,14 +889,29 @@ class MusicPlayerRuntime {
     return _initFuture = _initialize();
   }
 
+  /// Decks start at the in-app volume the listener left.
+  Future<void> restoreOutputVolume() async {
+    if (isDesktopPlatform) {
+      await PlaybackOutputVolumeStore.ensureRestored();
+    } else if (dependencies.isAndroid || dependencies.isIOS) {
+      await FinePlayerVolume.instance.restore();
+    }
+  }
+
   Future<MusicPlayerHandler> _initialize() async {
     _initializing = true;
     MusicPlayerHandler? created;
     try {
       // Defer even a synchronous test initializer until _initFuture is stored.
       await Future<void>.value();
-      // Desktop decks start at the in-app volume the listener left.
-      if (isDesktopPlatform) await PlaybackOutputVolumeStore.ensureRestored();
+      if (dependencies.isAndroid) {
+        unawaited(
+          safPlayerLyrics.restore().catchError((Object error) {
+            _log.w('Could not restore pending lyrics: $error');
+          }),
+        );
+      }
+      await restoreOutputVolume();
       PlaybackDependencies._skipIntervals = (
         forward: Duration(seconds: _settings.skipForwardSeconds),
         back: Duration(seconds: _settings.skipBackSeconds),
@@ -796,8 +928,16 @@ class MusicPlayerRuntime {
       _initializing = false;
       _handlers.add(handler);
       if (dependencies.isAndroid || dependencies.isIOS) {
-        PlayerWidgetService.instance.bind(handler);
+        PlayerWidgetService.instance.bind(
+          handler,
+          isLoved: (item) => _notification.isLoved(item),
+          recent: _recentlyPlayed,
+        );
       }
+      LockPlayerService.instance.feed.bind(
+        handler,
+        isLoved: (item) => _notification.isLoved(item),
+      );
       // Desktop presence goes through the Rust IPC client instead of the SDK.
       if (dependencies.isAndroid || dependencies.isIOS || isDesktopPlatform) {
         DiscordPresenceService.instance.bind(handler);
@@ -822,8 +962,21 @@ class MusicPlayerRuntime {
   }
 
   Future<void> restoreSession() {
-    if (_settings.playerMode != 'internal') return Future.value();
-    return _restoreFuture ??= restorePlaybackSession(this).then<void>((_) {});
+    if (_settings.playerMode != 'internal') {
+      _settleRestore();
+      return Future.value();
+    }
+    return _restoreFuture ??= restorePlaybackSession(
+      this,
+    ).then<void>((_) => _settleRestore());
+  }
+
+  /// Done once [restoreSession] has run: the queue left open is in the player
+  /// again, or cannot be.
+  Future<void> get restoreSettled => _restoreSettled.future;
+
+  void _settleRestore() {
+    if (!_restoreSettled.isCompleted) _restoreSettled.complete();
   }
 
   /// [MusicPlayerHandler.recoverRestoredArtwork] after [restoreSession].
@@ -853,9 +1006,16 @@ class MusicPlayerRuntime {
   ({String url, Future<void> done})? arrivingFile(String path) =>
       _arriving[path];
 
-  /// Whether [url] streams a file that is still arriving.
-  bool streamsArrivingFile(String url) =>
-      _arriving.values.any((entry) => entry.url == url);
+  /// Capture the destination at open time. A first seek may come after the
+  /// transfer has finished and the registration has already been removed.
+  ({String path, Future<void> done})? arrivingStream(String url) {
+    for (final entry in _arriving.entries) {
+      if (entry.value.url == url) {
+        return (path: entry.key, done: entry.value.done);
+      }
+    }
+    return null;
+  }
 
   /// Hands the system media session (notification, lock screen, headset and
   /// car buttons) to [remote] while it plays in this device's place, and
@@ -928,6 +1088,7 @@ class MusicPlayerRuntime {
     await _ranker?.dispose();
     await _suggestionOutcomes?.dispose();
     await _songAnalysis?.dispose();
+    _airPlayPlayerId.dispose();
     await _handlers.close();
     await _mutedPlaybackEvents.close();
     await _unplayableSongs.close();
@@ -975,6 +1136,8 @@ class MusicPlayerRuntime {
       _events((handler) => handler.playbackState);
   Stream<List<MediaItem>> queueEvents() =>
       _events((handler) => handler.queue, initial: [const []]);
+  Stream<bool> previousQueueEvents() =>
+      _events((handler) => handler.previousQueueAvailable, initial: [false]);
 }
 
 final musicPlayerRuntime = MusicPlayerRuntime();

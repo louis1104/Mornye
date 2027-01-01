@@ -3,13 +3,21 @@ import 'dart:convert';
 import 'dart:io';
 import 'package:flutter/foundation.dart' show listEquals;
 import 'package:flutter_riverpod/flutter_riverpod.dart';
+import 'package:path/path.dart' as p;
 import 'package:shared_preferences/shared_preferences.dart';
 import 'package:flutter_secure_storage/flutter_secure_storage.dart';
+import 'package:mornye/models/animation_choice.dart';
 import 'package:mornye/models/settings.dart';
 import 'package:mornye/models/album_track_time.dart';
 import 'package:mornye/models/home_layout.dart';
+import 'package:mornye/models/library_artist_grouping.dart';
 import 'package:mornye/models/library_layout.dart';
 import 'package:mornye/models/home_shortcut.dart';
+import 'package:mornye/models/lock_player_look.dart';
+import 'package:mornye/models/output_tuning.dart';
+import 'package:mornye/models/outside_look.dart';
+import 'package:mornye/models/playback_output.dart';
+import 'package:mornye/models/selection_action_id.dart';
 import 'package:mornye/models/metadata_separators.dart';
 import 'package:mornye/models/automix_options.dart';
 import 'package:mornye/constants/app_info.dart';
@@ -17,6 +25,7 @@ import 'package:mornye/services/platform_bridge.dart';
 import 'package:mornye/services/folder_path_template.dart';
 import 'package:mornye/services/download_file_recovery.dart';
 import 'package:mornye/services/secure_storage_options.dart';
+import 'package:mornye/services/song_parts.dart';
 import 'package:mornye/utils/artist_utils.dart';
 import 'package:mornye/utils/audio_format_utils.dart';
 import 'package:mornye/utils/audio_conversion_utils.dart';
@@ -27,7 +36,7 @@ import 'package:mornye/utils/logger.dart';
 const _settingsKey = 'app_settings';
 const _settingsCorruptBackupKey = 'app_settings_corrupt_backup';
 const _migrationVersionKey = 'settings_migration_version';
-const _currentMigrationVersion = 17;
+const _currentMigrationVersion = 18;
 
 /// Set while someone who had the search field on Home has not yet seen the
 /// pointer to the Search tab.
@@ -69,6 +78,12 @@ AppSettings _normalizeLoadedSettings(AppSettings loaded) {
     loaded.defaultSearchTab,
   );
   return loaded.copyWith(
+    downloadDirectory:
+        Platform.isWindows &&
+            loaded.storageMode == 'app' &&
+            p.windows.isAbsolute(loaded.downloadDirectory)
+        ? p.windows.normalize(loaded.downloadDirectory)
+        : loaded.downloadDirectory,
     useExtensionProviders: true,
     downloadFallbackExtensionIds: sanitizedDownloadFallbackExtensionIds,
     clearDownloadFallbackExtensionIds:
@@ -139,6 +154,10 @@ AppSettings resetInstallationBoundSettings(AppSettings settings) {
     downloadTreeUri: '',
     podcastFolder: '',
     podcastFolderLabel: '',
+    autoBackupEnabled: false,
+    autoBackupFolder: '',
+    autoBackupFolderLabel: '',
+    autoBackupFolderBookmark: '',
     isFirstLaunch: true,
     useAllFilesAccess: false,
     localLibraryEnabled: false,
@@ -411,6 +430,11 @@ class SettingsNotifier extends Notifier<AppSettings> {
           state.homeFeedProvider == AppSettings.homeFeedProviderOff) {
         state = state.copyWith(clearHomeFeedProvider: true);
       }
+      // Migration 18: Radio is in the bar by default. Off was the default
+      // and was stored for every install, so it is turned on once.
+      if (lastMigration > 0 && lastMigration < 18 && !state.showRadioTab) {
+        state = state.copyWith(showRadioTab: true);
+      }
       await prefs.setInt(_migrationVersionKey, _currentMigrationVersion);
       await _saveSettings();
     }
@@ -496,6 +520,15 @@ class SettingsNotifier extends Notifier<AppSettings> {
       downloadTreeUri: current.downloadTreeUri,
       podcastFolder: current.podcastFolder,
       podcastFolderLabel: current.podcastFolderLabel,
+      // Automatic backups stay as set up on this device, folder grant included.
+      autoBackupEnabled: current.autoBackupEnabled,
+      autoBackupFrequency: current.autoBackupFrequency,
+      autoBackupFolder: current.autoBackupFolder,
+      autoBackupFolderLabel: current.autoBackupFolderLabel,
+      autoBackupFolderBookmark: current.autoBackupFolderBookmark,
+      // A backup restored during setup must not end setup half way.
+      isFirstLaunch: current.isFirstLaunch,
+      hasCompletedTutorial: current.hasCompletedTutorial,
       embeddedCoverMaxDimension: _normalizeEmbeddedCoverMaxDimension(
         restored.embeddedCoverMaxDimension,
       ),
@@ -700,8 +733,14 @@ class SettingsNotifier extends Notifier<AppSettings> {
     ),
   );
 
+  void setPlaybackNormalizationAutomatic(bool enabled) =>
+      _commit(state.copyWith(playbackNormalizationAutomatic: enabled));
+
   void setPlaybackNormalizationBoost(bool enabled) =>
       _commit(state.copyWith(playbackNormalizationBoost: enabled));
+
+  void setPlaybackGain(double db) =>
+      _commit(state.copyWith(playbackGain: playbackGainFromJson(db)));
 
   void setConfirmLoudVolume(bool enabled) =>
       _commit(state.copyWith(confirmLoudVolume: enabled));
@@ -713,6 +752,9 @@ class SettingsNotifier extends Notifier<AppSettings> {
 
   void setPauseOnMute(bool enabled) =>
       _commit(state.copyWith(pauseOnMute: enabled));
+
+  void setPauseOnSleep(bool enabled) =>
+      _commit(state.copyWith(pauseOnSleep: enabled));
 
   void setHeadphoneResume(String mode) {
     if (!headphoneResumeModes.contains(mode)) return;
@@ -758,6 +800,9 @@ class SettingsNotifier extends Notifier<AppSettings> {
   void setAutoMixMatching(AutoMixMatching matching) =>
       _commit(state.copyWith(autoMixMatching: matching));
 
+  void setAutoMixAlbumsStraight(bool enabled) =>
+      _commit(state.copyWith(autoMixAlbumsStraight: enabled));
+
   void setPlaybackSpeed(double speed) =>
       _commit(state.copyWith(playbackSpeed: playbackSpeedFromJson(speed)));
 
@@ -799,6 +844,28 @@ class SettingsNotifier extends Notifier<AppSettings> {
     state.copyWith(
       podcastFolder: folder,
       podcastFolderLabel: folder.isEmpty ? '' : label,
+    ),
+  );
+
+  void setAutoBackupEnabled(bool enabled) =>
+      _commit(state.copyWith(autoBackupEnabled: enabled));
+
+  void setAutoBackupFrequency(String frequency) => _commit(
+    state.copyWith(
+      autoBackupFrequency: frequency == 'weekly' ? 'weekly' : 'daily',
+    ),
+  );
+
+  /// Saves automatic backups to [folder]; [bookmark] is its iOS grant.
+  void setAutoBackupFolder(
+    String folder, {
+    String label = '',
+    String bookmark = '',
+  }) => _commit(
+    state.copyWith(
+      autoBackupFolder: folder,
+      autoBackupFolderLabel: folder.isEmpty ? '' : label,
+      autoBackupFolderBookmark: folder.isEmpty ? '' : bookmark,
     ),
   );
 
@@ -864,8 +931,35 @@ class SettingsNotifier extends Notifier<AppSettings> {
   void setCompactPlayer(bool enabled) =>
       _commit(state.copyWith(compactPlayer: enabled));
 
+  /// Without the mixer nothing could bring a silenced part back.
+  void setSongMixer(bool enabled) {
+    if (!enabled) playbackSongLevels.value = SongLevels.whole;
+    _commit(state.copyWith(songMixer: enabled));
+  }
+
+  void setSongMixerModel(bool enabled) =>
+      _commit(state.copyWith(songMixerModel: enabled));
+
+  /// One slider for the music gives its parts one level.
+  void setSongMixerSplit(bool enabled) {
+    if (!enabled) playbackSongLevels.value = playbackSongLevels.value.joined();
+    _commit(state.copyWith(songMixerSplit: enabled));
+  }
+
+  void setSongMixerUpright(bool enabled) =>
+      _commit(state.copyWith(songMixerUpright: enabled));
+
   void setUsbBitPerfect(bool enabled) =>
       _commit(state.copyWith(usbBitPerfect: enabled));
+
+  /// One choice over the switches Android's ways out are saved as.
+  void setPlaybackOutput(PlaybackOutput output) => _commit(
+    state.copyWith(
+      usbBitPerfect: output != PlaybackOutput.automatic,
+      usbDirect: output == PlaybackOutput.usbDirect,
+      dapExclusive: output == PlaybackOutput.hiResPlayer,
+    ),
+  );
 
   void setUsbDirect(bool enabled) => _commit(
     state.copyWith(usbDirect: enabled, dapExclusive: enabled ? false : null),
@@ -879,6 +973,9 @@ class SettingsNotifier extends Notifier<AppSettings> {
 
   void setUsbMaxSampleRate(int rate) =>
       _commit(state.copyWith(usbMaxSampleRate: rate));
+
+  void setOutputTuning(OutputTuning tuning) =>
+      _commit(state.copyWith(outputTuning: tuning));
 
   void setUsbDitherHighPass(bool enabled) =>
       _commit(state.copyWith(usbDitherHighPass: enabled));
@@ -899,6 +996,12 @@ class SettingsNotifier extends Notifier<AppSettings> {
   void setWindowsDolbyEngine(bool enabled) =>
       _commit(state.copyWith(windowsDolbyEngine: enabled));
 
+  void setWindowsDolbyLoudness(String loudness) =>
+      _commit(state.copyWith(windowsDolbyLoudness: loudness));
+
+  void setQueuePlaysFirst(bool enabled) =>
+      _commit(state.copyWith(queuePlaysFirst: enabled));
+
   void setQueueNoDuplicates(bool enabled) =>
       _commit(state.copyWith(queueNoDuplicates: enabled));
 
@@ -913,6 +1016,16 @@ class SettingsNotifier extends Notifier<AppSettings> {
 
   void setEmbedMetadata(bool enabled) =>
       _commit(state.copyWith(embedMetadata: enabled));
+
+  void setDownloadTag(String tag, bool enabled) {
+    final excluded = state.excludedDownloadTags.toSet();
+    if (enabled) {
+      excluded.remove(tag);
+    } else {
+      excluded.add(tag);
+    }
+    _commit(state.copyWith(excludedDownloadTags: excluded.toList()));
+  }
 
   void setEmbeddedCoverMaxDimension(int maxDimension) => _commit(
     state.copyWith(
@@ -948,6 +1061,9 @@ class SettingsNotifier extends Notifier<AppSettings> {
 
   void setLockScreenLyrics(bool enabled) =>
       _commit(state.copyWith(lockScreenLyrics: enabled));
+
+  void setLockScreenLyricsPreference(LockScreenLyricsPreference preference) =>
+      _commit(state.copyWith(lockScreenLyricsPreference: preference));
 
   void setLockScreenLyricsKeepTitle(bool keep) =>
       _commit(state.copyWith(lockScreenLyricsKeepTitle: keep));
@@ -1003,16 +1119,6 @@ class SettingsNotifier extends Notifier<AppSettings> {
     _syncLyricsSettingsToBackend();
   }
 
-  void setLyricsIncludeTranslationNetease(bool enabled) {
-    _commit(state.copyWith(lyricsIncludeTranslationNetease: enabled));
-    _syncLyricsSettingsToBackend();
-  }
-
-  void setLyricsIncludeRomanizationNetease(bool enabled) {
-    _commit(state.copyWith(lyricsIncludeRomanizationNetease: enabled));
-    _syncLyricsSettingsToBackend();
-  }
-
   void setLyricsMultiPersonWordByWord(bool enabled) {
     _commit(state.copyWith(lyricsMultiPersonWordByWord: enabled));
     _syncLyricsSettingsToBackend();
@@ -1020,13 +1126,6 @@ class SettingsNotifier extends Notifier<AppSettings> {
 
   void setLyricsAppleElrcWordSync(bool enabled) {
     _commit(state.copyWith(lyricsAppleElrcWordSync: enabled));
-    _syncLyricsSettingsToBackend();
-  }
-
-  void setMusixmatchLanguage(String languageCode) {
-    _commit(
-      state.copyWith(musixmatchLanguage: languageCode.trim().toLowerCase()),
-    );
     _syncLyricsSettingsToBackend();
   }
 
@@ -1066,6 +1165,9 @@ class SettingsNotifier extends Notifier<AppSettings> {
   void setLyricsAiWordSync(bool enabled) =>
       _commit(state.copyWith(lyricsAiWordSync: enabled));
 
+  void setLyricsTimeWords(bool enabled) =>
+      _commit(state.copyWith(lyricsTimeWords: enabled));
+
   void setLyricsTranslationSaveTo(String target) => _commit(
     state.copyWith(
       lyricsTranslationSaveTo: lyricsTranslationSaveToFromJson(target),
@@ -1078,7 +1180,9 @@ class SettingsNotifier extends Notifier<AppSettings> {
   void setLyricsTranslateDownloads(bool enabled) =>
       _commit(state.copyWith(lyricsTranslateDownloads: enabled));
 
-  Future<void> setFirstLaunchComplete() async {
+  /// Ends setup. [skipTutorial] is for someone who restored a backup: they
+  /// know the app already.
+  Future<void> setFirstLaunchComplete({bool skipTutorial = false}) async {
     // The router leaves setup as soon as this flag changes. Persist the final
     // folder settings first so a restart cannot send the user back to setup.
     await ensureLoaded();
@@ -1091,7 +1195,10 @@ class SettingsNotifier extends Notifier<AppSettings> {
     try {
       do {
         _saveQueued = false;
-        final completed = state.copyWith(isFirstLaunch: false);
+        final completed = state.copyWith(
+          isFirstLaunch: false,
+          hasCompletedTutorial: skipTutorial ? true : null,
+        );
         if (!await prefs.setString(
           _settingsKey,
           jsonEncode(completed.toJson()),
@@ -1116,6 +1223,15 @@ class SettingsNotifier extends Notifier<AppSettings> {
   void setHasSearchedBefore() {
     if (!state.hasSearchedBefore) {
       _commit(state.copyWith(hasSearchedBefore: true));
+    }
+  }
+
+  void setCoverSearch(bool enabled) =>
+      _commit(state.copyWith(coverSearch: enabled));
+
+  void setSearchStrokeHintSeen() {
+    if (!state.searchStrokeHintSeen) {
+      _commit(state.copyWith(searchStrokeHintSeen: true));
     }
   }
 
@@ -1158,8 +1274,18 @@ class SettingsNotifier extends Notifier<AppSettings> {
     state.copyWith(libraryAlbumSortMode: libraryAlbumSortModeFromJson(mode)),
   );
 
-  void setLibraryArtistShowsSongs(bool songs) =>
-      _commit(state.copyWith(libraryArtistShowsSongs: songs));
+  void setLibraryArtistSort(String sort) => _commit(
+    state.copyWith(libraryArtistSort: libraryArtistSortFromJson(sort)),
+  );
+
+  void setLibraryArtistAlbumSort(String sort) => _commit(
+    state.copyWith(
+      libraryArtistAlbumSort: libraryArtistAlbumSortFromJson(sort),
+    ),
+  );
+
+  void setLibraryArtistGrouping(LibraryArtistGrouping grouping) =>
+      _commit(state.copyWith(libraryArtistGrouping: grouping));
 
   void setAskQualityBeforeDownload(bool enabled) =>
       _commit(state.copyWith(askQualityBeforeDownload: enabled));
@@ -1189,8 +1315,20 @@ class SettingsNotifier extends Notifier<AppSettings> {
   void setHomeRecommendations(bool enabled) =>
       _commit(state.copyWith(homeRecommendations: enabled));
 
+  void setOutsideLook(OutsideLook look) =>
+      _commit(state.copyWith(outsideLook: look));
+
+  void setLockPlayer(LockPlayerLook look) =>
+      _commit(state.copyWith(lockPlayer: look));
+
   void setHomeLayout(HomeLayout layout) =>
       _commit(state.copyWith(homeLayout: layout));
+
+  /// The selection bar's buttons in the person's order; empty brings back
+  /// the ones it ships with.
+  void setSelectionBarOrder(List<SelectionActionId> order) => _commit(
+    state.copyWith(selectionBarOrder: [for (final id in order) id.name]),
+  );
 
   /// Shows or hides a Home section, through the switch it had before the
   /// layout when it has one.
@@ -1291,20 +1429,49 @@ class SettingsNotifier extends Notifier<AppSettings> {
   void setHeroAnimationsEnabled(bool enabled) =>
       _commit(state.copyWith(heroAnimationsEnabled: enabled));
 
+  void setPerformanceMode(bool enabled) =>
+      _commit(state.copyWith(performanceMode: enabled));
+
   void setForceBackdropBlur(bool enabled) =>
       _commit(state.copyWith(forceBackdropBlur: enabled));
 
   void setHideStatusBar(bool hidden) =>
       _commit(state.copyWith(hideStatusBar: hidden));
 
+  void setSeasonalDecoration(bool enabled) =>
+      _commit(state.copyWith(seasonalDecoration: enabled));
+
   void setDesktopSongsTable(bool enabled) =>
       _commit(state.copyWith(desktopSongsTable: enabled));
+
+  void setMornyeSongFormat(bool shown) =>
+      _commit(state.copyWith(mornyeSongFormat: shown));
+
+  void setDesktopPlayerExpanded(bool enabled) =>
+      _commit(state.copyWith(desktopPlayerExpanded: enabled));
+
+  void setBorderlessTitleBarAutoHide(BorderlessTitleBarAutoHide value) =>
+      _commit(state.copyWith(borderlessTitleBarAutoHide: value));
+
+  void setDesktopCloseBehavior(DesktopCloseBehavior value) =>
+      _commit(state.copyWith(desktopCloseBehavior: value));
 
   void setInterfaceScale(double scale) =>
       _commit(state.copyWith(interfaceScale: interfaceScaleFromJson(scale)));
 
   void setAnimationSpeed(double speed) =>
       _commit(state.copyWith(animationSpeed: animationSpeedFromJson(speed)));
+
+  void setAnimationChoice(AnimationChoice choice) =>
+      _commit(state.copyWith(animationChoice: choice));
+
+  void setAnimationsIn(MotionArea area, bool on) => _commit(
+    state.copyWith(
+      animationsOff: on
+          ? ({...state.animationsOff}..remove(area))
+          : {...state.animationsOff, area},
+    ),
+  );
 
   void setExtensionVerificationBrowserMode(String mode) => _commit(
     state.copyWith(

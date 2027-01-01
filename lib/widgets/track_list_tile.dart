@@ -1,5 +1,6 @@
 import 'package:material_ui/material_ui.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
+import 'package:flutter_riverpod/misc.dart' show ProviderListenable;
 import 'package:mornye/models/track.dart';
 import 'package:mornye/providers/download_queue_provider.dart';
 import 'package:mornye/providers/local_library_provider.dart';
@@ -7,10 +8,15 @@ import 'package:mornye/providers/music_player_provider.dart';
 import 'package:mornye/providers/settings_provider.dart';
 import 'package:mornye/controllers/clickable_metadata.dart';
 import 'package:mornye/controllers/local_playback.dart';
+import 'package:mornye/theme/mornye_theme.dart';
+import 'package:mornye/utils/desktop_platform.dart';
+import 'package:mornye/utils/string_utils.dart' show formatClock;
 import 'package:mornye/widgets/audio_quality_badges.dart';
+import 'package:mornye/widgets/collection_hero/song_columns.dart';
 import 'package:mornye/widgets/track_card.dart';
 import 'package:mornye/widgets/in_library_badge.dart';
 import 'package:mornye/widgets/preview_button.dart';
+import 'package:mornye/widgets/song_menu/lifted_cover.dart';
 import 'package:mornye/widgets/track_collection_quick_actions.dart';
 
 /// Track row shared by the album and playlist screens. Tap offers another
@@ -20,7 +26,7 @@ import 'package:mornye/widgets/track_collection_quick_actions.dart';
 /// ...) and choose whether the artist name links to the artist screen.
 class TrackListTile extends ConsumerWidget {
   final Track track;
-  final bool isInHistory;
+  final ProviderListenable<bool> history;
   final void Function({bool forceQualityPicker}) onDownload;
   final Widget leading;
   final bool clickableArtist;
@@ -49,7 +55,7 @@ class TrackListTile extends ConsumerWidget {
   const TrackListTile({
     super.key,
     required this.track,
-    required this.isInHistory,
+    required this.history,
     required this.onDownload,
     required this.leading,
     this.clickableArtist = false,
@@ -68,6 +74,7 @@ class TrackListTile extends ConsumerWidget {
   @override
   Widget build(BuildContext context, WidgetRef ref) {
     final colorScheme = Theme.of(context).colorScheme;
+    final isInHistory = ref.watch(history);
     final playback = ref.watch(
       catalogTrackPlaybackUiProvider(catalogTrackKey(track)),
     );
@@ -94,6 +101,7 @@ class TrackListTile extends ConsumerWidget {
             ),
           )
         : false;
+    final hasLocalPlaybackCandidate = isInHistory || isInLocalLibrary;
     final badges = [
       ...buildQualityBadges(
         audioQuality: showQualityBadges ? track.audioQuality : null,
@@ -101,13 +109,16 @@ class TrackListTile extends ConsumerWidget {
         colorScheme: colorScheme,
         explicit: track.isExplicit,
       ),
-      if (isInLocalLibrary || isInHistory) const InLibraryBadge(),
+      if (hasLocalPlaybackCandidate) const InLibraryBadge(),
     ];
-    final omitArtist = albumRowOmitsArtist(
-      context,
-      track.artistName,
-      albumArtist,
-    );
+    // A Material phone, too, names only artists other than the album's own.
+    final omitArtist =
+        albumRowOmitsArtist(context, track.artistName, albumArtist) ||
+        (!context.isMornye &&
+            !isDesktopPlatform &&
+            albumArtist != null &&
+            track.artistName.trim().toLowerCase() ==
+                albumArtist!.trim().toLowerCase());
 
     return TrackCard(
       style: collectionTrackCardStyle(context),
@@ -137,13 +148,19 @@ class TrackListTile extends ConsumerWidget {
                     ),
               badges: badges,
             ),
+      columns: SongColumns.of(
+        context,
+        // An album's own rows leave its name out.
+        album: albumArtist == null ? track.albumName : null,
+        time: track.duration > 0 ? formatClock(track.duration) : null,
+      ),
       trailing: Row(
         mainAxisSize: MainAxisSize.min,
         children: [
           PreviewButton(track: track),
           TrackCollectionQuickActions(
             track: track,
-            hasLocalPlaybackCandidate: isInHistory || isInLocalLibrary,
+            hasLocalPlaybackCandidate: hasLocalPlaybackCandidate,
           ),
         ],
       ),
@@ -153,7 +170,7 @@ class TrackListTile extends ConsumerWidget {
               context,
               ref,
               isQueued: isQueued,
-              isInLocalLibrary: isInLocalLibrary,
+              hasLocalPlaybackCandidate: hasLocalPlaybackCandidate,
             ),
       onLongPress:
           onEnterSelectionMode ??
@@ -164,7 +181,7 @@ class TrackListTile extends ConsumerWidget {
                   ref,
                   track,
                   held: true,
-                  hasLocalPlaybackCandidate: isInHistory || isInLocalLibrary,
+                  hasLocalPlaybackCandidate: hasLocalPlaybackCandidate,
                 )),
     );
   }
@@ -173,13 +190,18 @@ class TrackListTile extends ConsumerWidget {
     BuildContext context,
     WidgetRef ref, {
     required bool isQueued,
-    required bool isInLocalLibrary,
+    required bool hasLocalPlaybackCandidate,
   }) async {
     if (isQueued) return;
 
+    void download({bool another = false}) => LiftedCover.opening(
+      context,
+      () => onDownload(forceQualityPicker: another),
+    );
+
     final settings = ref.read(settingsProvider);
-    if (settings.allowQualityVariants && (isInHistory || isInLocalLibrary)) {
-      onDownload(forceQualityPicker: true);
+    if (settings.allowQualityVariants && hasLocalPlaybackCandidate) {
+      download(another: true);
       return;
     }
 
@@ -194,7 +216,7 @@ class TrackListTile extends ConsumerWidget {
       return;
     }
 
-    onDownload();
+    download();
   }
 
   /// What a tap on the row does, for the desktop song table: offers another

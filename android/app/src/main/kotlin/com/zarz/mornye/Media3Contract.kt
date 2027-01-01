@@ -43,6 +43,22 @@ internal sealed interface Media3SourceKind {
     }
 }
 
+/** A route can temporarily require stereo without changing the user's preference. */
+internal class Media3SpatialAudio {
+    private var stereo = false
+    var enabled = true
+        private set
+
+    /** True only when a change of attributes actually requires a new output. */
+    fun update(requested: Boolean, keepStereo: Boolean?): Boolean {
+        if (keepStereo != null) stereo = keepStereo
+        val next = requested && !stereo
+        if (next == enabled) return false
+        enabled = next
+        return true
+    }
+}
+
 internal object Media3Errors {
     const val NO_PLAYER = "no_player"
     const val SUPERSEDED = "superseded"
@@ -109,6 +125,12 @@ internal object Media3Position {
  * every other player decodes them.
  */
 internal object Media3Decoding {
+    // #1305: 32-bit ART on the Galaxy A11 running Android 12 can abort
+    // while the input callback waits for the playback thread's monitor.
+    fun requiresSynchronousCodec(sdk: Int, maker: String, model: String, is64Bit: Boolean): Boolean =
+        sdk in 31..32 && !is64Bit && maker.equals("samsung", ignoreCase = true) &&
+            model.startsWith("SM-A115", ignoreCase = true)
+
     /** Codecs whose decoders have 16-bit samples to give at most. */
     private val lossy = setOf(
         "audio/mpeg",
@@ -128,10 +150,20 @@ internal object Media3Decoding {
     /**
      * Whether to ask for 16-bit PCM. [bits] is the depth the file states,
      * null when it states none: a lossless file of unknown depth keeps
-     * float. [skipSilence] needs 16-bit for every song.
+     * float. [skipSilence] needs 16-bit for every song; [chosen] is the
+     * depth the user picked for all of them, 0 for none.
      */
-    fun sixteenBit(mime: String?, bits: Int?, skipSilence: Boolean): Boolean =
-        skipSilence || (bits?.let { it <= 16 } ?: (mime?.lowercase() in lossy))
+    fun sixteenBit(mime: String?, bits: Int?, skipSilence: Boolean, chosen: Int = 0): Boolean = when {
+        skipSilence || chosen == 16 -> true
+        chosen == 32 -> false
+        else -> bits?.let { it <= 16 } ?: (mime?.lowercase() in lossy)
+    }
+
+    /** An `AudioTrack` buffer of [ms], whole frames and never below what Android needs. */
+    fun bufferBytes(ms: Int, rate: Int, frameSize: Int, minimum: Int): Int {
+        val frames = rate.toLong() * ms / 1000
+        return maxOf((frames * frameSize).toInt(), (minimum + frameSize - 1) / frameSize * frameSize)
+    }
 
     /** A PCM encoding in words, for the log. */
     fun encodingName(bits: Int?, float: Boolean): String = when {

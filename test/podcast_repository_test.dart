@@ -3,6 +3,7 @@ import 'dart:io';
 import 'dart:typed_data';
 
 import 'package:flutter_test/flutter_test.dart';
+import 'package:http/testing.dart';
 import 'package:mornye/services/media_kind.dart';
 import 'package:mornye/services/media_progress.dart';
 import 'package:mornye/services/podcasts/podcast_database.dart';
@@ -89,8 +90,7 @@ void main() {
       database: database,
       root: () async => root,
       progress: progress,
-      open: (url, {headers = const {}}) async =>
-          throw const SocketException('offline'),
+      client: MockClient((_) async => throw const SocketException('offline')),
       beginWork: (_) async {},
       endWork: () async {},
     );
@@ -223,6 +223,43 @@ void main() {
     final after = await database.episodesOf(show.id);
     expect(after.map((r) => r.episode), before.map((r) => r.episode));
     expect((await database.show(show.id))!.etag, '"v1"');
+  });
+
+  for (final status in [200, 304]) {
+    test('a show unfollowed during its refresh stays away ($status)', () async {
+      web.page(feedUrl, _feed(['a']), headers: {'etag': '"v1"'});
+      final show = await repository.subscribe(feedUrl);
+      web.page(feedUrl, _feed(['b', 'a']), status: status);
+      final refreshing = await database.show(show.id);
+      await repository.unsubscribe(show.id);
+      expect(await repository.refresh(refreshing!), isEmpty);
+      expect(await database.shows(), isEmpty);
+      expect(await database.latest(), isEmpty);
+    });
+  }
+
+  test('a long feed is stored whole', () async {
+    final guids = [for (var i = 0; i < 80; i++) 'episode-$i'];
+    web.page(feedUrl, _feed(guids));
+    final show = await repository.subscribe(feedUrl);
+    final stored = await database.episodesOf(show.id);
+    expect(stored.map((record) => record.episode.guid).toSet(), {...guids});
+    expect(stored.every((r) => r.episode.title.startsWith('Episode')), isTrue);
+  });
+
+  test('a refresh writes only the episodes that changed', () async {
+    Future<int> changes() async =>
+        (await podcastDb.rawQuery('SELECT total_changes() AS n')).single['n']!
+            as int;
+    web.page(feedUrl, _feed(['b', 'a']));
+    final show = await repository.subscribe(feedUrl);
+    final before = await changes();
+    await repository.refresh(show);
+    // The show keeps the time of the check.
+    expect(await changes(), before + 1);
+    web.page(feedUrl, _feed(['c', 'b', 'a']));
+    await repository.refresh(show);
+    expect(await changes(), before + 3);
   });
 
   test('a refresh marks only added episodes new; seen clears them', () async {
@@ -412,11 +449,20 @@ void main() {
       web.page(feedUrl, _feed(['a', 'b']), headers: {'etag': '"x"'});
       final show = await repository.subscribe(feedUrl);
       await repository.refresh(show);
+      const place = Duration(minutes: 12);
+      await progress.save(
+        mediaId: 'episode:1',
+        kind: MediaKind.episode,
+        collectionId: show.id,
+        position: place,
+      );
       final backup = jsonEncode(await repository.exportJson());
 
       await repository.unsubscribe(show.id);
+      expect(await progress.read('episode:1'), isNull);
       expect(await repository.restoreFromBackup(backup), 1);
       expect(await repository.restoreFromBackup(backup), 0);
+      expect((await progress.read('episode:1'))?.position, place);
       final restored = (await database.show(show.id))!;
       expect(restored.title, 'Example Show');
       expect(restored.etag, isNull);

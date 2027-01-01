@@ -1,5 +1,6 @@
 import 'dart:async';
 import 'dart:io';
+
 import 'package:cupertino_ui/cupertino_ui.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
@@ -11,14 +12,18 @@ import 'package:mornye/l10n/l10n.dart';
 import 'package:mornye/theme/mornye_icons.dart';
 import 'package:mornye/theme/mornye_theme.dart';
 import 'package:mornye/utils/desktop_platform.dart';
+import 'package:mornye/utils/string_utils.dart' show normalizeRemoteHttpUrl;
 import 'package:mornye/widgets/app_bottom_sheet.dart';
 import 'package:mornye/widgets/app_icon.dart';
 import 'package:mornye/widgets/desktop/desktop_page_controls.dart';
 import 'package:mornye/widgets/desktop/desktop_plain_row.dart';
 import 'package:mornye/widgets/desktop/desktop_sheet_controls.dart';
+import 'package:mornye/widgets/download_from/download_from_sheet.dart';
 import 'package:mornye/widgets/mornye_chrome.dart';
 import 'package:mornye/widgets/mornye_squircle_border.dart';
 import 'package:mornye/widgets/settings_group.dart';
+import 'package:mornye/widgets/sheet_pages.dart' show SheetFlow;
+import 'package:mornye/widgets/tv_navigation.dart';
 
 class DownloadServicePicker extends ConsumerStatefulWidget {
   final String? trackName;
@@ -40,17 +45,39 @@ class DownloadServicePicker extends ConsumerStatefulWidget {
   ConsumerState<DownloadServicePicker> createState() =>
       _DownloadServicePickerState();
 
-  static void show(
+  /// Asks for one song, whose [coverUrl] comes out of its row, or for
+  /// several, of whose [covers] the Material sheet shows the first ones. It is
+  /// the next page of [flow] or of the menu it is chosen in, and true once
+  /// [onSelect] ran.
+  static Future<bool> show(
     BuildContext context, {
+    SheetFlow? flow,
     String? trackName,
     String? artistName,
     String? coverUrl,
+    Iterable<String?>? covers,
     String? recommendedService,
     required void Function(String quality, String service) onSelect,
-  }) {
+  }) async {
+    if (materialRefreshedLayout(context)) {
+      return DownloadFromSheet.show(
+        context,
+        flow: flow,
+        title: trackName ?? context.l10n.downloadFrom,
+        artist: artistName,
+        covers: {
+          for (final cover in covers ?? [coverUrl])
+            if (cover != null && cover.isNotEmpty) cover,
+        }.take(3).toList(),
+        recommended: recommendedService,
+        lifts: covers == null,
+        onSelect: onSelect,
+      );
+    }
     final mornye = context.isMornye;
+    var picked = false;
 
-    showAppModalBottomSheet<void>(
+    await showAppModalBottomSheet<void>(
       context: context,
       useRootNavigator: true,
       isScrollControlled: true,
@@ -67,8 +94,12 @@ class DownloadServicePicker extends ConsumerStatefulWidget {
         final picker = DownloadServicePicker(
           trackName: trackName,
           artistName: artistName,
-          coverUrl: coverUrl,
-          onSelect: onSelect,
+          // It loads its cover over http only.
+          coverUrl: normalizeRemoteHttpUrl(coverUrl),
+          onSelect: (quality, service) {
+            picked = true;
+            onSelect(quality, service);
+          },
           recommendedService: recommendedService,
         );
         if (!context.isMornye) return picker;
@@ -87,23 +118,12 @@ class DownloadServicePicker extends ConsumerStatefulWidget {
         );
       },
     );
+    return picked;
   }
 }
 
 class _DownloadServicePickerState extends ConsumerState<DownloadServicePicker> {
   late String _selectedService;
-
-  List<Extension> _downloadExtensions() {
-    final extensionState = ref.read(extensionProvider);
-    return extensionState.extensions
-        .where((ext) => ext.enabled && ext.hasDownloadProvider)
-        .toList(growable: false);
-  }
-
-  bool _serviceExists(String serviceId, List<Extension> downloadExtensions) {
-    if (serviceId.isEmpty) return false;
-    return downloadExtensions.any((ext) => ext.id == serviceId);
-  }
 
   @override
   void initState() {
@@ -111,25 +131,17 @@ class _DownloadServicePickerState extends ConsumerState<DownloadServicePicker> {
     WidgetsBinding.instance.addPostFrameCallback((_) {
       if (!mounted) return;
       final notifier = ref.read(extensionProvider.notifier);
-      for (final extension in _downloadExtensions()) {
+      for (final extension in ref.read(extensionProvider).downloadProviders()) {
         if (extension.hasServiceHealth) {
           unawaited(notifier.checkExtensionHealth(extension.id));
         }
       }
     });
-    final downloadExtensions = _downloadExtensions();
-    final recommended = widget.recommendedService;
-    if (recommended != null &&
-        _serviceExists(recommended, downloadExtensions)) {
-      _selectedService = recommended;
-    } else {
-      _selectedService = ref.read(settingsProvider).defaultService;
-    }
-    if (!_serviceExists(_selectedService, downloadExtensions)) {
-      _selectedService = downloadExtensions.isNotEmpty
-          ? downloadExtensions.first.id
-          : '';
-    }
+    _selectedService = resolveEffectiveDownloadService(
+      ref.read(settingsProvider).defaultService,
+      ref.read(extensionProvider),
+      recommendedService: widget.recommendedService,
+    );
   }
 
   List<QualityOption> _getQualityOptions(List<Extension> downloadExtensions) {
@@ -156,12 +168,19 @@ class _DownloadServicePickerState extends ConsumerState<DownloadServicePicker> {
   @override
   Widget build(BuildContext context) {
     final colorScheme = Theme.of(context).colorScheme;
-    final extensions = ref.watch(
-      extensionProvider.select((state) => state.extensions),
+    // Health updates belong to the individual service rows.
+    ref.watch(
+      extensionProvider.select((s) => (s.extensions, s.providerPriority)),
     );
-    final downloadExtensions = extensions
-        .where((ext) => ext.enabled && ext.hasDownloadProvider)
-        .toList(growable: false);
+    final state = ref.read(extensionProvider);
+    final downloadExtensions = state.downloadProviders();
+    if (!downloadExtensions.any((ext) => ext.id == _selectedService)) {
+      _selectedService = resolveEffectiveDownloadService(
+        ref.read(settingsProvider).defaultService,
+        state,
+        recommendedService: widget.recommendedService,
+      );
+    }
     final hasProviders = downloadExtensions.isNotEmpty;
     final qualityOptions = _getQualityOptions(downloadExtensions);
     if (context.isMornye && isDesktopPlatform) {
@@ -413,10 +432,12 @@ class _DownloadServicePickerState extends ConsumerState<DownloadServicePicker> {
                   children: [
                     if (widget.recommendedService == ext.id)
                       Tooltip(
-                        message: '${ext.displayName} (Recommended)',
+                        message:
+                            '${ext.displayName} (${l10n.choiceRecommended})',
                         excludeFromSemantics: true,
                         child: Icon(
                           CupertinoIcons.star_fill,
+                          semanticLabel: l10n.choiceRecommended,
                           size: 10,
                           color: colorScheme.onSurfaceVariant,
                         ),
@@ -689,7 +710,8 @@ class _ServiceChip extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final colorScheme = Theme.of(context).colorScheme;
-    final accessibleLabel = isRecommended ? '$label (Recommended)' : label;
+    final recommended = context.l10n.choiceRecommended;
+    final accessibleLabel = isRecommended ? '$label ($recommended)' : label;
     Widget serviceIcon(Widget fallback) {
       final cacheSize = (18 * MediaQuery.devicePixelRatioOf(context)).ceil();
       return ClipRRect(
@@ -713,7 +735,7 @@ class _ServiceChip extends StatelessWidget {
       return Semantics(
         button: true,
         selected: isSelected,
-        hint: isRecommended ? 'Recommended' : null,
+        hint: isRecommended ? recommended : null,
         child: CupertinoButton(
           padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 12),
           borderRadius: BorderRadius.circular(24),
@@ -799,7 +821,7 @@ class _ServiceChip extends StatelessWidget {
           if (iconPath != null) ...[
             serviceIcon(
               Icon(
-                Icons.extension,
+                context.adaptiveIcon(Icons.extension),
                 size: 18,
                 color: isSelected
                     ? colorScheme.onPrimaryContainer
@@ -820,7 +842,7 @@ class _ServiceChip extends StatelessWidget {
         ],
       ),
     );
-    return GestureDetector(
+    return TvTapTarget(
       behavior: HitTestBehavior.opaque,
       onTap: onTap,
       child: ConstrainedBox(
@@ -910,7 +932,7 @@ class _NoDownloadProviderHint extends StatelessWidget {
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
           Icon(
-            Icons.extension_outlined,
+            context.adaptiveIcon(Icons.extension_outlined),
             size: 18,
             color: colorScheme.onSurfaceVariant,
           ),
@@ -1001,7 +1023,7 @@ class _TrackInfoHeaderState extends State<_TrackInfoHeader> {
                                   height: 56,
                                   color: colorScheme.surfaceContainerHighest,
                                   child: Icon(
-                                    Icons.music_note,
+                                    context.adaptiveIcon(Icons.music_note),
                                     color: colorScheme.onSurfaceVariant,
                                   ),
                                 ),
@@ -1011,7 +1033,7 @@ class _TrackInfoHeaderState extends State<_TrackInfoHeader> {
                             height: 56,
                             color: colorScheme.surfaceContainerHighest,
                             child: Icon(
-                              Icons.music_note,
+                              context.adaptiveIcon(Icons.music_note),
                               color: colorScheme.onSurfaceVariant,
                             ),
                           ),

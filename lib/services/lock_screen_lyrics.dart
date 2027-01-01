@@ -6,8 +6,13 @@ import 'package:flutter/foundation.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter/widgets.dart';
 import 'package:mornye/controllers/player_metadata_controller.dart';
-import 'package:mornye/models/theme_settings.dart';
+import 'package:mornye/models/settings.dart';
+import 'package:mornye/providers/lyrics_output_offset_provider.dart';
 import 'package:mornye/providers/song_lyrics_offset_provider.dart';
+import 'package:mornye/services/lyrics_output.dart';
+import 'package:mornye/services/lyrics_romanization.dart';
+import 'package:mornye/services/media_session_filter.dart';
+import 'package:mornye/services/romanization/text_romanizer.dart';
 import 'package:mornye/utils/logger.dart';
 import 'package:mornye/utils/lyrics_parser.dart';
 import 'package:mornye/utils/lyrics_timeline.dart';
@@ -25,7 +30,8 @@ class LockScreenLyricTimeline {
   LockScreenLyricTimeline(
     List<LyricLine> lines, {
     Duration offset = Duration.zero,
-  }) : _rows = _rowsOf(lyricsShiftedBy(lines, offset));
+    LockScreenLyricsPreference preference = LockScreenLyricsPreference.original,
+  }) : _rows = _rowsOf(lyricsShiftedBy(lines, offset), preference);
 
   /// The shortest silence that shows the song's own title again. Shorter
   /// pauses keep the line, so the title does not flicker between lines.
@@ -60,7 +66,10 @@ class LockScreenLyricTimeline {
     return (line: text.isEmpty ? null : text, next: next);
   }
 
-  static List<LyricLine> _rowsOf(List<LyricLine> lines) {
+  static List<LyricLine> _rowsOf(
+    List<LyricLine> lines,
+    LockScreenLyricsPreference preference,
+  ) {
     final rows = <LyricLine>[];
     // When the singing stopped: an empty line, or the latest known end of
     // the lines sung so far. A line without an end lasts until the next.
@@ -70,8 +79,8 @@ class LockScreenLyricTimeline {
     for (var index = 0; index < lines.length; index++) {
       final line = lines[index];
       if (line.isBackground) continue;
-      final text = line.text.replaceAll(_whitespace, ' ').trim();
-      if (text.isEmpty) {
+      final original = line.text.replaceAll(_whitespace, ' ').trim();
+      if (original.isEmpty) {
         silentFrom ??= line.time;
         continue;
       }
@@ -80,8 +89,12 @@ class LockScreenLyricTimeline {
       if (silentFrom != null && line.time - silentFrom >= minimumBreak) {
         rows.add(LyricLine(time: silentFrom, text: ''));
       }
-      rows.addAll(_partsOf(line, text, _nextStart(lines, index)));
+      // Even when the displayed words differ, the source decides where
+      // the singing ends, including an end given only by its last word.
       final end = _endOf(line);
+      rows.addAll(
+        _partsOf(line, original, preference, end, _nextStart(lines, index)),
+      );
       if (end == null) {
         sungUntil = null;
       } else if (sungUntil == null || end > sungUntil) {
@@ -110,18 +123,43 @@ class LockScreenLyricTimeline {
     return null;
   }
 
-  /// [text] of [line] in parts that fit the lock screen, each starting
-  /// when its first word is sung: by the word timing when the line has it,
-  /// else at a steady pace across the line. Every part starts before
-  /// [nextStart], so a line never shows over the one after it.
+  static (String, List<LyricWord>) _displayOf(
+    LyricLine line,
+    String original,
+    LockScreenLyricsPreference preference,
+    Duration? end,
+  ) {
+    if (preference == LockScreenLyricsPreference.original) {
+      return (original, line.words);
+    }
+    final (text, words) = preference == LockScreenLyricsPreference.romanization
+        ? (line.romanization, line.romanizationWords)
+        : (line.translation, line.translationWords);
+    final alternative = text?.replaceAll(_whitespace, ' ').trim() ?? '';
+    if (alternative.isEmpty) return (original, line.words);
+    // The parsers check that the words spell the saved text. Their starts
+    // can still fall outside this lead line, so use steady pacing then.
+    if (words.isNotEmpty &&
+        (words.last.time < line.time ||
+            (end != null && words.last.time >= end))) {
+      return (alternative, const []);
+    }
+    return (alternative, words);
+  }
+
+  /// Parts start at their first word, or at a steady pace without word
+  /// timing. Every part starts before [nextStart], so a line never shows
+  /// over the one after it.
   static List<LyricLine> _partsOf(
     LyricLine line,
-    String text,
+    String original,
+    LockScreenLyricsPreference preference,
+    Duration? own,
     Duration? nextStart,
   ) {
-    final own = _endOf(line);
     var end = own;
     if (nextStart != null && (end == null || nextStart < end)) end = nextStart;
+    final (text, words) = _displayOf(line, original, preference, end);
     end ??= line.time + _paceWithoutEnd * text.length;
     final slowest = line.time + _slowestPace * text.length;
     if (own == null && end > slowest) end = slowest;
@@ -130,7 +168,8 @@ class LockScreenLyricTimeline {
       final parts = starts.length;
       final times = [
         line.time,
-        for (final start in starts.skip(1)) _timeAt(line, text, start, end),
+        for (final start in starts.skip(1))
+          _timeAt(line.time, words, text, start, end),
       ];
       var readable = parts > 1;
       for (var part = 0; part < parts && readable; part++) {
@@ -156,24 +195,25 @@ class LockScreenLyricTimeline {
 
   /// When the character at [offset] of [text] is sung.
   static Duration _timeAt(
-    LyricLine line,
+    Duration start,
+    List<LyricWord> words,
     String text,
     int offset,
     Duration end,
   ) {
-    if (line.hasWordTiming) {
+    if (words.isNotEmpty) {
       // Spacing differs between the words and the tidied text, so count
       // the letters before [offset] and find the word that holds the next.
       var before = text.substring(0, offset).replaceAll(_whitespace, '').length;
-      for (final word in line.words) {
+      for (final word in words) {
         final letters = word.text.replaceAll(_whitespace, '').length;
         if (before < letters) {
-          return word.time < line.time ? line.time : word.time;
+          return word.time < start ? start : word.time;
         }
         before -= letters;
       }
     }
-    return line.time + (end - line.time) * (offset / text.length);
+    return start + (end - start) * (offset / text.length);
   }
 }
 
@@ -334,16 +374,17 @@ Stream<bool> _inBackground() {
   return states.stream.distinct();
 }
 
-/// The stored app-wide offset plus [item]'s own, as the player times it.
-Future<Duration> _storedLyricsOffset(MediaItemMessage item) async {
+/// The stored offset of the playing output (or the app-wide one) plus
+/// the song's own, as the player times it.
+Future<Duration> storedLyricsOffset(String title, String? artist) async {
   final prefs = await SharedPreferences.getInstance();
   return Duration(
     milliseconds:
-        normalizeLyricsOffsetMs(prefs.getInt(kLyricsOffsetKey)) +
-        storedSongLyricsOffsetMs(
+        storedLyricsOutputOffsetMs(
           prefs,
-          songLyricsOffsetKey(item.title, item.artist),
-        ),
+          LyricsOutputWatcher.instance.current.value,
+        ) +
+        storedSongLyricsOffsetMs(prefs, songLyricsOffsetKey(title, artist)),
   );
 }
 
@@ -354,40 +395,59 @@ typedef PlacedLyricLine = ({String text, bool keepTitle});
 /// The line the home screen widget shows, or null for the song as it is.
 final widgetLyricLine = ValueNotifier<PlacedLyricLine?>(null);
 
+/// Gives the lines of a song's saved lyrics the version a preference asks
+/// for, where they were saved without it.
+typedef LyricVersionFiller =
+    Future<ParsedLyrics> Function(
+      ParsedLyrics lyrics,
+      LockScreenLyricsPreference preference,
+    );
+
 /// Shows the line being sung in place of the song's title on the lock
 /// screen, or of its artist with [keepTitle], while the listener has it on.
 ///
 /// It sits right before the system media session, under
 /// `MediaSessionFilter`, so only the system sees the line. The app's own
-/// listeners (Last.fm, Discord, Link) keep the real title; the widget gets
-/// the line through [widgetLine] when the listener asks for it. Other
-/// readers of the system session, such as cars and watches, see what the
-/// lock screen shows. The lyrics are the song's own and its `.mlrc` file;
-/// nothing is searched online.
-class LockScreenLyrics extends AudioServicePlatform {
+/// listeners (Last.fm, Discord, Link) keep the real title. The widget gets
+/// the line through [widgetLine] when the listener asks for it. CarPlay
+/// shares the lock screen session, so keep its track metadata stable while
+/// the car is the audio output. Lyrics come from the song and its `.mlrc`
+/// file without an online search.
+class LockScreenLyrics extends MediaSessionProxy {
   LockScreenLyrics(
-    this.platform, {
+    super.platform, {
     Stream<bool> Function()? lockScreen,
     Stream<bool> Function()? screenOn,
     PlayerMetadataController Function()? metadata,
     Future<Duration> Function(MediaItemMessage item)? lyricsOffset,
+    Listenable? outputChanges,
+    this.fillVersions,
+    this.carAudioActive,
     ValueNotifier<PlacedLyricLine?>? widgetLine,
     this.restatePosition = false,
     DateTime Function()? now,
   }) : _lockScreen = lockScreen ?? lockScreenShowing,
        _screenOnStream = screenOn ?? screenInteractive,
        _createMetadata = metadata ?? PlayerMetadataController.new,
-       _lyricsOffset = lyricsOffset ?? _storedLyricsOffset,
+       _lyricsOffset =
+           lyricsOffset ??
+           ((item) => storedLyricsOffset(item.title, item.artist)),
        widgetLine = widgetLine ?? widgetLyricLine,
-       _now = now ?? DateTime.now;
-
-  /// The system's end of the session.
-  final AudioServicePlatform platform;
+       _now = now ?? DateTime.now {
+    // Each output may keep its own timing, and a timing may be edited.
+    _inCar = carAudioActive?.call() ?? false;
+    outputChanges?.addListener(_outputChanged);
+  }
 
   /// Whether each change goes out after a state at the current position.
   /// iOS's Now Playing takes a changed item's elapsed time from the last
   /// state as it was, so the scrubber would jump back to it.
   final bool restatePosition;
+  final bool Function()? carAudioActive;
+
+  /// Without it, only versions saved with the song show.
+  final LyricVersionFiller? fillVersions;
+  late bool _inCar;
 
   /// The shortest time between two changes, below the rate at which
   /// Android drops notification updates.
@@ -405,6 +465,7 @@ class LockScreenLyrics extends AudioServicePlatform {
   final DateTime Function() _now;
 
   bool _enabled = false;
+  LockScreenLyricsPreference _preference = LockScreenLyricsPreference.original;
   bool _keepTitle = false;
   bool _inNotification = false;
   bool _inWidget = false;
@@ -423,8 +484,14 @@ class LockScreenLyrics extends AudioServicePlatform {
   PlaybackStateMessage? _state;
 
   LockScreenLyricTimeline? _timeline;
+
+  /// The lyrics as they were read, and with [fillVersions] applied.
   ParsedLyrics? _timelineLyrics;
+  ParsedLyrics? _filledLyrics;
   String? _timelineId;
+
+  /// Counts the calls of [fillVersions], so a late one is dropped.
+  int _fills = 0;
 
   /// The line being sung, or null for the song's own title and artist.
   String? _line;
@@ -467,6 +534,15 @@ class LockScreenLyrics extends AudioServicePlatform {
     _clearTimeline();
   }
 
+  /// Rebuild from the same file snapshot, even while the session is hidden.
+  LockScreenLyricsPreference get preference => _preference;
+
+  set preference(LockScreenLyricsPreference value) {
+    if (value == _preference) return;
+    _preference = value;
+    _fillLyrics();
+  }
+
   /// Whether the line takes the artist's place and the title stays.
   bool get keepTitle => _keepTitle;
 
@@ -499,7 +575,7 @@ class LockScreenLyrics extends AudioServicePlatform {
   /// Whether the line is followed at all: some place shows it.
   bool get _active => _onSession || _onWidget;
 
-  bool get _onSession => _enabled && (_showing || _inNotification);
+  bool get _onSession => _enabled && !_inCar && (_showing || _inNotification);
 
   bool get _onWidget => _enabled && _inWidget && _screenOn;
 
@@ -536,10 +612,24 @@ class LockScreenLyrics extends AudioServicePlatform {
         if (!_active || _item?.mediaItem.id != item.id) return;
         if (offset == _offset) return;
         _offset = offset;
-        _timelineLyrics = null;
-        _lyricsChanged();
+        _rebuildTimeline();
       }, onError: (Object error) => _log.w('No lyrics offset: $error')),
     );
+  }
+
+  void _outputChanged() {
+    final inCar = carAudioActive?.call() ?? false;
+    if (_inCar != inCar) {
+      _inCar = inCar;
+      // Restore the real item immediately, even with a lyric update pending.
+      _publishing?.cancel();
+      _publishing = null;
+      _publishedAt = null;
+      _placesChanged();
+      return;
+    }
+    final item = _item?.mediaItem;
+    if (_active && item != null) _loadOffset(item);
   }
 
   /// Reads the current item's lyrics. A controller already reading the
@@ -580,15 +670,61 @@ class LockScreenLyrics extends AudioServicePlatform {
     if (identical(lyrics, _timelineLyrics) && _timelineId == id) return;
     _timelineLyrics = lyrics;
     _timelineId = id;
+    _fillLyrics();
+  }
+
+  /// Fills in the preferred version again, once there may be more of it.
+  void versionsChanged() {
+    if (_preference != LockScreenLyricsPreference.original) _fillLyrics();
+  }
+
+  /// Until the preferred version is there, a new song keeps its title and
+  /// the same song its line.
+  void _fillLyrics() {
+    final fill = ++_fills;
+    final lyrics = _timelineLyrics;
+    if (lyrics == null) return;
+    void show(ParsedLyrics filled) {
+      if (fill != _fills) return;
+      _filledLyrics = filled;
+      _rebuildTimeline();
+    }
+
+    if (fillVersions case final fillVersions?
+        when lyrics.synced &&
+            _preference != LockScreenLyricsPreference.original) {
+      unawaited(
+        fillVersions(lyrics, _preference).then(
+          show,
+          onError: (Object error) {
+            _log.w('No lyric versions: $error');
+            show(lyrics);
+          },
+        ),
+      );
+      return;
+    }
+    show(lyrics);
+  }
+
+  void _rebuildTimeline() {
+    final lyrics = _filledLyrics;
+    if (lyrics == null) return;
     _timeline = lyrics.synced && lyrics.lines.isNotEmpty
-        ? LockScreenLyricTimeline(lyrics.lines, offset: _offset)
+        ? LockScreenLyricTimeline(
+            lyrics.lines,
+            offset: _offset,
+            preference: _preference,
+          )
         : null;
     _update();
   }
 
   void _clearTimeline() {
+    _fills++;
     _timeline = null;
     _timelineLyrics = null;
+    _filledLyrics = null;
     _timelineId = null;
   }
 
@@ -780,40 +916,43 @@ class LockScreenLyrics extends AudioServicePlatform {
     _clearTimeline();
     return platform.stopService(request);
   }
-
-  @override
-  Future<void> configure(ConfigureRequest request) =>
-      platform.configure(request);
-
-  @override
-  Future<void> setQueue(SetQueueRequest request) => platform.setQueue(request);
-
-  @override
-  Future<void> setAndroidPlaybackInfo(SetAndroidPlaybackInfoRequest request) =>
-      platform.setAndroidPlaybackInfo(request);
-
-  @override
-  Future<void> androidForceEnableMediaButtons(
-    AndroidForceEnableMediaButtonsRequest request,
-  ) => platform.androidForceEnableMediaButtons(request);
-
-  @override
-  Future<void> notifyChildrenChanged(NotifyChildrenChangedRequest request) =>
-      platform.notifyChildrenChanged(request);
-
-  @override
-  void setHandlerCallbacks(AudioHandlerCallbacks callbacks) =>
-      platform.setHandlerCallbacks(callbacks);
 }
 
 LockScreenLyrics? _installed;
 bool _enabled = false;
+LockScreenLyricsPreference _preference = LockScreenLyricsPreference.original;
 bool _keepTitle = false;
 bool _inNotification = false;
 bool _inWidget = false;
+Set<LyricsScript> _readerScripts = const {};
+
+/// The AI translations already made, while the app is open to look them up.
+Future<ParsedLyrics> Function(ParsedLyrics lyrics)? _madeTranslations;
 
 /// Whether a player widget is on a home screen; unknown counts as one.
 bool _widgetPresent = true;
+
+/// Counts the times [fillLyricVersions] may give more than before.
+final lyricVersionChanges = ValueNotifier<int>(0);
+
+/// [lyrics] with the versions the player shows beside the ones saved in the
+/// song: AI translations already made, and romanization worked out on this
+/// device. A car can start music with the app closed, and has the latter.
+Future<ParsedLyrics> fillLyricVersions(
+  ParsedLyrics lyrics,
+  LockScreenLyricsPreference preference,
+) async {
+  final filled = await _madeTranslations?.call(lyrics) ?? lyrics;
+  if (preference != LockScreenLyricsPreference.romanization) return filled;
+  final readers = _readerScripts;
+  return lyricsWithOfflineRomanization(
+    filled,
+    pinyin: lyricsNeedPinyin(filled, readerScripts: readers)
+        ? await PinyinDataLoader.shared.load()
+        : null,
+    readerScripts: readers,
+  );
+}
 
 /// Installs [LockScreenLyrics] before `installMediaSessionFilter` and
 /// `AudioService.init`, which reads the platform instance once. Android and
@@ -824,6 +963,14 @@ void installLockScreenLyrics() {
   if (!ios && defaultTargetPlatform != TargetPlatform.android) return;
   final installed = _installed = LockScreenLyrics(
     AudioServicePlatform.instance,
+    fillVersions: fillLyricVersions,
+    outputChanges: Listenable.merge([
+      LyricsOutputWatcher.instance.current,
+      lyricsTimingSaves,
+    ]),
+    carAudioActive: ios
+        ? () => LyricsOutputWatcher.instance.current.value?.type == 'car'
+        : null,
     restatePosition: ios,
   );
   AudioServicePlatform.instance = installed;
@@ -831,6 +978,7 @@ void installLockScreenLyrics() {
 }
 
 void _apply(LockScreenLyrics installed) => installed
+  ..preference = _preference
   ..keepTitle = _keepTitle
   ..inNotification = _inNotification
   // Without a widget to show it, the line is not followed for one.
@@ -840,19 +988,41 @@ void _apply(LockScreenLyrics installed) => installed
 /// Turns lyrics on the lock screen on or off, and sets whether the line
 /// takes the artist's place ([keepTitle]) and whether the notification of
 /// an unlocked phone ([inNotification]) and the player widget ([inWidget])
-/// show it too, before or after installing.
+/// show it too, before or after installing. Lines in [readerScripts] are
+/// never romanized: the listener reads them.
 void configureLockScreenLyrics({
   required bool enabled,
+  LockScreenLyricsPreference preference = LockScreenLyricsPreference.original,
+  Set<LyricsScript> readerScripts = const {},
   bool keepTitle = false,
   bool inNotification = false,
   bool inWidget = false,
 }) {
   _enabled = enabled;
+  _preference = preference;
   _keepTitle = keepTitle;
   _inNotification = inNotification;
   _inWidget = inWidget;
+  final readersChanged = !setEquals(readerScripts, _readerScripts);
+  _readerScripts = readerScripts;
   final installed = _installed;
   if (installed != null) _apply(installed);
+  if (readersChanged) refreshLockScreenLyrics();
+}
+
+/// Sets where AI translations already made are looked up, or null once
+/// nothing can.
+void setLockScreenLyricsTranslations(
+  Future<ParsedLyrics> Function(ParsedLyrics lyrics)? made,
+) {
+  _madeTranslations = made;
+  refreshLockScreenLyrics();
+}
+
+/// Looks the current song's lyric versions up again.
+void refreshLockScreenLyrics() {
+  lyricVersionChanges.value++;
+  _installed?.versionsChanged();
 }
 
 /// Tells whether any player widget is on a home screen.

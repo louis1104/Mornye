@@ -303,6 +303,29 @@ void main() {
       expect(player.calls, ['move:460:451', 'remove:452']);
     });
 
+    test('removes several entries of one window at once', () async {
+      final queue = [for (var i = 0; i < 500; i++) playerItem('q$i')];
+      player.current = snapshot(queue: queue, index: 450);
+      // The window starts at entry 300; its 150 is the current song.
+      await call(LinkOps.command, {
+        'action': 'remove',
+        'args': {
+          'indexes': [151, 150, 199, 151],
+        },
+      });
+      expect(player.calls, ['remove:451,499']);
+      await expectLater(
+        call(LinkOps.command, {
+          'action': 'remove',
+          'args': {
+            'indexes': [150, 200],
+          },
+        }),
+        throwsA(linkError('invalid')),
+      );
+      expect(player.calls, ['remove:451,499']);
+    });
+
     test('keeps the current song and the window bounds', () async {
       for (final args in [
         {'index': 1},
@@ -610,6 +633,63 @@ void main() {
       expect(player.playedQueue!.single.source, '/music/a.flac');
     });
 
+    test('a smaller copy plays only where the song itself is not', () async {
+      const copied = 'cccccccccccccccccccccccccccccccc';
+      final copy = '${dir.path}/$copied.$linkUploadCopyExtension';
+      await File(copy).writeAsBytes([1]);
+      await File(
+        '${dir.path}/$fileId.$linkUploadCopyExtension',
+      ).writeAsBytes([1]);
+      final files = await linkReceivedFiles(dir.path);
+      expect(files[fileId], '${dir.path}/$fileId.flac');
+      expect(files[copied], copy);
+
+      // The check names the entries it would play from a copy.
+      final result = await call(LinkOps.handoffPlay, {
+        'queue': [phoneSong('The song'), phoneSong('A copy', id: copied)],
+        'check': true,
+      });
+      expect(result, {
+        'resolved': 2,
+        'missing': <int>[],
+        'copies': [1],
+      });
+    });
+
+    test('the song on its way wins over a copy received before', () async {
+      final streams = <String, String>{};
+      final arriving = LinkArrivingFiles(
+        register: (path, {required url, required done}) => streams[path] = url,
+      );
+      addTearDown(arriving.close);
+      await File('${dir.path}/$fileId.flac').delete();
+      await File(
+        '${dir.path}/$fileId.$linkUploadCopyExtension',
+      ).writeAsBytes([1]);
+      LinkDesktopOps(
+        player: player,
+        downloads: downloads,
+        downloadItems: () => items,
+        openUrl: (url) async {},
+        index: () => index,
+        desktopName: () => 'Studio',
+        receivedDir: () => received,
+        arriving: arriving,
+      ).register(router);
+
+      await call(LinkOps.handoffPlay, {
+        'queue': [phoneSong('Sent again')],
+        'index': 0,
+        'arriving': [
+          {'name': '$fileId.flac', 'size': 4000000},
+        ],
+      });
+      expect(
+        player.playedQueue!.single.source,
+        '${dir.path}${Platform.pathSeparator}$fileId.flac',
+      );
+    });
+
     test('append queues more songs while that handoff plays', () async {
       final started = await call(LinkOps.handoffPlay, {
         'queue': [
@@ -630,6 +710,7 @@ void main() {
         'Sent later',
         'Title b',
       ]);
+      expect(player.appendedAtEnd, [true]);
     });
 
     test('append refuses a queue that no longer plays', () async {
@@ -769,6 +850,37 @@ void main() {
       expect(queued.service, 'svc');
       expect(queued.quality, 'LOSSLESS');
     });
+
+    test(
+      'POST tracks keeps web covers and drops this computer\'s files',
+      () async {
+        for (final (cover, kept) in [
+          ('https://example.com/cover.jpg', true),
+          ('/etc/passwd', false),
+          ('file:///etc/passwd', false),
+          (r'C:\Example\state.json', false),
+          ('content://example/1', false),
+          ('network://example/1', false),
+          ('http://127.0.0.1:8080/cover', false),
+        ]) {
+          await call(LinkOps.downloads, {
+            'tracks': [
+              {
+                ...track('8').toJson(),
+                'coverUrl': cover,
+                'headerVideoUrl': cover,
+                'previewUrl': cover,
+              },
+            ],
+          });
+          final queued = downloads.queued.last.tracks.single;
+          final expected = kept ? cover : null;
+          expect(queued.coverUrl, expected, reason: cover);
+          expect(queued.headerVideoUrl, expected, reason: cover);
+          expect(queued.previewUrl, expected, reason: cover);
+        }
+      },
+    );
 
     test('POST without url or tracks is invalid', () async {
       await expectLater(call(LinkOps.downloads), throwsA(linkError('invalid')));

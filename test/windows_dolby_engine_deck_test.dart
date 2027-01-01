@@ -5,6 +5,7 @@ import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:mornye/services/dolby_audio_file.dart' show isMedia3AudioFile;
 import 'package:mornye/services/playback_deck.dart';
+import 'package:mornye/services/song_parts.dart';
 import 'package:mornye/services/windows_media_playback_deck.dart';
 
 class _Deck implements PlaybackDeck, QueuedPlaybackDeck {
@@ -177,6 +178,16 @@ List<int> _mp4(String sampleEntry, {String tags = ''}) => [
   ]),
 ];
 
+class _PartsDeck extends _Deck implements SongPartsDeck {
+  _PartsDeck() : super('mpv');
+
+  @override
+  bool get takesSongsApart => true;
+  @override
+  Future<SongPartsReading> readSongParts() async =>
+      const SongPartsReading(SongPartsState.ready, vocals: 0.2);
+}
+
 void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
 
@@ -337,6 +348,20 @@ void main() {
       );
     });
 
+    test('the parts of a song are those of the engine that plays', () async {
+      final parts = WindowsDolbyEngineDeck(
+        mpv: _PartsDeck(),
+        dolbyCodec: codec,
+        loadSupport: () async => support,
+        createWindowsMedia: () => _Deck('windows'),
+      );
+      addTearDown(parts.dispose);
+      expect(parts.takesSongsApart, isTrue);
+      expect((await parts.readSongParts()).vocals, 0.2);
+      expect(deck.takesSongsApart, isFalse);
+      expect((await deck.readSongParts()).state, SongPartsState.off);
+    });
+
     tearDown(() async {
       await deck.dispose();
       playbackWindowsDolbyEngine.value = true;
@@ -369,22 +394,48 @@ void main() {
       },
     );
 
+    test('the setting keeps Dolby songs on libmpv', () async {
+      playbackWindowsDolbyEngine.value = false;
+      await deck.setFileSource('/atmos.m4a');
+      expect(deck.activeDeck, same(mpv));
+      expect(windows, isEmpty);
+      expect(mpv.calls.last, 'file /atmos.m4a');
+    });
+
     test(
-      'the setting and exclusive output keep Dolby songs on libmpv',
+      'with exclusive output Dolby songs still play through Windows',
       () async {
-        playbackWindowsDolbyEngine.value = false;
-        await deck.setFileSource('/atmos.m4a');
+        playbackExclusiveOutput.value = true;
+        await deck.setFileSource('/song.flac');
         expect(deck.activeDeck, same(mpv));
 
-        playbackWindowsDolbyEngine.value = true;
+        await deck.setFileSource('/atmos.m4a');
+        expect(deck.activeDeck, same(windows.single));
+        expect(windows.single.calls, contains('file /atmos.m4a'));
+        // libmpv stopped, so it lets go of the exclusive device.
+        expect(mpv.calls, contains('stop'));
+
+        await deck.setFileSource('/song.flac');
+        expect(deck.activeDeck, same(mpv));
+        expect(windows.single.disposed, isTrue);
+      },
+    );
+
+    test(
+      'a device libmpv still holds plays that song through libmpv once',
+      () async {
         playbackExclusiveOutput.value = true;
+        windowsLoadError = const WindowsOutputBusy();
         await deck.setFileSource('/atmos.m4a');
         expect(deck.activeDeck, same(mpv));
-        expect(windows, isEmpty);
-        expect(
-          mpv.calls.where((call) => call == 'file /atmos.m4a'),
-          hasLength(2),
-        );
+        expect(mpv.calls.last, 'file /atmos.m4a');
+        expect(windows.single.disposed, isTrue);
+
+        // Windows gets the song again next time.
+        windowsLoadError = null;
+        await deck.setFileSource('/atmos.m4a');
+        expect(deck.activeDeck, same(windows.last));
+        expect(windows, hasLength(2));
       },
     );
 
@@ -501,6 +552,131 @@ void main() {
         'queue /next.flac',
       ]);
       expect(started, 0);
+    });
+  });
+
+  group('WindowsMediaPlaybackDeck output', () {
+    const channel = MethodChannel('com.zarz.mornye/windows_media_player');
+    final events = EventChannel('${channel.name}/events/test');
+    final messenger =
+        TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger;
+    late MockStreamHandlerEventSink sink;
+    late List<String> calls;
+    late int waits;
+    late bool closed;
+    Completer<void>? pendingStop;
+    late WindowsMediaPlaybackDeck deck;
+
+    setUp(() {
+      calls = [];
+      waits = 0;
+      closed = true;
+      pendingStop = null;
+      messenger.setMockStreamHandler(
+        events,
+        MockStreamHandler.inline(onListen: (_, value) => sink = value),
+      );
+      messenger.setMockMethodCallHandler(channel, (call) async {
+        calls.add(call.method);
+        if (call.method == 'setSource') return {'durationMs': 22000};
+        if (call.method == 'stop') await pendingStop?.future;
+        return null;
+      });
+      deck = WindowsMediaPlaybackDeck(
+        playerId: 'test',
+        beforeOutput: () async {
+          waits++;
+          return closed;
+        },
+      );
+    });
+
+    tearDown(() async {
+      await deck.dispose();
+      playbackExclusiveOutput.value = false;
+      messenger.setMockMethodCallHandler(channel, null);
+      messenger.setMockStreamHandler(events, null);
+    });
+
+    test(
+      'only a loaded source accepts playback and completion events',
+      () async {
+        var completions = 0;
+        deck.onPlayerComplete.listen((_) => completions++);
+        await deck.configureOutput();
+        await Future<void>.delayed(Duration.zero);
+        sink.success({'event': 'state', 'state': 'playing'});
+        sink.success({'event': 'completed'});
+        await Future<void>.delayed(Duration.zero);
+        expect(deck.state, PlaybackDeckState.stopped);
+        expect(completions, 0);
+
+        await deck.setFileSource('/example.m4a');
+        expect(calls, ['create', 'stop', 'setSource', 'setVolume']);
+        expect(await deck.getDuration(), const Duration(seconds: 22));
+        sink.success({'event': 'state', 'state': 'playing'});
+        await Future<void>.delayed(Duration.zero);
+        expect(deck.state, PlaybackDeckState.playing);
+        sink.success({'event': 'completed'});
+        await Future<void>.delayed(Duration.zero);
+        expect(deck.state, PlaybackDeckState.completed);
+        expect(completions, 1);
+      },
+    );
+
+    test(
+      'cancel during stop leaves the transport stopped without a native event',
+      () async {
+        await deck.setFileSource('/one.m4a');
+        await deck.resume();
+        final stop = pendingStop = Completer<void>();
+        final loading = deck.setFileSource('/two.m4a');
+        await Future<void>.delayed(Duration.zero);
+        expect(calls.last, 'stop');
+        await deck.cancelPreparation();
+        stop.complete();
+        await loading;
+        await Future<void>.delayed(Duration.zero);
+        expect(deck.state, PlaybackDeckState.stopped);
+        expect(calls.last, 'clearSource');
+      },
+    );
+
+    test('runtime errors block resume until another source loads', () async {
+      final errors = <Object>[];
+      deck.onPlayerStateChanged.listen((_) {}, onError: errors.add);
+      await deck.setNetworkSource('https://example.invalid/song.m4a');
+      await deck.resume();
+      sink.success({'event': 'error', 'errorCode': 'decoder_failed'});
+      await Future<void>.delayed(Duration.zero);
+      expect(deck.state, PlaybackDeckState.paused);
+      expect(errors.single, isA<WindowsMediaPlaybackException>());
+      await expectLater(deck.resume(), throwsA(same(errors.single)));
+      await deck.setFileSource('/next.m4a');
+      await deck.resume();
+      expect(deck.state, PlaybackDeckState.playing);
+    });
+
+    test('waits for libmpv only with exclusive output on', () async {
+      await deck.configureOutput();
+      expect(waits, 0);
+      expect(calls, contains('create'));
+
+      playbackExclusiveOutput.value = true;
+      await deck.configureOutput();
+      expect(waits, 1);
+    });
+
+    test('a device libmpv still holds fails the next song', () async {
+      playbackExclusiveOutput.value = true;
+      closed = false;
+      await deck.configureOutput();
+      expect(calls, isEmpty);
+      await expectLater(
+        deck.setFileSource('/atmos.m4a'),
+        throwsA(isA<WindowsOutputBusy>()),
+      );
+      expect(calls, isNot(contains('setSource')));
     });
   });
 }

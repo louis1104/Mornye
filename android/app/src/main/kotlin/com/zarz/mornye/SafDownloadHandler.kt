@@ -52,7 +52,7 @@ object SafDownloadHandler {
             ("total" to (System.nanoTime() - started) / 1_000_000)
     }
 
-    private fun <T> withSafNameLock(
+    internal fun <T> withSafNameLock(
         treeUriStr: String,
         relativeDir: String,
         fileName: String,
@@ -275,8 +275,6 @@ object SafDownloadHandler {
                     respObj.put("saf_staged_output", true)
                     respObj.put("saf_staged_file_name", document.name ?: stagedFileName)
                 } else if (useStagedOutput) {
-                    // Legacy caller (foreground Dart queue): publish here by
-                    // renaming the staged file to its final name.
                     val published = replaceFinalDocument(context, targetDir, document, finalFileName)
                     if (published == null) {
                         document.delete()
@@ -676,19 +674,11 @@ object SafDownloadHandler {
         }
     }
 
-    private fun forceFilenameExt(name: String, outputExt: String): String {
+    internal fun forceFilenameExt(name: String, outputExt: String): String {
         val normalizedExt = normalizeExt(outputExt)
         if (normalizedExt.isBlank()) return sanitizeFilename(name)
 
-        val safeName = sanitizeFilename(name)
-        val lower = safeName.lowercase(Locale.ROOT)
-        val knownExts = listOf(".flac", ".m4a", ".mp4", ".mp3", ".opus", ".lrc")
-        for (knownExt in knownExts) {
-            if (lower.endsWith(knownExt)) {
-                return safeName.dropLast(knownExt.length) + normalizedExt
-            }
-        }
-        return safeName + normalizedExt
+        return NativeFinalizationPolicy.withoutFileExtension(sanitizeFilename(name)) + normalizedExt
     }
 
     internal fun buildStagedSafFileName(fileName: String): String {

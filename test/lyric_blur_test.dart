@@ -2,9 +2,10 @@ import 'dart:ui' as ui;
 
 import 'package:flutter/foundation.dart' show ValueListenable;
 import 'package:material_ui/material_ui.dart';
-import 'package:flutter/rendering.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:mornye/widgets/lyric_blur.dart';
+
+import 'support/blur_snapshot.dart';
 
 const _devicePixelRatio = 3.0;
 
@@ -18,6 +19,7 @@ class _Line {
     this.width = 300,
     this.sigma = 3.6,
     this.settled = true,
+    this.deferCapture = false,
     this.devicePixelRatio = _devicePixelRatio,
   });
 
@@ -29,6 +31,7 @@ class _Line {
   final double width;
   final double sigma;
   final bool settled;
+  final bool deferCapture;
   final double devicePixelRatio;
 
   Widget build({ValueListenable<double>? offset}) => MaterialApp(
@@ -43,7 +46,7 @@ class _Line {
         child: Align(
           alignment: Alignment.topLeft,
           child: RepaintBoundary(
-            key: const ValueKey('capture'),
+            key: blurCapture,
             child: Padding(
               padding: const EdgeInsets.all(24),
               child: ValueListenableBuilder<double>(
@@ -57,6 +60,7 @@ class _Line {
                   child: LyricBlur(
                     sigma: sigma,
                     settled: settled,
+                    deferCapture: deferCapture,
                     child: Builder(
                       builder: (context) => Text(
                         text,
@@ -99,108 +103,25 @@ ui.Image? _snapshot(WidgetTester tester) => _render(tester).debugSnapshot;
 
 Future<ui.Image> _settle(WidgetTester tester, Widget line) async {
   await tester.pumpWidget(line);
+  return _settleFrames(tester);
+}
+
+Future<ui.Image> _settleFrames(WidgetTester tester) async {
   // The first settled frame blurs live; the next unchanged frame snapshots.
   expect(_snapshot(tester), isNull);
+  expect(_hasLiveBlur(tester), isTrue);
   await tester.pump();
   return _snapshot(tester)!;
 }
 
-bool _hasLiveBlur(WidgetTester tester) {
-  var found = false;
-  void visit(Layer layer) {
-    if (layer is ImageFilterLayer) found = true;
-    if (layer is ContainerLayer) {
-      for (
-        var child = layer.firstChild;
-        child != null;
-        child = child.nextSibling
-      ) {
-        visit(child);
-      }
-    }
-  }
-
-  visit(_render(tester).debugLayer!);
-  return found;
-}
-
-Future<List<int>> _pixels(WidgetTester tester) async {
-  final boundary = tester.renderObject<RenderRepaintBoundary>(
-    find.byKey(const ValueKey('capture')),
-  );
-  return (await tester.runAsync(() async {
-    final image = await boundary.toImage(pixelRatio: _devicePixelRatio);
-    final bytes = (await image.toByteData(format: ui.ImageByteFormat.rawRgba))!;
-    image.dispose();
-    return bytes.buffer.asUint8List().toList();
-  }))!;
-}
+bool _hasLiveBlur(WidgetTester tester) => hasLiveBlur(_render(tester));
 
 void main() {
-  final binding = TestWidgetsFlutterBinding.ensureInitialized();
-  setUp(() {
-    binding.handleAppLifecycleStateChanged(AppLifecycleState.resumed);
-  });
-
-  for (final state in AppLifecycleState.values) {
-    if (state == AppLifecycleState.resumed) continue;
-    testWidgets('releases the snapshot while $state and rebuilds on resume', (
-      tester,
-    ) async {
-      addTearDown(
-        () => tester.binding.handleAppLifecycleStateChanged(
-          AppLifecycleState.resumed,
-        ),
-      );
-      final before = await _settle(tester, const _Line().build());
-
-      tester.binding.handleAppLifecycleStateChanged(state);
-      expect(before.debugDisposed, isTrue);
-      for (var frame = 0; frame < 3; frame++) {
-        tester.binding.scheduleForcedFrame();
-        await tester.pump();
-        expect(_snapshot(tester), isNull);
-      }
-      expect(tester.binding.hasScheduledFrame, isFalse);
-
-      tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.resumed);
-      await tester.pump();
-      expect(_snapshot(tester), isNull);
-      expect(_hasLiveBlur(tester), isTrue);
-      await tester.pump();
-      final after = _snapshot(tester)!;
-      expect(after, isNot(same(before)));
-      expect(after.debugDisposed, isFalse);
-    });
-  }
-
-  testWidgets('a pending snapshot repaint stops when focus is lost mid-frame', (
-    tester,
-  ) async {
-    addTearDown(
-      () => tester.binding.handleAppLifecycleStateChanged(
-        AppLifecycleState.resumed,
-      ),
-    );
-    tester.binding.addPostFrameCallback((_) {
-      tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.inactive);
-    });
-    await tester.pumpWidget(const _Line().build());
-    for (var frame = 0; frame < 3; frame++) {
-      tester.binding.scheduleFrame();
-      await tester.pump();
-      expect(_snapshot(tester), isNull);
-    }
-    expect(tester.binding.hasScheduledFrame, isFalse);
-
-    tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.resumed);
-    await tester.pump();
-    await tester.pump();
-    expect(_snapshot(tester), isNotNull);
-    await tester.pumpWidget(const SizedBox());
-    tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.inactive);
-    expect(tester.takeException(), isNull);
-  });
+  testBlurLifecycle(
+    scene: const _Line().build,
+    image: _snapshot,
+    settleFrames: _settleFrames,
+  );
 
   testWidgets('a line blurs live until its blur settles', (tester) async {
     await tester.pumpWidget(const _Line(sigma: 2, settled: false).build());
@@ -238,6 +159,7 @@ void main() {
   });
 
   testWidgets('an unblurred line is never snapshotted', (tester) async {
+    final binding = tester.binding;
     await tester.pumpWidget(const _Line(sigma: 0).build());
     for (var frame = 0; frame < 3; frame++) {
       await tester.pump();
@@ -245,17 +167,64 @@ void main() {
     }
     expect(_render(tester).isRepaintBoundary, isTrue);
     expect(tester.binding.hasScheduledFrame, isFalse);
+    binding.handleAppLifecycleStateChanged(AppLifecycleState.inactive);
+    expect(_render(tester).debugNeedsPaint, isFalse);
+    binding.handleAppLifecycleStateChanged(AppLifecycleState.resumed);
+    expect(_render(tester).debugNeedsPaint, isFalse);
+    final image = await _settle(tester, const _Line().build());
+    binding.handleAppLifecycleStateChanged(AppLifecycleState.inactive);
+    expect(image.debugDisposed, isTrue);
+    binding.handleAppLifecycleStateChanged(AppLifecycleState.resumed);
   });
 
   testWidgets('the snapshot matches the live blur', (tester) async {
     await tester.pumpWidget(const _Line(settled: false).build());
     await tester.pump();
-    final live = await _pixels(tester);
+    final live = await blurPixels(tester, _devicePixelRatio);
     await _settle(tester, const _Line().build());
     expect(_hasLiveBlur(tester), isFalse);
     // The host renderer draws the snapshot exactly like the live blur.
-    expect(await _pixels(tester), live);
+    expect(await blurPixels(tester, _devicePixelRatio), live);
   });
+
+  testWidgets('a pending capture waits for the scrub without losing blur', (
+    tester,
+  ) async {
+    await tester.pumpWidget(const _Line().build());
+    expect(_snapshot(tester), isNull);
+    final before = await blurPixels(tester, _devicePixelRatio);
+    await tester.pumpWidget(const _Line(deferCapture: true).build());
+    for (var i = 0; i < 4; i++) {
+      await tester.pump(const Duration(microseconds: 8333));
+      expect(_snapshot(tester), isNull);
+      expect(_hasLiveBlur(tester), isTrue);
+    }
+    expect(await blurPixels(tester, _devicePixelRatio), before);
+    await _settle(tester, const _Line().build());
+    expect(await blurPixels(tester, _devicePixelRatio), before);
+  });
+
+  testWidgets(
+    'a scrub keeps an unchanged blur in a visible Linux window only',
+    (tester) async {
+      final binding = tester.binding;
+      final before = await _settle(tester, const _Line().build());
+      _render(tester).deferCapture = true;
+      binding.handleAppLifecycleStateChanged(AppLifecycleState.inactive);
+      await tester.pump();
+      expect(_snapshot(tester), same(before));
+      binding.handleAppLifecycleStateChanged(AppLifecycleState.hidden);
+      expect(before.debugDisposed, isTrue);
+      binding.handleAppLifecycleStateChanged(AppLifecycleState.inactive);
+      binding.handleAppLifecycleStateChanged(AppLifecycleState.resumed);
+      await tester.pumpAndSettle();
+      expect(_snapshot(tester), isNull);
+      _render(tester).deferCapture = false;
+      await tester.pump();
+      await _settleFrames(tester);
+    },
+    variant: TargetPlatformVariant.only(TargetPlatform.linux),
+  );
 
   const changes = {
     'text': _Line(text: 'Another defocused line'),

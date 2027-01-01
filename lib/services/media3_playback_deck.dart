@@ -3,12 +3,16 @@ import 'dart:math' as math;
 
 import 'package:flutter/foundation.dart';
 import 'package:flutter/services.dart';
+import 'package:mornye/services/audio_route_info.dart';
+import 'package:mornye/services/channel_playback_deck.dart';
 import 'package:mornye/services/dolby_audio_file.dart';
 import 'package:mornye/services/music_playback_deck.dart';
 import 'package:mornye/services/playback_deck.dart';
 import 'package:mornye/services/playback_equalizer.dart';
+import 'package:mornye/services/song_parts.dart';
 import 'package:mornye/services/streaming/stream_relay.dart';
 import 'package:mornye/services/switching_playback_deck.dart';
+import 'package:mornye/services/usb_output.dart';
 import 'package:mornye/utils/audio_format_utils.dart';
 import 'package:mornye/utils/logger.dart';
 
@@ -64,14 +68,20 @@ PlaybackDeckState? _eventState(Object? state) => switch (state) {
 ///
 /// The native player is created on first use. Each source owns a token, so
 /// a reply or event for an earlier one cannot affect the next song.
-class Media3PlaybackDeck implements PlaybackDeck, QueuedPlaybackDeck {
-  Media3PlaybackDeck({required this.playerId}) {
+class Media3PlaybackDeck extends ChannelPlaybackDeck
+    implements QueuedPlaybackDeck, SongPartsDeck {
+  Media3PlaybackDeck({required super.playerId})
+    : super(channel: _channel, log: _log) {
     playbackEqualizer.addListener(_equalizerChanged);
-    playbackOutputVolume.addListener(_outputVolumeChanged);
+    playbackMixGainChanges.addListener(_outputVolumeChanged);
     playbackSkipSilence.addListener(_skipSilenceChanged);
     playbackSpatialAudio.addListener(_spatialAudioChanged);
+    playbackOutputTuning.addListener(_outputTuningChanged);
     playbackSpeed.addListener(_parametersChanged);
     playbackPitch.addListener(_parametersChanged);
+    playbackSongLevels.addListener(_songPartsChanged);
+    playbackSongLevelsArmed.addListener(_songPartsChanged);
+    playbackSongPartsModel.addListener(_songPartsChanged);
   }
 
   static const _channel = MethodChannel('com.zarz.mornye/media3_player');
@@ -89,31 +99,11 @@ class Media3PlaybackDeck implements PlaybackDeck, QueuedPlaybackDeck {
   /// audioplayers.
   static bool get isAvailable => debugAvailableOverride ?? !_missing;
 
-  final String playerId;
-  final _states = StreamController<PlaybackDeckState>.broadcast();
-  final _durations = StreamController<Duration>.broadcast();
-  final _positions = StreamController<Duration>.broadcast();
-  final _completions = StreamController<void>.broadcast();
-  Future<void>? _created;
-  StreamSubscription<dynamic>? _events;
-  PlaybackDeckState _state = PlaybackDeckState.stopped;
-  AsyncError? _failure;
-  Duration? _duration;
-
-  /// Whether the current source loaded and has not failed since.
-  bool _loaded = false;
-
-  /// Completes when a source still preparing is abandoned.
-  Completer<void>? _preparation;
-  int _token = 0;
   double _gain = 1;
   ({double volume, double output, void Function() onStarted})? _next;
-  Duration? _positionInterval;
-  bool Function()? _positionWanted;
-  Timer? _positionTimer;
-  bool _polling = false;
-  bool _disposed = false;
   bool _equalizerSent = false;
+  int _equalizerRevision = 0;
+  bool _equalizerFailed = false;
 
   /// The native player starts with silence skipping off; only a change from
   /// that is sent.
@@ -122,6 +112,10 @@ class Media3PlaybackDeck implements PlaybackDeck, QueuedPlaybackDeck {
   /// The native player starts with spatialization allowed (auto); only a
   /// change from that is sent.
   bool _spatialAudioSent = true;
+
+  /// The native player starts with its own format and buffer; only a change
+  /// from that is sent.
+  ({int bits, int bufferMs}) _outputSent = (bits: 0, bufferMs: 0);
 
   /// The rate [setPlaybackRate] gave, before [playbackSpeed].
   double _rate = 1;
@@ -133,45 +127,29 @@ class Media3PlaybackDeck implements PlaybackDeck, QueuedPlaybackDeck {
   Future<void> _equalizerWrite = Future.value();
 
   @override
-  PlaybackDeckState get state => _state;
-  @override
-  bool get isDirect => false;
-  @override
   PlaybackTempoSupport get tempoSupport => PlaybackTempoSupport.full;
-  @override
-  bool get needsSourceReload => false;
-  @override
-  Stream<PlaybackDeckState> get onPlayerStateChanged => _states.stream;
-  @override
-  Stream<Duration> get onDurationChanged => _durations.stream;
-  @override
-  Stream<Duration> get onPositionChanged => _positions.stream;
-  @override
-  Stream<void> get onPlayerComplete => _completions.stream;
 
   @override
-  bool get canQueueNextSource => !_disposed && _loaded && _preparation == null;
+  bool get canQueueNextSource => sourceReady;
 
-  Future<void> _ensureCreated() => _created ??= _create();
+  /// The transport keeps its last state during buffering and output
+  /// suppression. Check the actual renderer before recovering a stalled song.
+  Future<bool> isOutputPlaying() async {
+    if (!sourceReady || state != PlaybackDeckState.playing) return false;
+    final token = sourceToken;
+    final playing = await invoke<bool>('isPlaying', const {}, token);
+    return playing == true &&
+        token == sourceToken &&
+        state == PlaybackDeckState.playing;
+  }
 
-  Future<void> _create() async {
-    try {
-      await _channel.invokeMethod<Object?>('create', {'playerId': playerId});
-    } catch (error) {
-      // Nothing to release; a later call tries again.
-      _created = null;
-      if (error is MissingPluginException) _missing = true;
-      rethrow;
-    }
-    // dispose releases the native player once this completes.
-    if (_disposed) return;
-    // The native side registers this stream before create replies.
-    _events = EventChannel('com.zarz.mornye/media3_player/events/$playerId')
-        .receiveBroadcastStream()
-        .listen(
-          _onEvent,
-          onError: (Object error) => _log.w('Player events: $error'),
-        );
+  @override
+  void onCreateFailure(Object error) {
+    if (error is MissingPluginException) _missing = true;
+  }
+
+  @override
+  Future<void> onCreated() async {
     if (playbackEqualizer.value.enabled || _boostWanted > 0) {
       _equalizerWrite = _equalizerWrite.then((_) => _syncEqualizer());
     }
@@ -180,6 +158,10 @@ class Media3PlaybackDeck implements PlaybackDeck, QueuedPlaybackDeck {
     if (playbackSkipSilence.value) await _sendSkipSilence();
     // Before the first source, so its output never opens spatialized.
     if (!playbackSpatialAudio.value) await _sendSpatialAudio();
+    // Before the first source, whose output takes the format and buffer.
+    await _sendOutputTuning();
+    // Before the first source, whose parts are then looked for at once.
+    await _sendSongParts();
     await _sendParameters();
   }
 
@@ -188,16 +170,17 @@ class Media3PlaybackDeck implements PlaybackDeck, QueuedPlaybackDeck {
     return (speed: speed, pitch: playbackPitch.value.factorAt(speed));
   }
 
-  void _parametersChanged() {
-    final created = _created;
-    if (_disposed || created == null) return;
+  void _whenCreated(Future<void> Function() apply) {
+    final created = creation;
+    if (disposed || created == null) return;
     unawaited(
       created.then((_) async {
-        if (_disposed) return;
-        await _sendParameters();
+        if (!disposed) await apply();
       }, onError: (Object _) {}),
     );
   }
+
+  void _parametersChanged() => _whenCreated(_sendParameters);
 
   /// ExoPlayer applies them at once, keeps them for queued songs, and does
   /// not start a paused player.
@@ -219,23 +202,13 @@ class Media3PlaybackDeck implements PlaybackDeck, QueuedPlaybackDeck {
     }
   }
 
-  void _spatialAudioChanged() {
-    final created = _created;
-    if (_disposed || created == null) return;
-    unawaited(
-      created.then((_) async {
-        if (_disposed || playbackSpatialAudio.value == _spatialAudioSent) {
-          return;
-        }
-        await _sendSpatialAudio();
-      }, onError: (Object _) {}),
-    );
-  }
+  void _spatialAudioChanged() => _whenCreated(_sendSpatialAudio);
 
   /// Applies live: the native side reopens its output at the current
   /// position with the new spatialization behavior.
   Future<void> _sendSpatialAudio() async {
     final enabled = playbackSpatialAudio.value;
+    if (enabled == _spatialAudioSent) return;
     _spatialAudioSent = enabled;
     try {
       await _channel.invokeMethod<void>('setSpatialAudio', {
@@ -249,21 +222,37 @@ class Media3PlaybackDeck implements PlaybackDeck, QueuedPlaybackDeck {
     }
   }
 
-  void _skipSilenceChanged() {
-    final created = _created;
-    if (_disposed || created == null) return;
-    unawaited(
-      created.then((_) async {
-        if (_disposed || playbackSkipSilence.value == _skipSilenceSent) return;
-        await _sendSkipSilence();
-      }, onError: (Object _) {}),
+  void _outputTuningChanged() => _whenCreated(_sendOutputTuning);
+
+  /// The native side takes it from the next song on.
+  Future<void> _sendOutputTuning() async {
+    final tuning = playbackOutputTuning.value;
+    final output = (
+      bits: tuning.trackFormat.bits,
+      bufferMs: tuning.trackBufferMs,
     );
+    if (output == _outputSent) return;
+    _outputSent = output;
+    try {
+      await _channel.invokeMethod<void>('setOutput', {
+        'playerId': playerId,
+        'bits': output.bits,
+        'bufferMs': output.bufferMs,
+      });
+    } on PlatformException catch (error) {
+      _log.w('Output format unavailable: ${error.code}');
+    } on MissingPluginException {
+      // An older native player: its own format and buffer stay.
+    }
   }
+
+  void _skipSilenceChanged() => _whenCreated(_sendSkipSilence);
 
   /// Applies live. The native side decodes to 16-bit while it is on, which
   /// a song already decoding to float adopts from its next decoder start.
   Future<void> _sendSkipSilence() async {
     final enabled = playbackSkipSilence.value;
+    if (enabled == _skipSilenceSent) return;
     _skipSilenceSent = enabled;
     try {
       await _channel.invokeMethod<void>('setSkipSilence', {
@@ -277,40 +266,76 @@ class Media3PlaybackDeck implements PlaybackDeck, QueuedPlaybackDeck {
     }
   }
 
-  /// Calls [method] for this player, creating it first. Null once disposed.
-  Future<T?> _invoke<T>(
-    String method, [
-    Map<String, Object?> arguments = const {},
-  ]) async {
-    if (_disposed) return null;
-    await _ensureCreated();
-    if (_disposed) return null;
-    return _channel.invokeMethod<T>(method, {
-      'playerId': playerId,
-      ...arguments,
-    });
+  /// The order last sent; the native player starts with the whole song and
+  /// keeps an order for later sources.
+  SongPartsOrder _songPartsSent = (
+    levels: SongLevels.whole,
+    armed: false,
+    model: null,
+  );
+  bool _songPartsWriting = false;
+
+  /// False once the native player refused an order.
+  bool _songPartsTaken = true;
+
+  @override
+  bool get takesSongsApart => true;
+
+  void _songPartsChanged() => _whenCreated(_sendSongParts);
+
+  /// A slider moves faster than the player answers: only the latest levels
+  /// are sent once it has.
+  Future<void> _sendSongParts() async {
+    if (_songPartsWriting) return;
+    _songPartsWriting = true;
+    try {
+      while (!disposed) {
+        final order = currentSongPartsOrder();
+        if (order == _songPartsSent) return;
+        // A model alone changes nothing that plays.
+        if (order.levels == SongLevels.whole &&
+            !order.armed &&
+            _songPartsSent.levels == SongLevels.whole &&
+            !_songPartsSent.armed) {
+          return;
+        }
+        _songPartsSent = order;
+        await _channel
+            .invokeMethod<void>('setSongParts', {
+              'playerId': playerId,
+              ...songPartsArguments(order),
+            })
+            .timeout(const Duration(seconds: 5));
+        _songPartsTaken = true;
+      }
+    } catch (error) {
+      _songPartsTaken = false;
+      _log.w('Song parts unavailable: $error');
+    } finally {
+      _songPartsWriting = false;
+    }
   }
 
-  void _setState(PlaybackDeckState value) {
-    if (_state == value || _disposed) return;
-    _state = value;
-    _syncPositionTimer();
-    _states.add(value);
+  @override
+  Future<SongPartsReading> readSongParts() async {
+    if (creation == null) return SongPartsReading.off;
+    const unavailable = SongPartsReading(SongPartsState.unavailable);
+    if (!_songPartsTaken) return unavailable;
+    try {
+      return SongPartsReading.fromReply(
+        await _channel.invokeMapMethod('getSongParts', {'playerId': playerId}),
+      );
+    } catch (_) {
+      return unavailable;
+    }
   }
 
-  void _onEvent(dynamic event) {
-    if (_disposed || event is! Map) return;
+  @override
+  void handlePlayerEvent(Map<Object?, Object?> event) {
     switch (event['event']) {
       case 'state':
-        // A source still preparing replies through setSource.
         final state = _eventState(event['state']);
-        if (state != null && _preparation == null) _setState(state);
-      case 'duration':
-        final milliseconds = event['durationMs'];
-        if (milliseconds is num && milliseconds > 0) {
-          _duration = Duration(milliseconds: milliseconds.toInt());
-          _durations.add(_duration!);
-        }
+        if (state != null) updateState(state);
       case 'transition':
         final next = _next;
         _next = null;
@@ -319,8 +344,8 @@ class Media3PlaybackDeck implements PlaybackDeck, QueuedPlaybackDeck {
           return;
         }
         _gain = next.volume;
-        _duration = null;
-        if (playbackOutputVolume.value != next.output) _outputVolumeChanged();
+        advanceSource();
+        if (playbackMixGain != next.output) _outputVolumeChanged();
         if (_boostWanted != _boostAsked) _equalizerChanged();
         next.onStarted();
       case 'trace':
@@ -333,76 +358,33 @@ class Media3PlaybackDeck implements PlaybackDeck, QueuedPlaybackDeck {
         }
       case 'completed':
         _next = null;
-        _setState(PlaybackDeckState.completed);
-        _completions.add(null);
+        completePlayback();
+      case 'equalizerError':
+        // The session effect may only be created after setEqualizer replied.
+        // Serialize its failure with slider changes and normalization writes.
+        final revision = event['revision'];
+        _equalizerWrite = _equalizerWrite.then((_) async {
+          if (disposed || revision != _equalizerRevision) return;
+          await _equalizerUnavailable();
+        });
       case 'error':
-        // Preparation failures fail setSource instead.
-        if (_preparation != null) return;
-        final failure = Media3PlaybackException(
-          event['message'] as String? ?? 'Android could not play this audio.',
-          errorCode: event['errorCode'] as String?,
-          prepared: event['prepared'] == true,
-        );
-        final stack = StackTrace.current;
-        _failure = AsyncError(failure, stack);
-        _loaded = false;
         _next = null;
-        // The native player is left paused; the error tells the runtime.
-        _state = PlaybackDeckState.paused;
-        _syncPositionTimer();
-        _states.addError(failure, stack);
+        failPlayback(
+          Media3PlaybackException(
+            event['message'] as String? ?? 'Android could not play this audio.',
+            errorCode: event['errorCode'] as String?,
+            prepared: event['prepared'] == true,
+          ),
+        );
     }
   }
-
-  @override
-  void startPositionUpdates(Duration interval, {bool Function()? wanted}) {
-    _positionInterval = interval;
-    _positionWanted = wanted;
-    _positionTimer?.cancel();
-    _positionTimer = null;
-    _syncPositionTimer();
-  }
-
-  /// Positions are read only while playing, so an idle deck does not wake
-  /// the isolate. A timer rather than frames: AutoMix runs with the display
-  /// asleep.
-  void _syncPositionTimer() {
-    final interval = _positionInterval;
-    if (_disposed || interval == null || _state != PlaybackDeckState.playing) {
-      _positionTimer?.cancel();
-      _positionTimer = null;
-      return;
-    }
-    _positionTimer ??= Timer.periodic(interval, (_) async {
-      if (_polling || _disposed || !(_positionWanted?.call() ?? true)) return;
-      _polling = true;
-      final token = _token;
-      try {
-        final position = await getCurrentPosition();
-        if (!_disposed && token == _token && position != null) {
-          _positions.add(position);
-        }
-      } on PlatformException catch (error) {
-        _log.w('Position unavailable: ${error.code}');
-      } finally {
-        _polling = false;
-      }
-    });
-  }
-
-  /// The player is configured once, when it is created: music attributes,
-  /// no audio focus (the app owns it) and offload off.
-  @override
-  Future<void> configureOutput() =>
-      _disposed ? Future.value() : _ensureCreated();
 
   double get _volume => _playerVolume(_gain);
 
   /// The player's own volume for [gain]: what is left below the raise the
   /// equalizer stage carries.
   double _playerVolume(double gain) =>
-      ((gain / math.pow(10, _boostDb / 20)).clamp(0.0, 1.0) *
-              playbackOutputVolume.value)
+      ((gain / math.pow(10, _boostDb / 20)).clamp(0.0, 1.0) * playbackMixGain)
           .clamp(0.0, 1.0);
 
   /// The raise above full volume [setVolume] asks for, in dB.
@@ -411,13 +393,15 @@ class Media3PlaybackDeck implements PlaybackDeck, QueuedPlaybackDeck {
   /// The raise last sent, and the one the equalizer stage carries.
   double _boostAsked = 0;
   double _boostDb = 0;
+  double get maximumAppliedGain => math.pow(10, _boostDb / 20).toDouble();
+  bool get canRaiseVolume => !_boostRefused;
   bool _boostRefused = false;
 
   Future<void> _setBoost(double db) async {
     if (db == _boostDb) return;
     _boostDb = db;
-    if (!_disposed && _created != null) {
-      await _invoke<void>('setVolume', {'volume': _volume});
+    if (!disposed && creation != null) {
+      await invoke<void>('setVolume', {'volume': _volume});
     }
   }
 
@@ -427,13 +411,13 @@ class Media3PlaybackDeck implements PlaybackDeck, QueuedPlaybackDeck {
     // Until the equalizer takes a new raise the song stays at or below what
     // is asked.
     if (_boostWanted != _boostAsked) _equalizerChanged();
-    await _invoke<void>('setVolume', {'volume': _volume});
+    await invoke<void>('setVolume', {'volume': _volume});
   }
 
   void _outputVolumeChanged() {
-    if (_disposed || _created == null) return;
+    if (disposed || creation == null) return;
     unawaited(
-      _invoke<void>('setVolume', {
+      invoke<void>('setVolume', {
         'volume': _volume,
       }).catchError((Object error) => _log.w('Output volume: $error')),
     );
@@ -443,142 +427,51 @@ class Media3PlaybackDeck implements PlaybackDeck, QueuedPlaybackDeck {
   Future<void> setPlaybackRate(double rate) async {
     if (rate <= 0) return;
     _rate = rate;
-    if (_disposed) return;
-    await _ensureCreated();
-    if (_disposed) return;
+    await configureOutput();
+    if (disposed) return;
     await _sendParameters();
   }
 
-  @override
-  Future<void> setNetworkSource(String url, {bool arriving = false}) =>
-      _load(url, isLocal: false);
+  void _resetBoost() {
+    // A refused raise is tried again once per song.
+    _boostRefused = false;
+    if (_equalizerFailed || _boostWanted != _boostAsked) {
+      // The next source can prepare faster than the slider debounce.
+      _equalizerTimer?.cancel();
+      _equalizerTimer = null;
+      _equalizerWrite = _equalizerWrite.then((_) => _syncEqualizer());
+    }
+  }
 
   @override
-  Future<void> setFileSource(
-    String path, {
-    bool preferBitPerfect = false,
-    bool directUsb = false,
-    bool allowDop = false,
+  Future<void> loadSource(
+    String uri, {
+    required bool isLocal,
     bool requiresDsd = false,
-    bool allowFixedVolume = false,
-    bool dapExclusive = false,
-    int usbMaxSampleRate = 0,
-    bool usbDitherHighPass = false,
+    bool compatibility = false,
   }) async {
     // ExoPlayer has no DSD decoder; the USB output on audioplayers plays it.
     if (requiresDsd) {
       await stop();
       throw UsbDsdUnavailable();
     }
-    await _load(path, isLocal: true);
-  }
-
-  Future<void> _load(String uri, {required bool isLocal}) async {
-    await stop();
-    if (_disposed) return;
-    final token = ++_token;
-    _failure = null;
-    _loaded = false;
-    _duration = null;
-    // A refused raise is tried again once per song.
-    _boostRefused = false;
-    if (_boostWanted != _boostAsked) _equalizerChanged();
-    final abandoned = _preparation = Completer<void>();
-    Map<Object?, Object?>? reply;
-    try {
-      // A newer source, clearSource, stop or dispose fails this call with
-      // `superseded`; cancelPreparation also stops waiting for it at once.
-      reply = await Future.any([
-        _invoke<Map<Object?, Object?>>('setSource', {
-          'uri': uri,
-          'isLocal': isLocal,
-        }),
-        abandoned.future.then((_) => null),
-      ]);
-    } on PlatformException catch (error, stack) {
-      if (_disposed || token != _token || error.code == 'superseded') return;
-      _failure = AsyncError(error, stack);
-      rethrow;
-    } finally {
-      if (identical(_preparation, abandoned)) _preparation = null;
-    }
-    if (_disposed || token != _token || abandoned.isCompleted) return;
-    _loaded = true;
-    final milliseconds = reply?['durationMs'];
-    if (milliseconds is num && milliseconds > 0) {
-      _duration = Duration(milliseconds: milliseconds.toInt());
-      _durations.add(_duration!);
-    }
+    final ready = await prepareSource(
+      uri,
+      isLocal: isLocal,
+      beforeLoad: _resetBoost,
+      options: compatibility ? const {'compatibility': true} : null,
+    );
     // The song must not start before the equalizer applies to it.
-    await _equalizerWrite;
+    if (ready) await _equalizerWrite;
   }
 
   @override
-  Future<void> cancelPreparation() async {
-    final preparation = _preparation;
-    if (preparation == null) return;
-    _token++;
-    _preparation = null;
-    preparation.complete();
-    try {
-      await _invoke<void>('clearSource');
-    } on PlatformException catch (error) {
-      _log.w('Could not abandon the source: ${error.code}');
-    }
-  }
-
-  void _throwFailure() {
-    final failure = _failure;
-    if (failure != null) {
-      Error.throwWithStackTrace(failure.error, failure.stackTrace);
-    }
-  }
-
-  @override
-  Future<void> resume() async {
-    _throwFailure();
-    if (_disposed || !_loaded) return;
-    final token = _token;
-    await _invoke<void>('play');
-    _throwFailure();
-    if (token == _token && _loaded) _setState(PlaybackDeckState.playing);
-  }
-
-  @override
-  Future<void> pause() async {
-    if (_disposed || _created == null) return;
-    final token = _token;
-    await _invoke<void>('pause');
-    if (_disposed || token != _token) return;
-    if (_state == PlaybackDeckState.playing) {
-      _setState(PlaybackDeckState.paused);
-    }
-    final position = await getCurrentPosition();
-    if (!_disposed && token == _token && position != null) {
-      _positions.add(position);
-    }
-  }
-
-  @override
-  Future<void> seek(Duration position) async {
-    if (_disposed) return;
-    await _invoke<void>('seek', {'positionMs': position.inMilliseconds});
-    if (!_disposed) _positions.add(position);
-  }
-
-  @override
-  Future<void> stop() async {
-    _token++;
-    final queued = _next != null;
+  Future<void> stopPlayer() async {
+    if (_next == null) return super.stopPlayer();
     _next = null;
-    final preparation = _preparation;
-    _preparation = null;
-    preparation?.complete();
-    if (_disposed || _created == null) return;
-    await _invoke<void>('stop');
-    // The prepared source stays loaded, and so would a song queued after it.
-    if (queued) await _invoke<void>('clearNext');
-    _setState(PlaybackDeckState.stopped);
+    // Stop rewinds without clearing the playlist. Send both commands in
+    // order before another stop or queue request can take their place.
+    await Future.wait([super.stopPlayer(), invoke<void>('clearNext')]);
   }
 
   @override
@@ -588,13 +481,13 @@ class Media3PlaybackDeck implements PlaybackDeck, QueuedPlaybackDeck {
     required void Function() onStarted,
   }) async {
     if (!canQueueNextSource) return false;
-    final token = _token;
-    final output = playbackOutputVolume.value;
+    final token = sourceToken;
+    final output = playbackMixGain;
     final next = _next = (volume: volume, output: output, onStarted: onStarted);
     var queued = false;
     try {
       queued =
-          await _invoke<bool>('queueNext', {
+          await invoke<bool>('queueNext', {
             'uri': source,
             'isLocal': !const {
               'http',
@@ -602,12 +495,12 @@ class Media3PlaybackDeck implements PlaybackDeck, QueuedPlaybackDeck {
             }.contains(Uri.tryParse(source)?.scheme),
             // At the raise playing now; the next one follows the transition.
             'volume': _playerVolume(volume),
-          }) ??
+          }, token) ??
           false;
     } on PlatformException catch (error) {
       _log.w('Next song not queued: ${error.code}');
     }
-    final current = !_disposed && token == _token && identical(_next, next);
+    final current = token == sourceToken && identical(_next, next);
     if (queued && current) return true;
     if (identical(_next, next)) _next = null;
     return false;
@@ -616,36 +509,12 @@ class Media3PlaybackDeck implements PlaybackDeck, QueuedPlaybackDeck {
   @override
   Future<void> clearNextSource() async {
     _next = null;
-    if (_disposed || _created == null) return;
+    if (disposed || creation == null) return;
     try {
-      await _invoke<void>('clearNext');
+      await invoke<void>('clearNext');
     } on PlatformException catch (error) {
       _log.w('Could not clear the next song: ${error.code}');
     }
-  }
-
-  /// The plugin's own queue joins songs on one player; it cannot hand its
-  /// output to another deck.
-  @override
-  Future<bool> setNextDeck(PlaybackDeck? next) async => false;
-
-  @override
-  Future<Duration?> getCurrentPosition() async {
-    if (_disposed) return null;
-    if (_created == null) return Duration.zero;
-    final milliseconds = await _invoke<num>('getPosition');
-    return milliseconds == null
-        ? null
-        : Duration(milliseconds: milliseconds.toInt());
-  }
-
-  @override
-  Future<Duration?> getDuration() async {
-    if (_disposed || _created == null) return _duration;
-    final milliseconds = await _invoke<num>('getDuration');
-    return milliseconds == null || milliseconds <= 0
-        ? _duration
-        : Duration(milliseconds: milliseconds.toInt());
   }
 
   void _equalizerChanged() {
@@ -656,90 +525,107 @@ class Media3PlaybackDeck implements PlaybackDeck, QueuedPlaybackDeck {
   }
 
   Future<void> _syncEqualizer() async {
-    if (_disposed) return;
+    if (disposed) return;
     final settings = playbackEqualizer.value;
     final asked = _boostWanted;
     final boosted = boostEqualizer(settings, asked);
+    _equalizerFailed = false;
     if (!boosted.settings.enabled && !_equalizerSent) {
       _boostAsked = asked;
       reportEqualizerError(playerId, null);
       await _setBoost(0);
       return;
     }
-    // Creating the player applies the equalizer.
-    if (_created == null) return;
+    // Creating the player sends the preset before the first decoded buffer.
+    if (creation == null) return;
     _boostAsked = asked;
+    final revision = ++_equalizerRevision;
     try {
       // A higher raise lowers the player first and a lower one waits for the
       // equalizer, so the song never plays louder than asked.
       if (boosted.boostDb > _boostDb) await _setBoost(boosted.boostDb);
-      await _invoke<void>('setEqualizer', {
+      await invoke<void>('setEqualizer', {
+        'revision': revision,
         'configuration': {
           ...boosted.settings.toNative(),
           // Kept out of the filters' integer PCM, ahead of the limiter.
           if (boosted.boostDb > 0) 'boostGain': boosted.boostDb,
         },
       }).timeout(const Duration(seconds: 3));
-      if (_disposed) return;
+      if (disposed) return;
       _equalizerSent = true;
+      reportAppliedEqualizer(playerId, settings);
       reportEqualizerError(playerId, null);
       await _setBoost(boosted.boostDb);
     } catch (error) {
-      if (_disposed) return;
-      // Without the effect (before Android 9) the song stays at full volume.
-      if (boosted.boostDb > 0 && !settings.enabled) _boostRefused = true;
+      await _equalizerUnavailable(error);
+    }
+  }
+
+  Future<void> _equalizerUnavailable([Object? error]) async {
+    if (disposed) return;
+    final enabled = playbackEqualizer.value.enabled;
+    _equalizerFailed = enabled;
+    if (_boostAsked > 0 && !enabled) _boostRefused = true;
+    reportAppliedEqualizer(playerId, null);
+    if (enabled) {
+      reportEqualizerError(
+        playerId,
+        'Equalizer is unavailable on this output${error == null ? '.' : ': $error'}',
+      );
+    }
+    try {
       await _setBoost(0);
-      if (settings.enabled) {
-        reportEqualizerError(
-          playerId,
-          'Equalizer is unavailable on this output: $error',
-        );
-      }
+    } catch (error) {
+      _log.w('Output volume: $error');
     }
   }
 
   @override
   Future<void> dispose() async {
-    if (_disposed) return;
+    if (disposed) return;
     playbackEqualizer.removeListener(_equalizerChanged);
-    playbackOutputVolume.removeListener(_outputVolumeChanged);
+    reportAppliedEqualizer(playerId, null);
+    playbackMixGainChanges.removeListener(_outputVolumeChanged);
     playbackSkipSilence.removeListener(_skipSilenceChanged);
     playbackSpatialAudio.removeListener(_spatialAudioChanged);
+    playbackOutputTuning.removeListener(_outputTuningChanged);
     playbackSpeed.removeListener(_parametersChanged);
     playbackPitch.removeListener(_parametersChanged);
+    playbackSongLevels.removeListener(_songPartsChanged);
+    playbackSongLevelsArmed.removeListener(_songPartsChanged);
+    playbackSongPartsModel.removeListener(_songPartsChanged);
     _equalizerTimer?.cancel();
     reportEqualizerError(playerId, null);
-    _disposed = true;
-    _token++;
     _next = null;
-    final preparation = _preparation;
-    _preparation = null;
-    preparation?.complete();
-    _positionTimer?.cancel();
-    _positionTimer = null;
-    _state = PlaybackDeckState.disposed;
-    await _events?.cancel();
-    final created = _created;
-    if (created != null) {
-      try {
-        await created;
-        await _channel.invokeMethod<void>('dispose', {'playerId': playerId});
-      } on MissingPluginException {
-        // Nothing was created.
-      } on PlatformException catch (error) {
-        _log.w('Could not release the player: ${error.code}');
-      }
+    await super.dispose();
+  }
+}
+
+/// A one-song retry through Android's mixer. The compatibility path asks
+/// media3 for 16-bit output and the bundled decoder where available.
+enum AndroidMixer { mediaPlayer, compatibility }
+
+class _MixerFile extends DeckSource {
+  const _MixerFile(super.location, this.mixer) : super.file();
+
+  final AndroidMixer mixer;
+
+  @override
+  Future<void> loadOn(PlaybackDeck deck) {
+    if (mixer == AndroidMixer.compatibility && deck is Media3PlaybackDeck) {
+      return deck.loadSource(location, isLocal: true, compatibility: true);
     }
-    await _states.close();
-    await _durations.close();
-    await _positions.close();
-    await _completions.close();
+    return super.loadOn(deck);
   }
 }
 
 /// Android's music deck: audioplayers, or media3 while
 /// [playbackMedia3Engine] is on. ALAC and Dolby audio also take media3 for
-/// its bundled decoder. Live stations take media3 either way: the
+/// its bundled decoder. Streamed Opus uses its seekable Ogg extractor.
+/// Podcast episodes take it because it keeps the Wi-Fi awake and never hands
+/// the sound to the audio chip in long steps, as the platform player may.
+/// Live stations take media3 either way: the
 /// platform player never finishes preparing a live AAC stream, whose bitrate
 /// it cannot tell. Sources for the native USB and AAudio
 /// outputs ([DeckSource.needsNativeOutput]) stay on audioplayers, which hosts
@@ -751,18 +637,226 @@ class Media3PlaybackDeck implements PlaybackDeck, QueuedPlaybackDeck {
 /// cannot reopen elsewhere safely: a SAF song plays from a descriptor lease
 /// that closes once it loaded, and Android may give that descriptor number
 /// to another file.
-class Media3EngineDeck extends SwitchingPlaybackDeck {
+///
+/// Only media3 can take a song apart. While the mixer needs that, songs play
+/// there, and the one playing moves over with [openAgain]'s help. Once it no
+/// longer does, the next song returns to its own engine.
+class Media3EngineDeck extends SwitchingPlaybackDeck implements SongPartsDeck {
   Media3EngineDeck({
     required PlaybackDeck audioplayers,
     required PlaybackDeck Function() createMedia3,
-  }) : super(primary: audioplayers, createAlternate: createMedia3);
+  }) : super(primary: audioplayers, createAlternate: createMedia3) {
+    _partsWanted = _needsParts;
+    playbackSongLevels.addListener(_partsChanged);
+    playbackSongLevelsArmed.addListener(_partsChanged);
+    playbackSongPartsModel.addListener(_partsChanged);
+  }
 
   final _codecHints = <String, String>{};
   final _softwareDecoderSources = Expando<bool>();
 
+  /// Where the podcast episodes about to load are, and those that loaded.
+  final _episodeHints = <String>{};
+  final _episodeSources = Expando<bool>();
+
+  /// The songs media3 did not open for their parts.
+  final _refusedParts = Expando<bool>();
+  bool _partsWanted = false;
+  bool _moving = false;
+
+  /// Opens the song playing once more for media3: calls `open` with a fresh
+  /// path to it, or with null when the path it plays from still leads there.
+  /// Not calling it keeps the song where it is. The handler sets this: it
+  /// owns the file leases and what it prepared for the next song.
+  Future<void> Function(Future<void> Function(String? path) open)? openAgain;
+
+  static bool get _needsParts =>
+      playbackSongPartsModel.value != null &&
+      (playbackSongLevelsArmed.value ||
+          playbackSongLevels.value != SongLevels.whole);
+
+  /// Whether media3 could play [source] through the ordinary output.
+  bool _canTakeApart(DeckSource? source) =>
+      Media3PlaybackDeck.isAvailable &&
+      (source == null ||
+          !source.requiresDsd && media3CanFetch(source.location));
+
+  /// Whether [source] goes to media3 for its parts.
+  bool _takesForParts(DeckSource source) =>
+      _needsParts &&
+      !source.needsNativeOutput &&
+      _refusedParts[source] != true &&
+      _canTakeApart(source);
+
+  @override
+  bool get takesSongsApart =>
+      !isDirect && !needsSourceReload && _canTakeApart(currentSource);
+
+  @override
+  Future<SongPartsReading> readSongParts() async {
+    if (!takesSongsApart || !_needsParts) return SongPartsReading.off;
+    if (activeDeck case final SongPartsDeck deck when deck.takesSongsApart) {
+      return deck.readSongParts();
+    }
+    final source = currentSource;
+    return SongPartsReading(
+      source != null && (source is _MixerFile || _refusedParts[source] == true)
+          ? SongPartsState.unavailable
+          : SongPartsState.preparing,
+    );
+  }
+
+  void _partsChanged() {
+    final wanted = _needsParts;
+    if (wanted == _partsWanted) return;
+    _partsWanted = wanted;
+    if (wanted) unawaited(_moveForParts());
+  }
+
+  /// Hands the song playing over to media3 if its parts are asked for and
+  /// it plays elsewhere.
+  Future<void> _moveForParts() async {
+    final source = currentSource;
+    if (_moving ||
+        !_needsParts ||
+        source == null ||
+        source is _MixerFile ||
+        _refusedParts[source] == true ||
+        !playsOnPrimary ||
+        !takesSongsApart ||
+        (state != PlaybackDeckState.playing &&
+            state != PlaybackDeckState.paused)) {
+      return;
+    }
+    _moving = true;
+    try {
+      Future<void> open(String? path) async {
+        if (!identical(currentSource, source) || !_needsParts) return;
+        if (path == null && source.location.startsWith('/proc/self/fd/')) {
+          return;
+        }
+        final again = source.network
+            ? source
+            : DeckSource.file(path ?? source.location);
+        final moved = await takeOver(again);
+        if (moved == false) _refusedParts[source] = true;
+      }
+
+      final reopen = openAgain;
+      await (reopen == null ? open(null) : reopen(open));
+    } catch (error) {
+      _log.w('$switchName: $error');
+    } finally {
+      _moving = false;
+    }
+  }
+
+  @override
+  Future<void> resume() async {
+    await super.resume();
+    unawaited(_moveForParts());
+  }
+
+  @override
+  Future<void> dispose() {
+    playbackSongLevels.removeListener(_partsChanged);
+    playbackSongLevelsArmed.removeListener(_partsChanged);
+    playbackSongPartsModel.removeListener(_partsChanged);
+    openAgain = null;
+    return super.dispose();
+  }
+
+  /// The channels of a Dolby song that has more than the direct outputs take.
+  final _surroundSources = Expando<int>();
+
+  AndroidMixer? get currentMixer => switch (currentSource) {
+    _MixerFile(:final mixer) => mixer,
+    _ => null,
+  };
+
+  /// The handler owns the file lease. Only it may reopen a failed source,
+  /// and it always supplies a fresh path for a document.
+  Future<void> retryFile(String path, AndroidMixer mixer) =>
+      loadSource(_MixerFile(path, mixer));
+
+  /// A failed media3 song may try MediaPlayer, then the compatibility
+  /// decoder. A failed MediaPlayer song starts at the last step. Never
+  /// retry a compatibility load, a disconnection or a file access error.
+  AndroidMixer? fallbackFor(Object error) {
+    final source = currentSource;
+    if (source == null ||
+        source.network ||
+        source.requiresDsd ||
+        currentMixer == AndroidMixer.compatibility) {
+      return null;
+    }
+    if (error is HiResPlaybackFailure) {
+      return source.preferBitPerfect &&
+              source.dapExclusive &&
+              !source.directUsb &&
+              !needsSourceReload
+          ? AndroidMixer.mediaPlayer
+          : null;
+    }
+    if (isDirect || needsSourceReload) return null;
+    if (error is PlatformException && error.code == 'AndroidAudioError') {
+      final details = error.details;
+      if (details is! String ||
+          !details.startsWith('MEDIA_ERROR_UNKNOWN {what:') ||
+          !Media3PlaybackDeck.isAvailable) {
+        return null;
+      }
+      final reason = details.split(', ').last;
+      return reason == 'MEDIA_ERROR_MALFORMED' ||
+              reason == 'MEDIA_ERROR_UNSUPPORTED' ||
+              reason == 'MEDIA_ERROR_SYSTEM' ||
+              reason.startsWith('MEDIA_ERROR_UNKNOWN {extra:')
+          ? AndroidMixer.compatibility
+          : null;
+    }
+    if (currentMixer != null) return null;
+    return _cannotPlay(error) ? AndroidMixer.mediaPlayer : null;
+  }
+
+  /// Whether media3 opened the source but could not decode or output it.
+  static bool _cannotPlay(Object error) {
+    final code = switch (error) {
+      Media3PlaybackException(:final errorCode) => errorCode,
+      PlatformException(
+        code: 'source_error',
+        details: {'errorCode': final String code},
+      ) =>
+        code,
+      _ => null,
+    };
+    return switch (code) {
+      'ERROR_CODE_DECODER_INIT_FAILED' ||
+      'ERROR_CODE_DECODER_QUERY_FAILED' ||
+      'ERROR_CODE_DECODING_FAILED' ||
+      'ERROR_CODE_DECODING_FORMAT_EXCEEDS_CAPABILITIES' ||
+      'ERROR_CODE_DECODING_FORMAT_UNSUPPORTED' ||
+      'ERROR_CODE_PARSING_CONTAINER_MALFORMED' ||
+      'ERROR_CODE_PARSING_CONTAINER_UNSUPPORTED' ||
+      'ERROR_CODE_AUDIO_TRACK_INIT_FAILED' ||
+      'ERROR_CODE_AUDIO_TRACK_WRITE_FAILED' => true,
+      _ => false,
+    };
+  }
+
   /// A stream gateway URL and an Android file descriptor can both lose the
   /// extension of the song. Use the library codec when it is known.
-  void rememberSourceFormat(String location, String? codec) {
+  /// [episode] tells that a podcast episode is about to load from there.
+  void rememberSourceFormat(
+    String location,
+    String? codec, {
+    bool episode = false,
+  }) {
+    if (episode) {
+      if (_episodeHints.length >= 128) _episodeHints.clear();
+      _episodeHints.add(location);
+    } else {
+      _episodeHints.remove(location);
+    }
     final format =
         mp4AudioContainerExtensions.contains(codec?.trim().toLowerCase())
         ? 'm4a'
@@ -779,15 +873,84 @@ class Media3EngineDeck extends SwitchingPlaybackDeck {
   Future<void> inspectSource(DeckSource source) async {
     // A descriptor number can be reused for a different song on its next load.
     final format = _codecHints.remove(source.location);
+    final episode = _episodeHints.remove(source.location);
+    if (source is _MixerFile) return;
+    if (episode && !source.arriving) _episodeSources[source] = true;
+    if (source.preferBitPerfect && await _isDolby(source.location, format)) {
+      final channels = await readAudioChannels(source.location) ?? 0;
+      if (channels > 2) _surroundSources[source] = channels;
+    }
     if (const {'ac3', 'eac3', 'ac4', 'alac'}.contains(format)) {
       _softwareDecoderSources[source] = true;
       return;
     }
     if (playbackMedia3Engine.value || source.needsNativeOutput) return;
+    // MediaPlayer may treat a progressive Ogg Opus file as live before
+    // buffering its end. Media3 indexes it through HTTP byte ranges. A
+    // file still arriving from a paired phone has its own seek protocol.
+    if (source.network &&
+        !source.arriving &&
+        (format == 'opus' || fileExtension(source.location) == 'opus')) {
+      _softwareDecoderSources[source] = true;
+      return;
+    }
     _softwareDecoderSources[source] = source.network
         ? (format == 'm4a' ||
               media3StreamFormat(source.location, unknownCodec: format == null))
         : await isMedia3AudioFile(source.location);
+  }
+
+  Future<bool> _isDolby(String location, String? format) async =>
+      const {'ac3', 'eac3', 'ac4'}.contains(format) ||
+      (format == null || format == 'm4a') &&
+          await isDolbyAudioFile(location, includeAc3: true);
+
+  /// The direct outputs never see a surround song, so its reason is told
+  /// here. Any other song on media3 clears what the one before was refused for.
+  @override
+  Future<void> loadSource(DeckSource source) async {
+    await _loadRefusable(source);
+    if (source is _MixerFile ||
+        !identical(currentSource, source) ||
+        !wantsAlternate(source)) {
+      return;
+    }
+    if (_surroundSources[source] case final channels?) {
+      final usb = source.directUsb || !source.dapExclusive;
+      usbAudioStatus.value = usb && usbOutput.value?.connected == false
+          ? const UsbAudioStatus(reason: 'no_usb')
+          : UsbAudioStatus(
+              reason: 'channels_unsupported',
+              channels: channels,
+              lossy: true,
+            );
+    } else if (usbAudioStatus.value.isRefused) {
+      usbAudioStatus.value = const UsbAudioStatus();
+    }
+  }
+
+  /// A song only its parts brought to media3 plays on audioplayers when
+  /// media3 cannot open it, and so does a streamed episode it cannot play.
+  Future<void> _loadRefusable(DeckSource source) async {
+    final load = super.loadSource(source);
+    final revision = loadRevision;
+    try {
+      await load;
+    } catch (error) {
+      if (playsOnPrimary || revision != loadRevision) rethrow;
+      if (source.network &&
+          _episodeSources[source] == true &&
+          _cannotPlay(error)) {
+        _episodeSources[source] = null;
+        if (wantsAlternate(source)) rethrow;
+        _log.w('$switchName could not play an episode: $error');
+      } else {
+        if (!_takesForParts(source) || _wantsMedia3(source)) rethrow;
+        _log.w('$switchName could not take a song apart: $error');
+        _refusedParts[source] = true;
+      }
+      await super.loadSource(source);
+    }
   }
 
   @override
@@ -800,14 +963,34 @@ class Media3EngineDeck extends SwitchingPlaybackDeck {
   bool get routesEachSource => true;
 
   @override
-  bool wantsAlternate(DeckSource? source) =>
-      (playbackMedia3Engine.value ||
-          (source != null &&
-              ((_softwareDecoderSources[source] ?? false) ||
-                  StreamRelay.isLiveAddress(source.location)))) &&
-      Media3PlaybackDeck.isAvailable &&
-      !(source?.needsNativeOutput ?? false) &&
-      (source == null || media3CanFetch(source.location));
+  bool wantsAlternate(DeckSource? source) {
+    if (source is _MixerFile) {
+      return source.mixer == AndroidMixer.compatibility &&
+          Media3PlaybackDeck.isAvailable;
+    }
+    return _wantsMedia3(source) || (source != null && _takesForParts(source));
+  }
+
+  /// Whether [source] belongs on media3, its parts aside.
+  bool _wantsMedia3(DeckSource? source) {
+    // Media3 hands surround to the spatializer; no direct output takes it.
+    final surround = source != null && _surroundSources[source] != null;
+    return (playbackMedia3Engine.value ||
+            surround ||
+            (source != null &&
+                ((_softwareDecoderSources[source] ?? false) ||
+                    (_episodeSources[source] ?? false) ||
+                    StreamRelay.isLiveAddress(source.location)))) &&
+        Media3PlaybackDeck.isAvailable &&
+        (surround || !(source?.needsNativeOutput ?? false)) &&
+        (source == null || media3CanFetch(source.location));
+  }
+
+  // A native queue reuses the decoder configuration of the playing song.
+  // The following song must use the listener's original output settings.
+  @override
+  bool get canQueueNextSource =>
+      currentMixer == null && super.canQueueNextSource;
 
   /// Only media3 queues. A song it may not fetch is left to the ordinary
   /// handoff, which opens it on audioplayers.
@@ -817,7 +1000,7 @@ class Media3EngineDeck extends SwitchingPlaybackDeck {
     required double volume,
     required void Function() onStarted,
   }) async {
-    if (!media3CanFetch(source)) return false;
+    if (currentMixer != null || !media3CanFetch(source)) return false;
     final next = DeckSource.queued(source);
     await inspectSource(next);
     if (!wantsAlternate(next)) return false;
@@ -825,5 +1008,6 @@ class Media3EngineDeck extends SwitchingPlaybackDeck {
   }
 
   @override
-  bool alternateUnavailable(Object error) => error is MissingPluginException;
+  bool alternateUnavailable(Object error) =>
+      currentMixer == null && error is MissingPluginException;
 }

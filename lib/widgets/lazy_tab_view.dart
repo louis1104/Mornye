@@ -1,6 +1,8 @@
 import 'package:material_ui/material_ui.dart';
+import 'package:flutter/rendering.dart' show RenderProxyBox;
 import 'package:flutter/scheduler.dart';
 import 'package:mornye/theme/app_motion.dart';
+import 'package:mornye/widgets/transition_snapshot.dart';
 
 /// Retains visited tabs without scrolling their pages out of the viewport.
 /// Give children stable keys so adding/removing a destination preserves state.
@@ -11,6 +13,7 @@ class LazyTabView extends StatefulWidget {
     required this.children,
     this.preloadKeys = const {},
     this.fade,
+    this.cacheLeaving = false,
   });
 
   final int index;
@@ -21,6 +24,10 @@ class LazyTabView extends StatefulWidget {
   /// in one frame.
   final AppMotionSpec? fade;
 
+  /// On a small GPU, fade the inactive tab away as one image. The selected
+  /// tab always paints live so its controls and incoming artwork stay current.
+  final bool cacheLeaving;
+
   @override
   State<LazyTabView> createState() => _LazyTabViewState();
 }
@@ -28,18 +35,25 @@ class LazyTabView extends StatefulWidget {
 class _LazyTabViewState extends State<LazyTabView>
     with SingleTickerProviderStateMixin {
   final _mountedTabs = <Key>{};
+  final _hiddenTabs = <Key, Widget>{};
   bool _preloadScheduled = false;
-  late final _fade = AnimationController(vsync: this, value: 1)
-    ..addStatusListener((status) {
-      if (status == AnimationStatus.completed && _leaving != null) {
-        setState(() => _leaving = null);
-      }
-    });
-  Curve? _curve;
-  late Animation<double> _fadeIn = _fade;
-  late Animation<double> _fadeOut = ReverseAnimation(_fade);
+  late final _fade =
+      AnimationController(
+        vsync: SteadyStartTicks(this, smoothGaps: true),
+        value: 1,
+      )..addStatusListener((status) {
+        if (status == AnimationStatus.completed && _leaving != null) {
+          setState(() => _leaving = null);
+        }
+      });
 
-  /// The tab fading out while [_fade] runs.
+  late final _fadeOut = ReverseAnimation(_fade);
+  // Skip the destination's paint while the old tab still covers every pixel.
+  late final _visible = _fade.drive(
+    CurveTween(curve: const Threshold(0.5 / 255)),
+  );
+
+  /// The other tab in a cross-fade. [_fade] is the selected tab's share.
   Key? _leaving;
 
   Key _tabKey(int index) => widget.children[index].key ?? ValueKey(index);
@@ -58,30 +72,36 @@ class _LazyTabViewState extends State<LazyTabView>
   @override
   void didUpdateWidget(covariant LazyTabView oldWidget) {
     super.didUpdateWidget(oldWidget);
+    if (!identical(widget.children, oldWidget.children)) _hiddenTabs.clear();
     final left = oldWidget.index < oldWidget.children.length
         ? oldWidget.children[oldWidget.index].key ?? ValueKey(oldWidget.index)
         : null;
-    _mountedTabs.retainAll(_tabKeys);
+    final keys = _tabKeys;
+    _mountedTabs.retainAll(keys);
     final shown = _tabKey(widget.index);
     _mountedTabs.add(shown);
     final fade = widget.fade;
-    if (left != shown) {
-      if (fade == null ||
-          fade.duration == Duration.zero ||
-          !_tabKeys.contains(left)) {
-        // Cleared first: the controller's completion must not set state here.
-        _leaving = null;
-        _fade.value = 1;
-      } else {
-        _leaving = left;
-        if (fade.curve != _curve) {
-          _curve = fade.curve;
-          _fadeIn = _fade.drive(CurveTween(curve: fade.curve));
-          _fadeOut = ReverseAnimation(_fadeIn);
-        }
-        _fade.duration = fade.duration;
-        _fade.forward(from: 0);
-      }
+    if (fade == null ||
+        fade.duration == Duration.zero ||
+        !keys.contains(left) ||
+        (_leaving != null && !keys.contains(_leaving))) {
+      // Clear first so completing the controller cannot request another build.
+      _leaving = null;
+      if (_fade.value != 1) _fade.value = 1;
+    } else if (left != shown) {
+      // On a quick return the two pages trade places. Preserve the visible
+      // mix by giving the selected page its share of the previous frame.
+      final returning = shown == _leaving;
+      final start = returning ? 1 - _fade.value : 0.0;
+      // When a third tab is tapped, keep whichever page was most visible
+      // underneath. A barely started intermediate tab should never flash up.
+      final backdrop = !returning && _fade.value < 0.5 ? _leaving : left;
+      _leaving = null;
+      _fade
+        ..value = start
+        ..duration = fade.duration
+        ..animateTo(1, curve: fade.curve);
+      if (_fade.isAnimating) _leaving = backdrop;
     }
     _schedulePreload();
   }
@@ -124,56 +144,159 @@ class _LazyTabViewState extends State<LazyTabView>
 
   @override
   Widget build(BuildContext context) {
-    final fading = _leaving != null;
+    // Only the upper page needs opacity. An inactive tab can be faded as
+    // one image over its live destination instead of blending two subtrees.
+    final underneath = widget.cacheLeaving && _leaving != null;
     return Stack(
       fit: StackFit.expand,
       children: [
+        if (underneath) _tab(widget.index),
         for (var index = 0; index < widget.children.length; index++)
-          _tab(
-            index,
-            leaving: fading && _tabKey(index) == _leaving,
-            opacity: !fading
-                ? kAlwaysCompleteAnimation
-                : index == widget.index
-                ? _fadeIn
-                : _fadeOut,
-          ),
+          if (index != widget.index) _backgroundTab(index),
+        if (!underneath) _tab(widget.index),
       ],
     );
   }
 
-  Widget _tab(
-    int index, {
-    required bool leaving,
-    required Animation<double> opacity,
-  }) {
+  // Only the tab fading out needs a new visibility and focus configuration.
+  // A parked page keeps the same wrappers until the shell changes its pages.
+  Widget _backgroundTab(int index) {
     final key = _tabKey(index);
-    return Visibility(
-      key: key,
-      visible: index == widget.index || leaving,
-      maintainState: true,
-      maintainAnimation: true,
-      maintainSize: true,
-      child: IgnorePointer(
-        ignoring: leaving,
-        child: FadeTransition(
-          opacity: opacity,
-          child: ExcludeFocus(
-            excluding: index != widget.index,
-            child: TickerMode(
-              enabled: index == widget.index,
-              child: HiddenTabMediaQuery(
-                hidden: index != widget.index,
-                child: _mountedTabs.contains(key)
-                    ? widget.children[index]
-                    : const SizedBox.shrink(),
-              ),
+    if (!_mountedTabs.contains(key)) {
+      return Visibility(
+        key: key,
+        visible: false,
+        child: widget.children[index],
+      );
+    }
+    if (key == _leaving) return _tab(index);
+    return _hiddenTabs.putIfAbsent(key, () => _tab(index));
+  }
+
+  Widget _tab(int index) {
+    final key = _tabKey(index);
+    final shown = index == widget.index;
+    final leaving = key == _leaving;
+    final arriving = shown && _leaving != null;
+    final fading = widget.cacheLeaving ? leaving : arriving;
+    final opacity = switch ((widget.cacheLeaving, arriving, leaving)) {
+      (true, _, true) => _fadeOut,
+      (true, true, _) => _visible,
+      (false, true, _) => _fade,
+      _ => kAlwaysCompleteAnimation,
+    };
+    // The upper tab may rely on the shell for its background. Include the
+    // same color in its fade so the lower tab never shows through a gap.
+    final page = DecoratedBox(
+      decoration: BoxDecoration(
+        color: fading ? Theme.of(context).scaffoldBackgroundColor : null,
+      ),
+      child: ExcludeFocus(
+        excluding: !shown,
+        child: TickerMode(
+          enabled: shown,
+          // A root push must not fly covers out of a parked or fading tab.
+          // Each tab's own navigator searches below this point.
+          child: HeroMode(
+            enabled: shown,
+            child: HiddenTabMediaQuery(
+              hidden: !shown,
+              child: widget.children[index],
             ),
           ),
         ),
       ),
     );
+    return Visibility(
+      key: key,
+      visible: shown || leaving,
+      maintainState: true,
+      maintainAnimation: true,
+      maintainSize: true,
+      child: _TabViewport(
+        parked: !shown && !leaving,
+        child: IgnorePointer(
+          ignoring: leaving,
+          child: FadeTransition(
+            opacity: opacity,
+            child: widget.cacheLeaving
+                ? _TabPicture(leaving: leaving, child: page)
+                : page,
+          ),
+        ),
+      ),
+    );
   }
+}
+
+/// Keep parked lists at their last size during a resize. [HiddenTabMediaQuery]
+/// shields media dependents, but the stack still resizes every child.
+class _TabViewport extends SingleChildRenderObjectWidget {
+  const _TabViewport({required this.parked, required super.child});
+
+  final bool parked;
+
+  @override
+  _RenderTabViewport createRenderObject(BuildContext context) =>
+      _RenderTabViewport(parked);
+
+  @override
+  void updateRenderObject(
+    BuildContext context,
+    _RenderTabViewport renderObject,
+  ) {
+    renderObject.parked = parked;
+  }
+}
+
+class _RenderTabViewport extends RenderProxyBox {
+  _RenderTabViewport(this._parked);
+
+  bool _parked;
+  set parked(bool value) {
+    if (_parked == value) return;
+    _parked = value;
+    if (!value) markNeedsLayout();
+  }
+
+  @override
+  void performLayout() {
+    final page = child!;
+    final viewport = _parked && page.hasSize ? page.constraints : constraints;
+    page.layout(viewport, parentUsesSize: true);
+    size = constraints.constrain(page.size);
+  }
+}
+
+class _TabPicture extends StatefulWidget {
+  const _TabPicture({required this.leaving, required this.child});
+
+  final bool leaving;
+  final Widget child;
+
+  @override
+  State<_TabPicture> createState() => _TabPictureState();
+}
+
+class _TabPictureState extends State<_TabPicture> {
+  final _picture = TransitionSnapshotController();
+  final _painter = NativeSnapshotPainter();
+
+  @override
+  void dispose() {
+    _picture.dispose();
+    _painter.dispose();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) => SnapshotWidget(
+    controller: _picture..active = widget.leaving,
+    painter: _painter,
+    mode: SnapshotMode.permissive,
+    autoresize: true,
+    child: widget.child,
+  );
 }
 
 /// Keeps hidden tabs at their last visible size and padding, without a

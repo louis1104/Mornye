@@ -7,6 +7,7 @@ import 'package:mornye/services/link/features/link_phone_player.dart';
 import 'package:mornye/services/link/features/link_track_refs.dart';
 import 'package:mornye/services/link/features/link_track_resolver.dart';
 import 'package:mornye/services/link/link_client_api.dart';
+import 'package:mornye/services/link/link_permissions.dart';
 import 'package:mornye/services/link/link_protocol.dart';
 import 'package:mornye/services/link/features/link_connect_devices.dart';
 import 'package:mornye/services/playable_media.dart';
@@ -42,13 +43,20 @@ class LinkHandoffResult {
 
 /// What the phone did with a queue handed to it.
 class LinkContinueResult {
-  const LinkContinueResult({required this.played, required this.skipped});
+  const LinkContinueResult({
+    required this.played,
+    required this.skipped,
+    this.missing = const [],
+  });
 
   /// How many items the phone queued.
   final int played;
 
   /// Tracks the phone has no file for and cannot stream.
   final List<TrackRef> skipped;
+
+  /// The indexes of [skipped] in the queue handed over.
+  final List<int> missing;
 
   bool get started => played > 0;
 }
@@ -419,7 +427,12 @@ class LinkHandoff {
     final files = this.files;
     if (files != null) {
       for (final i in await _missing(queue, phoneFiles, current: 0)) {
-        await files.upload(client, phoneFiles[i]!, onProgress: onSending);
+        await files.upload(
+          client,
+          phoneFiles[i]!,
+          purpose: LinkPermission.player,
+          onProgress: onSending,
+        );
       }
     }
     final reply = await client.post(
@@ -469,10 +482,22 @@ class LinkHandoff {
         'check': true,
       }, target ?? this.target),
     );
-    return {
+    bool sendable(int i) => i >= 0 && i < queue.length && phoneFiles[i] != null;
+    final missing = {
       for (final i in _indexes(check, 'missing'))
-        if (i >= 0 && i < queue.length && phoneFiles[i] != null) i,
+        if (sendable(i)) i,
     };
+    // While copies are off, a smaller copy the desktop holds goes again as
+    // the song itself, unless the song has the copies' extension.
+    if (!files!.compresses) {
+      for (final i in _indexes(check, 'copies')) {
+        if (sendable(i) &&
+            phoneFiles[i]!.extension != linkUploadCopyExtension) {
+          missing.add(i);
+        }
+      }
+    }
+    return missing;
   }
 
   Future<LinkHandoffResult> _sendQueue(
@@ -596,6 +621,7 @@ class LinkHandoff {
     final whole = files.upload(
       client,
       file,
+      purpose: LinkPermission.player,
       onStart: (value) => start = value,
       onProgress: (sent, total) {
         if (ready.isCompleted) return;
@@ -662,6 +688,7 @@ class LinkHandoff {
           await files.upload(
             client,
             phoneFiles[at]!,
+            purpose: LinkPermission.player,
             onStart: (start) => size = start.size,
           );
         } on Object catch (error) {
@@ -731,17 +758,28 @@ class LinkHandoff {
   /// Plays [handoff] on the phone, skipping tracks it cannot resolve. When
   /// the current track is one of them, the next playable one starts from
   /// its beginning. Stations, episodes and audiobook files are left out
-  /// without counting as skipped.
-  Future<LinkContinueResult> play(LinkHandoffQueue handoff) async {
+  /// without counting as skipped. [begin] is asked once the songs are
+  /// found; false leaves what plays alone.
+  Future<LinkContinueResult> play(
+    LinkHandoffQueue handoff, {
+    bool Function()? begin,
+  }) async {
     final media = await resolver.resolveAll(handoff.queue);
+    if (!(begin?.call() ?? true)) {
+      return const LinkContinueResult(played: 0, skipped: [], missing: []);
+    }
     final items = <PlayableMedia>[];
     final skipped = <TrackRef>[];
+    final missing = <int>[];
     var start = -1;
     var currentResolved = false;
     for (var i = 0; i < media.length; i++) {
       final item = media[i];
       if (item == null) {
-        if (handoff.queue[i].kind.isSong) skipped.add(handoff.queue[i]);
+        if (handoff.queue[i].kind.isSong) {
+          skipped.add(handoff.queue[i]);
+          missing.add(i);
+        }
         continue;
       }
       if (start < 0 && i >= handoff.index) {
@@ -750,7 +788,9 @@ class LinkHandoff {
       }
       items.add(item);
     }
-    if (items.isEmpty) return LinkContinueResult(played: 0, skipped: skipped);
+    if (items.isEmpty) {
+      return LinkContinueResult(played: 0, skipped: skipped, missing: missing);
+    }
     // Nothing playable at or after the current track: play the last one
     // before it.
     if (start < 0) start = items.length - 1;
@@ -768,6 +808,10 @@ class LinkHandoff {
       playing: handoff.playing,
       shuffle: handoff.shuffle,
     );
-    return LinkContinueResult(played: items.length, skipped: skipped);
+    return LinkContinueResult(
+      played: items.length,
+      skipped: skipped,
+      missing: missing,
+    );
   }
 }

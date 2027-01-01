@@ -12,6 +12,7 @@ import 'package:mornye/services/collection_suggestions.dart';
 import 'package:mornye/theme/app_theme.dart';
 import 'package:mornye/theme/mornye_theme.dart';
 import 'package:mornye/utils/desktop_platform.dart';
+import 'package:mornye/widgets/app_icon.dart';
 import 'package:mornye/widgets/collection_suggestions_section.dart';
 import 'package:mornye/widgets/desktop/track_list_table.dart';
 import 'package:mornye/widgets/desktop/track_table.dart';
@@ -99,6 +100,46 @@ Widget _app(
 );
 
 void main() {
+  testWidgets('a collection end uses the latest data and stays mounted', (
+    tester,
+  ) async {
+    final controller = ScrollController(initialScrollOffset: 2100);
+    addTearDown(controller.dispose);
+    final builds = <String>[];
+    Widget page(String collection, String value) => Directionality(
+      textDirection: TextDirection.ltr,
+      child: CustomScrollView(
+        controller: controller,
+        slivers: [
+          const SliverToBoxAdapter(child: SizedBox(height: 2000)),
+          CollectionEndSliver(
+            key: ValueKey(collection),
+            builder: (_) {
+              builds.add(value);
+              return const [SliverToBoxAdapter(child: SizedBox(height: 900))];
+            },
+          ),
+        ],
+      ),
+    );
+    // A restored offset can already be inside this section.
+    await tester.pumpWidget(page('first', 'restored'));
+    expect(controller.offset, 2100);
+    controller.jumpTo(0);
+    await tester.pump();
+    controller.jumpTo(1900);
+    await tester.pump();
+    expect(builds, ['restored']);
+    controller.jumpTo(0);
+    await tester.pump();
+    await tester.pumpWidget(page('second', 'old'));
+    await tester.pumpWidget(page('second', 'updated'));
+    expect(builds, ['restored']);
+    controller.jumpTo(1900);
+    await tester.pump();
+    expect(builds, ['restored', 'updated']);
+  });
+
   for (final desktop in [false, true]) {
     for (final mornye in [false, true]) {
       testWidgets(
@@ -228,7 +269,6 @@ void main() {
               TrackListTable(
                 tracks: const [own],
                 ids: const ['own'],
-                isInHistory: const [false],
                 selectedIds: const {},
                 onSelect: (_, _, _) {},
                 onActivate: (_) {},
@@ -339,7 +379,6 @@ void main() {
               TrackListTable(
                 tracks: [own],
                 ids: const ['own'],
-                isInHistory: const [false],
                 selectedIds: const {},
                 onSelect: (_, _, _) {},
                 onActivate: (_) {},
@@ -371,6 +410,72 @@ void main() {
       await tester.pumpWidget(const SizedBox());
     });
   }
+
+  testWidgets('the add button follows a change of theme on a Mornye computer', (
+    tester,
+  ) async {
+    debugDesktopPlatformOverride = true;
+    addTearDown(() => debugDesktopPlatformOverride = null);
+    tester.view.physicalSize = const Size(1000, 700);
+    tester.view.devicePixelRatio = 1;
+    addTearDown(tester.view.reset);
+    final container = ProviderContainer(
+      overrides: [
+        settingsProvider.overrideWith(FixedSettingsNotifier.new),
+        currentMediaItemProvider.overrideWithBuild(
+          (ref, notifier) => Stream.value(null),
+        ),
+        collectionSuggestionsProvider.overrideWith(
+          (ref, request) async =>
+              const CollectionSuggestions(tracks: [_fresh], related: true),
+        ),
+      ],
+    );
+    addTearDown(container.dispose);
+    Future<void> pump(Brightness brightness) async {
+      await tester.pumpWidget(
+        UncontrolledProviderScope(
+          container: container,
+          child: MaterialApp(
+            theme: MornyeTheme.build(brightness),
+            localizationsDelegates: AppLocalizations.localizationsDelegates,
+            supportedLocales: AppLocalizations.supportedLocales,
+            home: const Scaffold(
+              body: CustomScrollView(
+                slivers: [
+                  CollectionSuggestionsSliver(
+                    collectionKey: 'example',
+                    tracks: [],
+                  ),
+                ],
+              ),
+            ),
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+    }
+
+    Color? ink() => tester
+        .widget<AppIcon>(
+          find.byWidgetPredicate(
+            (widget) =>
+                widget is AppIcon && widget.icon == Icons.add_circle_outline,
+          ),
+        )
+        .color;
+    await pump(Brightness.light);
+    expect(
+      ink(),
+      MornyeTheme.build(Brightness.light).colorScheme.onSurfaceVariant,
+    );
+    await pump(Brightness.dark);
+    expect(
+      ink(),
+      MornyeTheme.build(Brightness.dark).colorScheme.onSurfaceVariant,
+    );
+    await tester.pumpWidget(const SizedBox());
+  });
 
   testWidgets('under an album list a Mornye computer follows its insets', (
     tester,

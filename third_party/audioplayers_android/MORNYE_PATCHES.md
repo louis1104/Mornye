@@ -43,12 +43,20 @@ this path. The app opens these leases with `safOpenPlaybackLease` (see
 A `setEqualizer` method (argument `configuration`) on the per-player method
 channel, handled in AudioplayersPlugin.kt, WrappedPlayer.kt and
 MediaPlayerWrapper.kt, with the new player/PlaybackEqualizer.kt. On
-Android 9 (API 28) and later it attaches a `DynamicsProcessing` effect to the
-player's own nonzero audio session; it never attaches to session zero. It
-accepts 5, 10, 15 or 31 bands with gains from -24 to 24 dB. Below API 28,
-enabling it fails and disabling it is a no-op. The effect is closed on
-`reset` and `release`. `README.md` describes the user-facing behavior; the
-Dart caller is `lib/services/music_playback_deck.dart` in the app.
+Android 9 (API 28) and later it waits for the playing MediaPlayer to have
+an audio route before attaching `DynamicsProcessing` to its nonzero session.
+This keeps a restored preset from configuring a stereo effect before Android
+sets up a multichannel mixer. Pause and stop retire the effect, and reset
+and release also discard the preset. A deferred rejection uses the existing
+log event with the configuration revision so it cannot fail a later song.
+
+The Media3 deck shares the validated `EqualizerSettings` and session effect.
+Both accept 5, 10, 15 or 31 bands with gains from -24 to 24 dB. Flat at unity
+without balance or compression leaves the mixer alone. With the limiter on,
+MediaPlayer caps the louder channel at -0.5 dB and keeps the stereo balance.
+Media3 has access to decoded samples and limits peaks directly. Below API 28,
+enabling the MediaPlayer effect fails and disabling it is a no-op. The Dart
+caller is `lib/services/music_playback_deck.dart` in the app.
 
 ### Rate and start
 
@@ -133,11 +141,20 @@ native player. A late error, prepared, seek or completion callback from a
 cancelled network source cannot change the replacement source's shared
 `WrappedPlayer` state or report its error as a failure of the new song.
 
+### Rewriting the file of a playing song
+
+Saving tags empties a SAF document and fills it again, and the media service
+reads it through its own descriptor, so a playing song jumped or stopped. The
+app names the file behind each `/proc/self/fd/<n>` source (`OpenSongs.keyOf`)
+and calls `OpenSongs.continueWith` with a read-only copy before it writes.
+`WrappedPlayer.continueWith` then moves to a second `MediaPlayerWrapper`
+(`Handover`) and links gapless neighbours again. Normal playback is unchanged.
+
 ### Build
 
-`android/build.gradle`: Kotlin 1.7.10 to 2.4.21, coroutines 1.6.4 to 1.11.0,
-AGP 7.3.1 to 9.4.1, android-junit5 1.7.1.1 to 2.0.2, compileSdk 36 to 37,
-`androidx.core:core-ktx` 1.9.0 to 1.19.1, `kotlin-stdlib-jdk7` replaced by
+`android/build.gradle`: Kotlin 1.7.10 to 2.5.0, coroutines 1.6.4 to 1.11.0,
+AGP 7.3.1 to 9.5.3, android-junit5 1.7.1.1 to 2.0.2, compileSdk 36 to 37,
+`androidx.core:core-ktx` 1.9.0 to 1.20.0, `kotlin-stdlib-jdk7` replaced by
 `kotlin-stdlib`, and newer JUnit Jupiter and AssertJ test dependencies.
 `CHANGELOG.md` differs only by removed trailing whitespace.
 
@@ -148,6 +165,8 @@ Compared against the pub.dev 5.3.0 package in the local pub cache:
 - `android/build.gradle`
 - `android/src/main/kotlin/xyz/luan/audioplayers/AudioContextAndroid.kt`
 - `android/src/main/kotlin/xyz/luan/audioplayers/AudioplayersPlugin.kt`
+- `android/src/main/kotlin/xyz/luan/audioplayers/OpenSongs.kt` (new)
+- `android/src/main/kotlin/xyz/luan/audioplayers/player/Handover.kt` (new)
 - `android/src/main/kotlin/xyz/luan/audioplayers/player/MediaPlayerWrapper.kt`
 - `android/src/main/kotlin/xyz/luan/audioplayers/player/MixedOutput.kt` (new)
 - `android/src/main/kotlin/xyz/luan/audioplayers/player/PlaybackEqualizer.kt` (new)
@@ -166,6 +185,6 @@ Compared against the pub.dev 5.3.0 package in the local pub cache:
    return value, or starting after `setPlaybackParams`.
 4. Keep the Gradle values in step with the app's `android/app/build.gradle.kts`.
 5. Test playback from a remote SAF provider, the equalizer, a playback error
-   in the middle of a queue, rate changes back to 1.0, and a pitch shift
-   applied while paused and while playing.
+   in the middle of a queue, rate changes back to 1.0, a pitch shift applied
+   while paused and while playing, and saving tags of the playing song.
 6. Run `flutter pub get` and update this file.

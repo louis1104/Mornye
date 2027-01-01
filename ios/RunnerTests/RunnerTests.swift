@@ -1,3 +1,4 @@
+import AVFoundation
 import Foundation
 import Flutter
 import MediaPlayer
@@ -7,9 +8,9 @@ import audio_service
 
 class RunnerTests: XCTestCase {
     @MainActor
-    func testNowPlayingRecoveryPreservesTrackArtworkAndControlsWithoutSkipping() throws {
+    func testNowPlayingRecoveryPreservesTrackArtworkAndControlsWithoutSkipping() async throws {
         let plugin = AudioServicePlugin()
-        func call(_ method: String, _ arguments: [String: Any] = [:]) {
+        func call(_ method: String, _ arguments: Any = [String: Any]()) {
             var replied = false
             plugin.handle(FlutterMethodCall(methodName: method, arguments: arguments)) { result in
                 XCTAssertFalse(result is FlutterError)
@@ -27,14 +28,23 @@ class RunnerTests: XCTestCase {
         }
         try XCTUnwrap(image.pngData()).write(to: artworkURL)
         defer { try? FileManager.default.removeItem(at: artworkURL) }
-        call("setMediaItem", ["mediaItem": [
+        let item: [String: Any] = ["mediaItem": [
             "id": "fixture", "title": "Same track", "artist": "Test artist", "album": "Test album",
             "duration": 180_000, "isLive": false, "artUri": artworkURL.absoluteString,
             "extras": ["artCacheFile": artworkURL.path],
-        ]])
+        ]]
+        call("setQueueCount", 5)
+        call("setMediaItem", item)
+        func routeChanged() {
+            NotificationCenter.default.post(
+                name: AVAudioSession.routeChangeNotification,
+                object: AVAudioSession.sharedInstance(),
+                userInfo: [AVAudioSessionRouteChangeReasonKey: AVAudioSession.RouteChangeReason.newDeviceAvailable.rawValue]
+            )
+        }
         func state(playing: Bool, position: Int, updateAge: Double) -> [String: Any] {
             ["state": [
-                "processingState": 3, "playing": playing,
+                "processingState": 3, "playing": playing, "queueIndex": 1,
                 "updatePosition": position, "bufferedPosition": 180_000,
                 "updateTime": (Date().timeIntervalSince1970 - updateAge) * 1000,
                 "speed": 1.5, "repeatMode": 0, "shuffleMode": 0,
@@ -42,9 +52,27 @@ class RunnerTests: XCTestCase {
                 "systemActions": [8],
             ]]
         }
+        let started = Date()
         call("setState", state(playing: true, position: 17_000, updateAge: 10))
         let center = MPNowPlayingInfoCenter.default()
+        // Allow the initial publication and its route check to finish.
+        try await Task.sleep(nanoseconds: 400_000_000)
         let artwork = try XCTUnwrap(center.nowPlayingInfo?[MPMediaItemPropertyArtwork] as? MPMediaItemArtwork)
+        let identifier = try XCTUnwrap(center.nowPlayingInfo?[MPNowPlayingInfoPropertyExternalContentIdentifier] as? String)
+        XCTAssertFalse(identifier.isEmpty)
+        XCTAssertNotEqual(identifier, "fixture")
+        center.nowPlayingInfo = nil
+        call("setMediaItem", item)
+        XCTAssertEqual(center.nowPlayingInfo?[MPNowPlayingInfoPropertyExternalContentIdentifier] as? String, identifier)
+        center.nowPlayingInfo = nil
+        routeChanged()
+        routeChanged()
+        try await Task.sleep(nanoseconds: 400_000_000)
+        XCTAssertEqual(center.nowPlayingInfo?[MPMediaItemPropertyArtist] as? String, "Test artist")
+        XCTAssertEqual(center.nowPlayingInfo?[MPNowPlayingInfoPropertyPlaybackQueueIndex] as? Int, 1)
+        XCTAssertEqual(center.nowPlayingInfo?[MPNowPlayingInfoPropertyPlaybackQueueCount] as? Int, 5)
+        XCTAssertTrue(center.nowPlayingInfo?[MPMediaItemPropertyArtwork] as? MPMediaItemArtwork === artwork)
+        XCTAssertTrue(MPRemoteCommandCenter.shared().pauseCommand.isEnabled)
 
         // Simulate repeated loss of the OS card while the plugin retains the
         // same item. Recovery must not depend on a new title or artwork event.
@@ -56,22 +84,156 @@ class RunnerTests: XCTestCase {
             XCTAssertEqual(info[MPMediaItemPropertyArtist] as? String, "Test artist")
             XCTAssertTrue(info[MPMediaItemPropertyArtwork] as? MPMediaItemArtwork === artwork)
             let elapsed = try XCTUnwrap(info[MPNowPlayingInfoPropertyElapsedPlaybackTime] as? Double)
-            XCTAssertEqual(elapsed, 32, accuracy: 1)
+            XCTAssertEqual(elapsed, 32 + Date().timeIntervalSince(started) * 1.5, accuracy: 1)
             XCTAssertEqual(info[MPNowPlayingInfoPropertyPlaybackRate] as? Double, 1.5)
             XCTAssertTrue(MPRemoteCommandCenter.shared().pauseCommand.isEnabled)
             XCTAssertTrue(MPRemoteCommandCenter.shared().nextTrackCommand.isEnabled)
             XCTAssertTrue(MPRemoteCommandCenter.shared().changePlaybackPositionCommand.isEnabled)
         }
 
+        call("setQueueCount", 1)
+        await withCheckedContinuation { continuation in
+            DispatchQueue.main.async { continuation.resume() }
+        }
+        XCTAssertNil(center.nowPlayingInfo?[MPNowPlayingInfoPropertyPlaybackQueueIndex])
+        XCTAssertNil(center.nowPlayingInfo?[MPNowPlayingInfoPropertyPlaybackQueueCount])
+        let afterShrink = try XCTUnwrap(center.nowPlayingInfo?[MPNowPlayingInfoPropertyElapsedPlaybackTime] as? Double)
+        XCTAssertGreaterThanOrEqual(afterShrink, 32)
+
+        routeChanged()
         call("setState", state(playing: false, position: 42_000, updateAge: 60))
+        call("refreshNowPlayingInfo")
         center.nowPlayingInfo = nil
+        routeChanged()
+        try await Task.sleep(nanoseconds: 400_000_000)
+        XCTAssertNil(center.nowPlayingInfo)
         call("refreshNowPlayingInfo")
         XCTAssertEqual(center.nowPlayingInfo?[MPNowPlayingInfoPropertyElapsedPlaybackTime] as? Double, 42)
         XCTAssertEqual(center.nowPlayingInfo?[MPNowPlayingInfoPropertyPlaybackRate] as? Double, 0)
+        XCTAssertEqual(center.nowPlayingInfo?[MPNowPlayingInfoPropertyDefaultPlaybackRate] as? Double, 1.5)
         XCTAssertTrue(MPRemoteCommandCenter.shared().playCommand.isEnabled)
+        call("setState", state(playing: true, position: 42_000, updateAge: 0))
+        routeChanged()
         call("stopService")
         call("refreshNowPlayingInfo")
+        try await Task.sleep(nanoseconds: 400_000_000)
         XCTAssertNil(center.nowPlayingInfo)
+    }
+
+    func testOnlyACopySignedForAnotherAppNamesItselfToNowPlaying() {
+        func differs(_ applicationIdentifier: String?, _ bundleID: String? = "example.player") -> Bool {
+            AudioServicePlugin.applicationIdentifier(applicationIdentifier, differsFromBundleID: bundleID)
+        }
+        XCTAssertFalse(differs("ABC123DEF4.example.player"))
+        XCTAssertFalse(differs("ABC123DEF4.example.player.ABC123DEF4", "example.player.ABC123DEF4"))
+        XCTAssertFalse(differs("example.player"))
+        XCTAssertFalse(differs(nil))
+        XCTAssertFalse(differs("ABC123DEF4.example.player", nil))
+        XCTAssertTrue(differs("ABC123DEF4.example.signer"))
+        XCTAssertTrue(differs("ABC123DEF4.*"))
+        XCTAssertTrue(differs("ABC123DEF4.example.player.ABC123DEF4"))
+    }
+
+    func testPlayerWidgetUsesTheAuthorizedGroupAfterSigning() throws {
+        let original = "group.example.player"
+        let renamed = original + ".ABC123DEF4"
+        let folder = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: false)
+        defer { try? FileManager.default.removeItem(at: folder) }
+        func directory(_ identifier: String) -> URL? { identifier == renamed ? folder : nil }
+        let app = PlayerWidgetGroup(info: [
+            "PlayerWidgetAppGroup": original, "ALTAppGroups": ["group.example.unrelated", renamed, renamed],
+        ])
+        let widget = PlayerWidgetGroup(info: [
+            "PlayerWidgetAppGroup": original, "ALTAppGroups": [renamed, "group.example.other"],
+        ])
+        let writer = try XCTUnwrap(app.container(using: directory))
+        let reader = try XCTUnwrap(widget.container(using: directory))
+        var song = PlayerWidgetState()
+        song.canPlay = true
+        song.playing = true
+        song.title = "Widget test"
+        song.artist = "Test artist"
+        song.artworkName = "cover-test.png"
+        let cover = Data([1, 2, 3])
+        try cover.write(to: writer.appendingPathComponent(song.artworkName), options: .atomic)
+        try JSONEncoder().encode(song).write(to: writer.appendingPathComponent("player.json"), options: .atomic)
+        let snapshot = PlayerWidgetState.read(in: reader)
+        XCTAssertEqual(snapshot, song)
+        let artwork = try XCTUnwrap(PlayerWidgetState.file(snapshot.artworkName, in: reader))
+        XCTAssertEqual(try Data(contentsOf: artwork), cover)
+        XCTAssertNil(PlayerWidgetState.file("../cover.png", in: reader))
+        XCTAssertFalse(PlayerWidgetState.read(in: nil).canPlay)
+    }
+
+    func testPlayerWidgetKeepsTheConfiguredGroupAndRetriesDeniedAccess() {
+        let original = "group.example.player"
+        let renamed = original + ".ABC123DEF4"
+        let group = PlayerWidgetGroup(info: ["PlayerWidgetAppGroup": original, "ALTAppGroups": [renamed, original]])
+        let folder = FileManager.default.temporaryDirectory
+        XCTAssertNil(group.container { _ in nil })
+        XCTAssertEqual(group.container { folder.appendingPathComponent($0) }, folder.appendingPathComponent(original))
+        XCTAssertEqual(group.container { $0 == renamed ? folder : nil }, folder)
+    }
+
+    func testPlayerWidgetOnlyUsesTheExactParentBundleWhenTheGroupListIsMissing() {
+        let original = "group.example.player"
+        let parent = "example.player.ABC123DEF4"
+        let folder = FileManager.default.temporaryDirectory
+        for bundle in [parent, parent + ".PlayerWidget"] {
+            let group = PlayerWidgetGroup(info: ["PlayerWidgetAppGroup": original, "CFBundleIdentifier": bundle])
+            XCTAssertEqual(group.container { $0 == "group." + parent ? folder : nil }, folder)
+        }
+        for bundle in ["example.other.ABC123DEF4", parent + ".OtherWidget", "example.player.ABC123DEF"] {
+            let group = PlayerWidgetGroup(info: ["PlayerWidgetAppGroup": original, "CFBundleIdentifier": bundle])
+            XCTAssertNil(group.container { $0 == original ? nil : folder })
+        }
+        for groups in [
+            ["group.example.unrelated", original + "2.ABC123DEF4"],
+            [original + ".other", original + ".ABC123DEF4.extra", original + ".abc123def4"],
+            [original + ".ABC123DEF4", original + ".XYZ987ABC1"],
+            [],
+        ] {
+            let group = PlayerWidgetGroup(info: [
+                "PlayerWidgetAppGroup": original, "CFBundleIdentifier": parent, "ALTAppGroups": groups,
+            ])
+            XCTAssertNil(group.container { $0 == original ? nil : folder })
+        }
+    }
+
+    func testPlayerWidgetReadsStatesOfOlderVersions() throws {
+        let folder = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: false)
+        defer { try? FileManager.default.removeItem(at: folder) }
+        func read(_ json: String) throws -> PlayerWidgetState {
+            try Data(json.utf8).write(to: folder.appendingPathComponent("player.json"), options: .atomic)
+            return PlayerWidgetState.read(in: folder)
+        }
+
+        let old = try read(#"{"title":"Song","canPlay":true,"next":[{"title":"Next","artist":"Artist","cover":"next-1.jpg"}]}"#)
+        XCTAssertTrue(old.canPlay)
+        XCTAssertFalse(old.isMornye)
+        XCTAssertEqual(old.next, [.init(title: "Next", artist: "Artist", cover: "next-1.jpg")])
+        XCTAssertNil(old.next.first?.at)
+        XCTAssertTrue(old.recent.isEmpty)
+
+        var state = old
+        state.style = "mornye"
+        state.accent = 0xff0071e3
+        state.next[0].at = 4
+        state.recent = [.init(id: "a/1", kind: "album", title: "Album", cover: "recent-1.jpg", tone: .app)]
+        let stored = try XCTUnwrap(String(data: JSONEncoder().encode(state), encoding: .utf8))
+        XCTAssertEqual(try read(stored), state)
+        XCTAssertTrue(try read(stored).isMornye)
+    }
+
+    func testPlayerWidgetTakesOnlyKnownCommands() {
+        for command in ["toggle", "open", "queue:0", "queue:12", "recent:album/1:a"] {
+            XCTAssertTrue(PlayerWidgetBridge.knows(command), command)
+        }
+        for command in ["", "queue", "queue:", "queue:-1", "queue:x", "recent:", "delete"] {
+            XCTAssertFalse(PlayerWidgetBridge.knows(command), command)
+        }
     }
 
     @MainActor

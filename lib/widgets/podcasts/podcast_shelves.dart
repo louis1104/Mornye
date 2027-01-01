@@ -10,7 +10,10 @@ import 'package:mornye/widgets/animation_utils.dart';
 import 'package:mornye/widgets/desktop/desktop_scroll_arrows.dart';
 import 'package:mornye/widgets/podcasts/podcast_common.dart';
 import 'package:mornye/widgets/podcasts/podcast_show_tiles.dart';
+import 'package:mornye/widgets/settings_group.dart'
+    show materialRefreshedLayout;
 import 'package:mornye/widgets/sliver_layout_info_builder.dart';
+import 'package:mornye/widgets/spoken/spoken_press.dart';
 
 /// The directory's top-level show categories, the most browsed first.
 enum PodcastCategory {
@@ -71,17 +74,20 @@ Widget podcastFollowedShowTile(
   final l10n = context.l10n;
   final show = summary.show;
   final count = summary.newEpisodes;
-  return PodcastShowTile(
+  return SpokenPress(
     key: ValueKey(show.id),
-    width: width,
-    title: show.title,
-    subtitle: count > 0 ? l10n.podcastNewCount(count) : show.author,
-    highlight: count > 0,
-    semanticLabel: count > 0
-        ? l10n.podcastShowNewLabel(show.title, count)
-        : show.title,
-    imageUrl: show.imageUrl,
-    onTap: () => openPodcastShow(context, show.feedUrl),
+    reads: () => podcastShowReads(show.id),
+    child: PodcastShowTile(
+      width: width,
+      title: show.title,
+      subtitle: count > 0 ? l10n.podcastNewCount(count) : show.author,
+      highlight: count > 0,
+      semanticLabel: count > 0
+          ? l10n.podcastShowNewLabel(show.title, count)
+          : show.title,
+      imageUrl: show.imageUrl,
+      onTap: () => openPodcastShow(context, show.feedUrl),
+    ),
   );
 }
 
@@ -113,7 +119,12 @@ class PodcastTileShelf extends StatelessWidget {
         ? 204.0
         : isDesktopPlatform
         ? 168.0
-        : (context.isMornye ? 160.0 : 128.0);
+        : context.isMornye
+        ? 160.0
+        // Home's shelf covers on a Material phone or tablet.
+        : materialRefreshedLayout(context)
+        ? 148.0
+        : 128.0;
     final gap = desktopMornye ? 20.0 : (context.isMornye ? 16.0 : 12.0);
     final height = size + MediaQuery.textScalerOf(context).scale(52);
     if (builder == null) {
@@ -266,7 +277,8 @@ class PodcastChartShelf extends ConsumerWidget {
             title: result.title,
             subtitle: result.author,
             imageUrl: result.imageUrl,
-            onTap: () => openPodcastShow(context, result.feedUrl),
+            onTap: () =>
+                openPodcastShow(context, result.feedUrl, known: result),
           );
         },
       );
@@ -274,6 +286,7 @@ class PodcastChartShelf extends ConsumerWidget {
       if (quiet) return const SizedBox.shrink();
       body = PodcastDirectoryErrorState(
         error: chart.error,
+        inSection: true,
         onRetry: () => ref.invalidate(podcastChartProvider(genreId)),
       );
     } else {

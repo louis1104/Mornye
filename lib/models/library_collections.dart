@@ -2,6 +2,8 @@ import 'dart:collection';
 
 import 'package:flutter/foundation.dart';
 import 'package:mornye/models/track.dart';
+import 'package:mornye/utils/isrc_utils.dart';
+import 'package:mornye/utils/library_artist_name.dart';
 
 enum LibraryTracksFolderMode { wishlist, loved, playlist }
 
@@ -41,6 +43,13 @@ Iterable<String> playlistImportKeys(Iterable<Track> tracks) sync* {
   }
 }
 
+final _occurrencePrefix = RegExp(r'^occurrence:\d+:');
+
+/// The key of the song behind a playlist entry's [key], whichever of its
+/// repeated positions the entry is.
+String playlistEntrySongKey(String key) =>
+    key.replaceFirst(_occurrencePrefix, '');
+
 String collectionArtistId(String value) {
   final colonIndex = value.indexOf(':');
   if (colonIndex <= 0 || colonIndex == value.length - 1) {
@@ -68,17 +77,85 @@ class CollectionTrackEntry {
   final Track track;
   final DateTime addedAt;
 
-  const CollectionTrackEntry({
+  CollectionTrackEntry({
     required this.key,
     required this.track,
     required this.addedAt,
   });
+
+  // The star and its sort order use the same spelling. Entries survive
+  // changes to other stars and carry their tags out of the loading worker.
+  // Playlists and the wishlist never need to compute them.
+  late final _lovedTags = (
+    isrc: normalizeIsrc(track.isrc),
+    name: _songName(track),
+  );
 
   Map<String, dynamic> toJson() => {
     'key': key,
     'track': track.toJson(),
     'addedAt': addedAt.toIso8601String(),
   };
+}
+
+/// What a song is called, or null without a title or an artist. The Library
+/// tables keep the same words as `match_key` and the normalized album.
+String? _songName(Track track) {
+  String words(String value) => value.trim().toLowerCase();
+  final title = words(track.name), artist = words(track.artistName);
+  if (title.isEmpty || artist.isEmpty) return null;
+  return '$title|$artist|${words(track.albumName)}';
+}
+
+// Most names and codes have just one entry. Link any others in list order
+// without allocating a growable list for every name and every code.
+class _LovedMatch {
+  const _LovedMatch(this.entry, this.next);
+
+  final CollectionTrackEntry entry;
+  final _LovedMatch? next;
+}
+
+/// Finds loved songs whose key is another one now. The file was moved or
+/// tagged since, or the song was loved in a catalog and plays from a file.
+class _LovedSongs {
+  _LovedSongs(List<CollectionTrackEntry> loved) {
+    for (final entry in loved.reversed) {
+      final (:isrc, :name) = entry._lovedTags;
+      if (isrc.isNotEmpty) _byIsrc[isrc] = _LovedMatch(entry, _byIsrc[isrc]);
+      if (name != null) _byName[name] = _LovedMatch(entry, _byName[name]);
+    }
+  }
+
+  final _byIsrc = <String, _LovedMatch>{};
+  final _byName = <String, _LovedMatch>{};
+
+  Iterable<CollectionTrackEntry> find(Track track) sync* {
+    final isrc = normalizeIsrc(track.isrc);
+    for (var hit = _byIsrc[isrc]; hit != null; hit = hit.next) {
+      yield hit.entry;
+    }
+    final name = _songName(track);
+    if (name == null) return;
+    for (var hit = _byName[name]; hit != null; hit = hit.next) {
+      final entry = hit.entry;
+      // Two ISRCs tell recordings apart before their names do.
+      final settled = isrc.isNotEmpty && entry._lovedTags.isrc.isNotEmpty;
+      if (!settled && _sameRecording(entry.track, track)) yield entry;
+    }
+  }
+
+  /// Whether two songs of one name can be the same one: an album may repeat
+  /// a title.
+  static bool _sameRecording(Track one, Track two) {
+    bool differ(int? a, int? b) =>
+        (a ?? 0) > 0 && (b ?? 0) > 0 && (a! - b!) != 0;
+    return !differ(one.trackNumber, two.trackNumber) &&
+        !differ(one.discNumber, two.discNumber) &&
+        (one.duration <= 0 ||
+            two.duration <= 0 ||
+            (one.duration - two.duration).abs() <= 5);
+  }
 }
 
 class CollectionArtistEntry {
@@ -97,6 +174,13 @@ class CollectionArtistEntry {
     this.imageUrl,
     required this.addedAt,
   });
+
+  /// The id of a favorite known by its name alone, as a Library artist is.
+  static String idByName(String name) =>
+      libraryArtistKey(name).replaceAll(':', ' ');
+
+  /// Whether no catalog stands behind this favorite, only its name.
+  bool get byName => providerId == null && artistId == idByName(name);
 
   Map<String, dynamic> toJson() => {
     'key': key,
@@ -207,6 +291,11 @@ class UserPlaylistCollection {
   Set<String> get trackKeys => UnmodifiableSetView(_trackKeys);
   int get trackCount => _trackKeys.length;
 
+  /// The stored cover of the first song, the same before and after the
+  /// songs are loaded. Null when that song has none.
+  String? get firstSongCover =>
+      tracksLoaded ? tracks.firstOrNull?.track.coverUrl : previewCover;
+
   Map<String, dynamic> toJson() => {
     'id': id,
     'name': name,
@@ -226,6 +315,10 @@ class PlaylistPickerSummary {
   final int trackCount;
   final bool containsAllRequestedTracks;
 
+  /// How many of the requested songs it holds.
+  final int heldTrackCount;
+  final DateTime? createdAt;
+
   const PlaylistPickerSummary({
     required this.id,
     required this.name,
@@ -233,7 +326,35 @@ class PlaylistPickerSummary {
     this.previewCover,
     required this.trackCount,
     required this.containsAllRequestedTracks,
+    this.heldTrackCount = 0,
+    this.createdAt,
   });
+}
+
+/// What a playlist drawn as a pocket shows over its front.
+class PlaylistPocketSongs {
+  const PlaylistPocketSongs({required this.newest, this.lastAdded});
+
+  /// The songs added last, the newest first.
+  final List<Track> newest;
+  final DateTime? lastAdded;
+}
+
+/// Songs taken out of a playlist, with what puts them back in their places.
+class TakenPlaylistTracks {
+  const TakenPlaylistTracks({
+    required this.count,
+    this.entries = const [],
+    this.order = const [],
+  });
+
+  static const none = TakenPlaylistTracks(count: 0);
+
+  final int count;
+  final List<CollectionTrackEntry> entries;
+
+  /// The keys of the whole playlist as it was.
+  final List<String> order;
 }
 
 class PlaylistPickerSummaryRequest {
@@ -274,6 +395,7 @@ class LibraryCollectionsState {
   final bool isLoaded;
   final Set<String> _wishlistKeys;
   final Set<String> _lovedKeys;
+  _LovedSongs? _matches;
   final Set<String> _favoriteArtistKeys;
   final Map<String, UserPlaylistCollection> _playlistsById;
   final Set<String> _allPlaylistTrackKeys;
@@ -291,7 +413,11 @@ class LibraryCollectionsState {
     Set<String>? allPlaylistTrackKeys,
   }) : _wishlistKeys =
            wishlistKeys ?? wishlist.map((entry) => entry.key).toSet(),
-       _lovedKeys = lovedKeys ?? loved.map((entry) => entry.key).toSet(),
+       _lovedKeys = lovedKeys is UnmodifiableSetView<String>
+           ? lovedKeys
+           : UnmodifiableSetView(
+               lovedKeys ?? loved.map((entry) => entry.key).toSet(),
+             ),
        _favoriteArtistKeys =
            favoriteArtistKeys ??
            favoriteArtists.map((entry) => entry.key).toSet(),
@@ -313,9 +439,43 @@ class LibraryCollectionsState {
     return _wishlistKeys.contains(key);
   }
 
-  bool isLoved(Track track) {
+  /// Prepare alternate names on the snapshot worker before the first row
+  /// asks about a moved file. Smaller lists still build on first use.
+  void prepareLovedMatches() {
+    if (loved.isNotEmpty) _matches ??= _LovedSongs(loved);
+  }
+
+  Iterable<CollectionTrackEntry> _matchesOf(Track track) =>
+      (_matches ??= _LovedSongs(loved)).find(track);
+
+  bool isLoved(Track track) =>
+      _lovedKeys.isNotEmpty &&
+      (_lovedKeys.contains(trackCollectionKey(track)) ||
+          _matchesOf(track).isNotEmpty);
+
+  /// Every key [track] is loved under; none while it is not loved.
+  Set<String> lovedKeysOf(Track track) {
+    if (_lovedKeys.isEmpty) return const {};
     final key = trackCollectionKey(track);
-    return _lovedKeys.contains(key);
+    return {
+      if (_lovedKeys.contains(key)) key,
+      for (final entry in _matchesOf(track)) entry.key,
+    };
+  }
+
+  /// The keys and names of the loved songs, for the Library's order by star.
+  /// `untagged:` names a song without an ISRC, `tagged:` one that has its own.
+  Set<String> get lovedSortKeys {
+    final keys = {..._lovedKeys};
+    for (final entry in loved) {
+      final (:isrc, :name) = entry._lovedTags;
+      if (isrc.isNotEmpty) keys.add('isrc:$isrc');
+      if (name != null) {
+        keys.add('untagged:$name');
+        if (isrc.isEmpty) keys.add('tagged:$name');
+      }
+    }
+    return keys;
   }
 
   bool containsWishlistKey(String trackKey) {
@@ -337,6 +497,18 @@ class LibraryCollectionsState {
   bool containsFavoriteArtistKey(String artistKey) {
     return _favoriteArtistKeys.contains(artistKey);
   }
+
+  /// Every favorite of the artist called [name], whichever catalog it is of.
+  Iterable<CollectionArtistEntry> favoriteArtistsNamed(String name) {
+    final key = libraryArtistKey(name);
+    return favoriteArtists.where(
+      (entry) => libraryArtistKey(entry.name) == key,
+    );
+  }
+
+  /// The favorite of [name] that its name alone stands for.
+  CollectionArtistEntry? favoriteArtistByName(String name) =>
+      favoriteArtistsNamed(name).where((entry) => entry.byName).firstOrNull;
 
   UserPlaylistCollection? playlistById(String playlistId) {
     return _playlistsById[playlistId];
@@ -371,7 +543,7 @@ class LibraryCollectionsState {
       this.favoriteArtists,
     );
 
-    return LibraryCollectionsState(
+    final result = LibraryCollectionsState(
       wishlist: nextWishlist,
       loved: nextLoved,
       playlists: nextPlaylists,
@@ -389,10 +561,12 @@ class LibraryCollectionsState {
               ? _allPlaylistTrackKeys
               : null),
     );
+    if (keepLovedIndex) result._matches = _matches;
+    return result;
   }
 
-  /// Exposes the loved key set for incremental updates without rescanning.
-  Set<String> get lovedKeysView => UnmodifiableSetView(_lovedKeys);
+  /// The view stays identical across updates of other collections.
+  Set<String> get lovedKeysView => _lovedKeys;
 
   /// Exposes all playlist track keys for incremental updates.
   Set<String> get allPlaylistTrackKeysView =>

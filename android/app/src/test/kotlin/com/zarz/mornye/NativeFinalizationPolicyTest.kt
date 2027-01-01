@@ -8,6 +8,53 @@ import org.junit.Test
 
 class NativeFinalizationPolicyTest {
     @Test
+    fun onlyTheSongJustPublishedIsDeletedFromAFolder() {
+        fun owns(path: String, redirected: Boolean = false, mayReplaceAnother: Boolean = false) =
+            NativeFinalizationPolicy.ownsPublishedFile(
+                path = path,
+                published = "/storage/emulated/0/Music/Song.m4a",
+                redirected = redirected,
+                mayReplaceAnother = mayReplaceAnother,
+            )
+        assertTrue(owns("/storage/emulated/0/Music/Song.m4a"))
+        assertTrue(owns("/storage/emulated/0/Music/Song.flac"))
+        assertTrue(owns("/storage/emulated/0/Music/Song.m4a", redirected = true))
+        assertFalse(owns("/storage/emulated/0/Music/Hook.flac", redirected = true))
+        assertFalse(owns("/storage/emulated/0/Other/Song.flac"))
+        assertFalse(owns("/storage/emulated/0/Music/Song.m4a", mayReplaceAnother = true))
+        assertFalse(owns("content://example/Song.m4a"))
+    }
+
+    @Test
+    fun downloadTagSelectionClearsOnlyExcludedTagsAndAliases() {
+        val fields = listOf(
+            "title" to "Song", "comment" to "Provider", "genre" to "Rock",
+            "organization" to "Publisher", "BARCODE" to "123", "track" to "0",
+        )
+        val defaults = NativeFinalizationPolicy.DownloadTagSelection(emptyList())
+        assertEquals(fields.dropLast(1), defaults.ffmpegFields(fields))
+        val tags = NativeFinalizationPolicy.DownloadTagSelection(listOf("title", "comment", "label", "upc"))
+        assertEquals(setOf("comment", "label", "upc"), tags.excluded)
+        assertEquals(
+            mapOf(
+                "title" to "Song", "genre" to "Rock", "comment" to "", "label" to "",
+                "organization" to "", "publisher" to "", "upc" to "", "barcode" to "",
+            ),
+            tags.ffmpegFields(fields).toMap(),
+        )
+    }
+
+    @Test
+    fun measuredDurationAllowsSmallDifferencesAndUnknownLengths() {
+        assertTrue(NativeFinalizationPolicy.durationMismatch(229, 190))
+        assertTrue(NativeFinalizationPolicy.durationMismatch(190, 229))
+        assertFalse(NativeFinalizationPolicy.durationMismatch(291, 288))
+        assertFalse(NativeFinalizationPolicy.durationMismatch(229, 219))
+        assertFalse(NativeFinalizationPolicy.durationMismatch(229, 0))
+        assertFalse(NativeFinalizationPolicy.durationMismatch(0, 229))
+    }
+
+    @Test
     fun metadataCoverUsesEnrichedResultBeforeTheOriginalThumbnail() {
         val fullSize = "https://example.test/cover/3000.jpg"
         val thumbnail = "https://example.test/cover/300.jpg"
@@ -33,6 +80,13 @@ class NativeFinalizationPolicyTest {
     @Test
     fun primaryArtistModeKeepsTheFirstCreditedArtist() {
         for ((input, expected) in listOf(
+            "Above & Beyond & Guest" to "Above & Beyond",
+            "Simon & Garfunkel" to "Simon & Garfunkel",
+            "Earth, Wind & Fire feat. Guest" to "Earth, Wind & Fire",
+            "Crosby, Stills, Nash & Young" to "Crosby, Stills, Nash & Young",
+            "Mumford & Sons, Guest" to "Mumford & Sons",
+            "Simon & Garfunkelish" to "Simon",
+            "R&B" to "R&B",
             "Calle 24, Chino Pacas" to "Calle 24",
             "Calle 24 & Chino Pacas" to "Calle 24",
             "Artist A; Artist B" to "Artist A",
@@ -92,6 +146,30 @@ class NativeFinalizationPolicyTest {
                         forceConversion = fields[0].toBooleanStrict(),
                         probedCodec = fields[1],
                     ),
+                )
+            }
+        }
+    }
+
+    @Test
+    fun providerFallbackHonorsOnlyTheDeliveringProvidersConversionRequest() {
+        val stream = checkNotNull(javaClass.getResourceAsStream("/finalization_provider_cases.tsv"))
+        stream.bufferedReader().useLines { lines ->
+            for (line in lines) {
+                if (line.isBlank() || line.startsWith("#")) continue
+                val fields = line.split('\t')
+                assertEquals("invalid shared fixture: $line", 7, fields.size)
+                val policy = NativeFinalizationPolicy.ContainerPolicy(
+                    requestedService = fields[0],
+                    requestedExtension = fields[2],
+                    actualService = fields[1],
+                    requestRequiresConversion = fields[3].toBooleanStrict(),
+                    resultRequiresConversion = fields[4].toBooleanStrict(),
+                )
+                assertEquals(
+                    line,
+                    fields[6].toBooleanStrict(),
+                    policy.shouldProbe && policy.shouldConvert(fields[5]),
                 )
             }
         }
@@ -368,8 +446,18 @@ class NativeFinalizationPolicyTest {
         assertEquals("opus", NativeFinalizationPolicy.normalizeAudioCodec("ogg"))
         assertTrue(NativeFinalizationPolicy.isLossyAudioCodec("ac-4"))
         assertTrue(NativeFinalizationPolicy.isLosslessAudioCodec("pcm_s24le"))
+        assertTrue(NativeFinalizationPolicy.isLosslessAudioCodec("pcm"))
         assertTrue(NativeFinalizationPolicy.isLosslessAudioCodec("ALAC"))
         assertFalse(NativeFinalizationPolicy.isLosslessAudioCodec("aac"))
+    }
+
+    @Test
+    fun fileNamesLoseOnlyTheExtensionOfASong() {
+        for (name in listOf("Song.wav", "Song.AIFF", "Song.aif", "Song.flac", "Song.eac3", "Song.ogg")) {
+            assertEquals("Song", NativeFinalizationPolicy.withoutFileExtension(name))
+        }
+        assertEquals("Vol. 2", NativeFinalizationPolicy.withoutFileExtension("Vol. 2"))
+        assertEquals("Song.wav", NativeFinalizationPolicy.withoutFileExtension("Song.wav.flac"))
     }
 
     @Test
@@ -633,6 +721,13 @@ class NativeFinalizationPolicyTest {
             NativeFinalizationPolicy.resolvePreferredDecryptionExtension(
                 inputPath = "/music/encrypted.m4a",
                 requested = "",
+            ),
+        )
+        assertEquals(
+            ".mp3",
+            NativeFinalizationPolicy.resolvePreferredDecryptionExtension(
+                inputPath = "/music/encrypted.mp3",
+                requested = "/../../other.flac",
             ),
         )
         assertEquals("3/12", NativeFinalizationPolicy.formatIndexTag(3, 12))

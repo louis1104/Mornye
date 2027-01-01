@@ -1,11 +1,23 @@
+import 'dart:convert';
+import 'dart:io' show Platform;
+
 import 'package:sqflite/sqflite.dart';
+import 'package:mornye/models/library_artist_grouping.dart';
 import 'package:mornye/models/library_database_models.dart';
+import 'package:mornye/models/library_source.dart';
 import 'package:mornye/services/album_completeness.dart';
+import 'package:mornye/services/library_artist_counts.dart';
 import 'package:mornye/services/library_schema.dart';
 import 'package:mornye/services/library_file_sizes.dart';
 import 'package:mornye/services/sqlite_helpers.dart' as sqlite;
 import 'package:mornye/utils/library_format_filters.dart';
+import 'package:mornye/utils/artist_utils.dart';
 import 'package:mornye/utils/library_artist_name.dart';
+import 'package:mornye/utils/path_match_keys.dart';
+
+/// Between the album key and the file path of a `bare_song` of
+/// [LibraryQueueStore.genreSpellings].
+const genreSongSeparator = '\u001F';
 
 String confirmedMissingLyricsSqlPredicate({
   required String hasLyricsExpr,
@@ -14,6 +26,142 @@ String confirmedMissingLyricsSqlPredicate({
 
 String missingReplayGainSqlPredicate({required String hasReplayGainExpr}) =>
     'COALESCE($hasReplayGainExpr, 0) = 0';
+
+/// For a query with an album artist, the album-artist keys that credit that
+/// artist ("a & b" for "a"), read by [LibraryQueueStore] at the start of each
+/// page or count read, before it builds the query's filters.
+final _albumArtistOwnerKeys = Expando<List<String>>('albumArtistOwnerKeys');
+final _creditedAlbumKeys = Expando<String>('creditedAlbumKeys');
+
+/// The Artists list for each source and the album artists that credit each
+/// artist. Kept until either database is written ([sqlite.readWriteStamp]),
+/// so names are split once per Library change.
+class _ArtistCredits {
+  _ArtistCredits(this.db, this.stamp);
+
+  final Database db;
+  final String? stamp;
+
+  /// Sorted, unmodifiable artist rows by source and grouping.
+  final lists = <String, List<Map<String, Object?>>>{};
+
+  /// Reuse the last artist's release keys while paging through their albums.
+  ({String artist, String source, String keys})? releases;
+
+  /// Album-artist keys by each artist they credit, for keys that credit
+  /// someone other than themselves ("a & b" under "a" and "b").
+  Map<String, List<String>>? owners;
+}
+
+/// The page order of whole lists, kept in temporary tables of one connection
+/// so a page reads its own rows instead of sorting the Library again. Stale
+/// once either database is written ([sqlite.readWriteStamp]).
+class _SavedOrders {
+  _SavedOrders(this.db, this.stamp);
+
+  /// A few lists stay open side by side: Songs, Albums and Singles.
+  static const _limit = 4;
+  static int _next = 0;
+  static _SavedOrders? _current;
+
+  /// Connections that cannot keep, or cannot see, a temporary table.
+  static final _unsupported = Expando<bool>('savedOrdersUnsupported');
+
+  final Database db;
+  final String stamp;
+  final _tables = <String, Future<String?>>{};
+
+  static Future<String?> _stamp(Database db) =>
+      sqlite.readWriteStamp(db, const ['main', 'history_db']);
+
+  /// The table that holds the rows of [select] in order, made on first use.
+  static Future<({String table, String stamp})?> of(
+    Database db,
+    String select,
+    List<Object?> args,
+  ) async {
+    if (_unsupported[db] == true) return null;
+    final stamp = await _stamp(db);
+    if (stamp == null) return null;
+    var orders = _current;
+    if (orders == null || !identical(orders.db, db) || orders.stamp != stamp) {
+      final stale = orders;
+      orders = _current = _SavedOrders(db, stamp);
+      if (stale != null && identical(stale.db, db)) await stale._dropAll();
+    }
+    final key = '$select\n${jsonEncode(args)}';
+    final tables = orders._tables;
+    final table = await (tables[key] =
+        tables.remove(key) ?? _create(db, select, args));
+    if (tables.length > _limit) {
+      await _drop(db, tables.remove(tables.keys.first));
+    }
+    return table == null ? null : (table: table, stamp: stamp);
+  }
+
+  static Future<bool> isCurrent(Database db, String stamp) async =>
+      await _stamp(db) == stamp;
+
+  static Future<String?> _create(
+    Database db,
+    String select,
+    List<Object?> args,
+  ) async {
+    final table = 'temp.library_order_${_next++}';
+    try {
+      // SQLite numbers the rows of CREATE TABLE AS SELECT in their order.
+      await db.execute('CREATE TEMP TABLE $table AS $select', args);
+      await db.rawQuery('SELECT 1 FROM $table LIMIT 1');
+      return table;
+    } on DatabaseException {
+      _unsupported[db] = true;
+      return null;
+    }
+  }
+
+  Future<void> _dropAll() async {
+    for (final table in _tables.values.toList()) {
+      await _drop(db, table);
+    }
+  }
+
+  static Future<void> _drop(Database db, Future<String?>? saved) async {
+    final table = await saved;
+    if (table == null) return;
+    try {
+      await db.execute('DROP TABLE IF EXISTS $table');
+    } on DatabaseException {
+      // The connection frees it when it closes.
+    }
+  }
+}
+
+/// The rows of one page in a [_SavedOrders] table.
+class _SavedPage {
+  const _SavedPage(this.table, this.offset, this.limit);
+
+  final String table;
+  final int offset;
+  final int limit;
+
+  String filter(String column, {String? source}) =>
+      '$column IN (SELECT item FROM $table '
+      'WHERE rowid > $offset AND rowid <= ${offset + limit}'
+      "${source == null ? '' : " AND queue_source = '$source'"})";
+}
+
+/// Each Library artist an album-artist key credits, by key: "a & b" credits
+/// "a" and "b". A key that names one artist credits only itself.
+Set<String> libraryCreditedArtistKeys(String? ownerKey) {
+  final key = libraryArtistKey(ownerKey);
+  if (key.isEmpty) return const {};
+  final names = splitArtistNames(key);
+  if (names.length <= 1) return {key};
+  return {
+    for (final name in names)
+      if (libraryArtistKey(name) case final part when part.isNotEmpty) part,
+  };
+}
 
 bool _isReleaseSort(String mode) =>
     mode == 'release-newest' || mode == 'release-oldest';
@@ -32,6 +180,22 @@ class _QueueOrderTerm {
   const _QueueOrderTerm(this.column, {this.descending = false});
 }
 
+/// Keep the same source order for SQL branches, filters and bound arguments.
+enum _QueueTable {
+  history('h', 'history_db.history', LibrarySource.downloaded),
+  local('l', LibrarySchema.visibleView, LibrarySource.local);
+
+  const _QueueTable(this.alias, this.sqlName, this.source);
+
+  final String alias;
+  final String sqlName;
+  final String source;
+
+  bool includedIn(QueueLibraryDbQuery query) => this == local
+      ? query.includeLocal && query.source != LibrarySource.downloaded
+      : query.source != LibrarySource.local;
+}
+
 /// Queue reads against an already opened library with history attached.
 class LibraryQueueStore {
   final Database _db;
@@ -48,14 +212,39 @@ class LibraryQueueStore {
     this.shadowSnapshot = false,
   });
 
+  // Stores are made for each read, so the cache outlives them.
+  static _ArtistCredits? _artistCredits;
+
+  Future<_ArtistCredits> _currentArtistCredits() async {
+    final stamp = await sqlite.readWriteStamp(_db, const [
+      'main',
+      'history_db',
+    ]);
+    final cached = _artistCredits;
+    if (stamp != null &&
+        cached != null &&
+        identical(cached.db, _db) &&
+        cached.stamp == stamp) {
+      return cached;
+    }
+    final credits = _ArtistCredits(_db, stamp);
+    // Without a stamp nothing tells when the Library changed: keep nothing.
+    _artistCredits = stamp == null ? null : credits;
+    return credits;
+  }
+
   String _notShadowedByHistory(String alias) =>
       sqlite.libraryNotShadowedSql(alias, snapshot: shadowSnapshot);
 
+  String _albumCandidates(_QueueTable table, {String alias = 'candidate'}) =>
+      table == _QueueTable.local
+      ? '${table.sqlName} $alias WHERE ${_notShadowedByHistory(alias)}'
+      : table.sqlName;
+
   bool _combinesAlbums(QueueLibraryDbQuery query) =>
       query.combineAlbumSources &&
-      query.includeLocal &&
-      query.source != 'local' &&
-      query.source != 'downloaded';
+      _QueueTable.history.includedIn(query) &&
+      _QueueTable.local.includedIn(query);
 
   String _albumInventory({
     List<String> history = const [],
@@ -71,13 +260,191 @@ class LibraryQueueStore {
     ) GROUP BY album_key
   ''';
 
-  Future<QueueLibraryDbPage> trackPage(QueueLibraryDbQuery request) =>
-      _queuePage(
-        request,
-        _queueOrderTerms(request.sortMode, 'sort_track', 'id', songs: true),
-        _queueTrackUnionSql,
-        _queueTrackRowToJson,
+  List<_QueueOrderTerm> _trackOrder(String sortMode) =>
+      _queueOrderTerms(sortMode, 'sort_track', 'id', songs: true);
+
+  Future<QueueLibraryDbPage> trackPage(QueueLibraryDbQuery request) {
+    final order = _trackOrder(request.sortMode);
+    return _queuePage(
+      request,
+      order,
+      _queueTrackUnionSql,
+      _queueTrackRowToJson,
+      columns: request.playbackOnly ? _playbackColumns(order) : '*',
+      saveOrder: _sortsWholeLibrary(request),
+      // The saved order holds the songs the filters keep.
+      savedRequest: QueueLibraryDbQuery(
+        source: switch (request.source) {
+          'local' || 'downloaded' => request.source,
+          _ => null,
+        },
+        sortMode: request.sortMode,
+        favoriteKeysJson: request.favoriteKeysJson,
+        includeLocal: request.includeLocal,
+        limit: request.limit,
+        offset: request.offset,
+        cursor: request.cursor,
+      ),
+    );
+  }
+
+  /// Whether a page of songs has to sort or count the whole Library first.
+  /// The other sorts read an index in order and stop after one page.
+  static bool _sortsWholeLibrary(QueueLibraryDbQuery request) =>
+      _readsWholeLibrary(request) &&
+      (request.filterMode == 'singles' ||
+          isAlbumCompletenessFilter(request.metadata) ||
+          !const {
+            'latest',
+            'a-z',
+            'z-a',
+            'genre-asc',
+          }.contains(request.sortMode));
+
+  /// A search, an artist, an album or a genre leaves few rows to sort.
+  static bool _readsWholeLibrary(QueueLibraryDbQuery request) =>
+      request.albumKey == null &&
+      request.albumArtist == null &&
+      request.genreTags == null &&
+      request.creditedArtist == null &&
+      sqlite.normalizeLookupText(request.searchQuery).isEmpty;
+
+  static bool _unfiltered(QueueLibraryDbQuery request) =>
+      _readsWholeLibrary(request) &&
+      !request.excludeNetwork &&
+      request.source != 'on-device' &&
+      request.sourceId == null &&
+      request.quality == null &&
+      request.format == null &&
+      request.metadata == null;
+
+  // Independent requests (including a new tap during cancellation) may
+  // share the same database connection.
+  static int _nextPlaybackRead = 0;
+  static const _playbackBatch = 512;
+
+  /// Sort just the keys once. A wide Android cursor can restart the sorted
+  /// query every time its native window fills up. SQLite gives the rows of
+  /// CREATE TABLE AS SELECT consecutive rowids in the selected order, so
+  /// each batch can seek straight to the next keys and fetch only their tags.
+  Future<List<T>> playbackTracks<T extends Object>(
+    QueueLibraryDbQuery request,
+    T Function(Map<String, Object?> row) decode, {
+    bool Function()? isCancelled,
+  }) async {
+    if (isCancelled?.call() == true) return [];
+    await _resolveAlbumArtistOwners(request);
+    final order = _trackOrder(request.sortMode);
+    final args = <Object?>[];
+    final union = _queueTrackUnionSql(
+      request,
+      args,
+      orderTerms: order,
+      usesCursor: false,
+      wholeList: true,
+    );
+    final ordered = 'FROM ($union) ORDER BY ${_queueOrderBy(order)}';
+    final keys = 'temp.playback_order_${_nextPlaybackRead++}';
+    try {
+      await _db.execute(
+        'CREATE TEMP TABLE $keys AS SELECT queue_source, id $ordered',
+        args,
       );
+      try {
+        final sql = _playbackBatchSql(keys);
+        final tracks = <T>[];
+        for (var offset = 0; ; offset += _playbackBatch) {
+          if (isCancelled?.call() == true) return [];
+          final rows = await _db.rawQuery(sql, [offset, _playbackBatch]);
+          for (final row in rows) {
+            if (isCancelled?.call() == true) return [];
+            // A concurrent removal can leave a key without a file.
+            if ((row['file_path'] as String?)?.trim().isNotEmpty == true) {
+              tracks.add(decode(row));
+            }
+          }
+          if (rows.length < _playbackBatch) return tracks;
+        }
+      } finally {
+        await _db.execute('DROP TABLE IF EXISTS $keys');
+      }
+    } on DatabaseException catch (error) {
+      // Some connection pools cannot see the writer's temporary tables on
+      // reads. A single cursor needs no temporary table on those connections.
+      if (!error.isNoSuchTableError(keys) && !error.isReadOnlyError()) rethrow;
+    }
+    if (isCancelled?.call() == true) return [];
+    final cursor = await _db.rawQueryCursor(
+      'SELECT ${_playbackColumns()} $ordered',
+      args,
+      bufferSize: _playbackBatch,
+    );
+    final tracks = <T>[];
+    try {
+      while (await cursor.moveNext()) {
+        if (isCancelled?.call() == true) return [];
+        final row = cursor.current;
+        if ((row['file_path'] as String).trim().isEmpty) continue;
+        tracks.add(decode(row));
+      }
+      return tracks;
+    } finally {
+      await cursor.close();
+    }
+  }
+
+  String _playbackBatchSql(String keys) =>
+      '''
+    SELECT q.queue_source, q.id, l.cover_path, h.cover_url, h.origin_file_path,
+      $_joinedPlaybackTags
+    FROM $keys q
+    LEFT JOIN library l ON q.queue_source = 'local' AND l.id = q.id
+    LEFT JOIN history_db.history h ON q.queue_source = 'downloaded' AND h.id = q.id
+    WHERE q.rowid > ? ORDER BY q.rowid LIMIT ?
+  ''';
+
+  static const _playbackNames = [
+    'track_name',
+    'artist_name',
+    'album_name',
+    'album_artist',
+    'file_path',
+  ];
+  static const _playbackTags = [
+    'track_number',
+    'disc_number',
+    'duration',
+    'bit_depth',
+    'sample_rate',
+    'bitrate',
+    'format',
+    'genre',
+  ];
+  static final _joinedPlaybackTags = [
+    for (final tag in [..._playbackNames, ..._playbackTags, 'explicit'])
+      'COALESCE(l.$tag, h.$tag) AS $tag',
+  ].join(', ');
+
+  // A whole Library can cross the SQLite platform channel on a single tap.
+  // Only paged reads need dates and sort keys. A whole playback queue
+  // decodes the SQL rows directly without building Library display models.
+  String _playbackColumns([List<_QueueOrderTerm>? pageOrder]) => {
+    'queue_source',
+    'id',
+    ..._playbackNames,
+    'origin_file_path',
+    'cover_url',
+    'cover_path',
+    ..._playbackTags,
+    if (pageOrder == null)
+      'explicit'
+    else ...[
+      'service',
+      'downloaded_at',
+      'scanned_at',
+      for (final term in pageOrder) term.column,
+    ],
+  }.join(', ');
 
   Future<QueueLibraryDbPage> albumPage(QueueLibraryDbQuery request) =>
       _queuePage(
@@ -93,6 +460,10 @@ class LibraryQueueStore {
         ),
         _queueAlbumUnionSql,
         (row) => row,
+        // A completeness filter assesses every album for each page anyway.
+        saveOrder:
+            _readsWholeLibrary(request) &&
+            !isAlbumCompletenessFilter(request.metadata),
       );
 
   Future<QueueLibraryDbPage> _queuePage(
@@ -103,10 +474,51 @@ class LibraryQueueStore {
       List<Object?> args, {
       required List<_QueueOrderTerm> orderTerms,
       required bool usesCursor,
+      bool wholeList,
+      _SavedPage? saved,
     })
     unionSql,
-    Map<String, dynamic> Function(Map<String, dynamic> row) mapRow,
-  ) async {
+    Map<String, dynamic> Function(Map<String, dynamic> row) mapRow, {
+    String columns = '*',
+    bool saveOrder = false,
+    QueueLibraryDbQuery? savedRequest,
+  }) async {
+    await _resolveAlbumArtistOwners(request);
+    final orderBy = _queueOrderBy(orderTerms);
+    // Without a snapshot the Library is being written: sort for this page.
+    if (saveOrder && (shadowSnapshot || !request.includeLocal)) {
+      final listArgs = <Object?>[];
+      final list = unionSql(
+        request,
+        listArgs,
+        orderTerms: orderTerms,
+        usesCursor: false,
+        wholeList: true,
+      );
+      final rows = await _savedOrderRows(
+        request,
+        orderTerms,
+        'SELECT queue_source, ${orderTerms.last.column} AS item '
+        'FROM ($list) ORDER BY $orderBy',
+        listArgs,
+        (saved, args) {
+          final page = unionSql(
+            savedRequest ?? request,
+            args,
+            orderTerms: orderTerms,
+            usesCursor: false,
+            saved: saved,
+          );
+          return 'SELECT $columns FROM ($page) ORDER BY $orderBy';
+        },
+      );
+      if (rows != null) {
+        return QueueLibraryDbPage(
+          rows: rows.map(mapRow).toList(growable: false),
+          nextCursor: _queueCursorFromRow(rows.lastOrNull, orderTerms),
+        );
+      }
+    }
     final args = <Object?>[];
     final usesCursor =
         request.cursor != null &&
@@ -119,9 +531,9 @@ class LibraryQueueStore {
     );
     final rows = await _db.rawQuery(
       '''
-      SELECT *
+      SELECT $columns
       FROM ($union)
-      ORDER BY ${_queueOrderBy(orderTerms)}
+      ORDER BY $orderBy
       LIMIT ? ${usesCursor ? '' : 'OFFSET ?'}
       ''',
       [...args, request.limit, if (!usesCursor) request.offset],
@@ -129,6 +541,87 @@ class LibraryQueueStore {
     return QueueLibraryDbPage(
       rows: rows.map(mapRow).toList(growable: false),
       nextCursor: _queueCursorFromRow(rows.lastOrNull, orderTerms),
+    );
+  }
+
+  /// The rows of [request]'s page from the order [select] gives, or null
+  /// when it cannot be kept or the cursor is from an older order.
+  Future<List<Map<String, Object?>>?> _savedOrderRows(
+    QueueLibraryDbQuery request,
+    List<_QueueOrderTerm> orderTerms,
+    String select,
+    List<Object?> selectArgs,
+    String Function(_SavedPage saved, List<Object?> args) pageSql,
+  ) async {
+    final order = await _SavedOrders.of(_db, select, selectArgs);
+    if (order == null) return null;
+    try {
+      if (request.cursor case final cursor?) {
+        final values = cursor.values;
+        if (values.length != orderTerms.length) return null;
+        final last = await _db.rawQuery(
+          'SELECT 1 FROM ${order.table} '
+          'WHERE rowid = ? AND queue_source = ? AND item = ?',
+          [request.offset, values[values.length - 2], values.last],
+        );
+        if (last.isEmpty) return null;
+      }
+      final args = <Object?>[];
+      final sql = pageSql(
+        _SavedPage(order.table, request.offset, request.limit),
+        args,
+      );
+      final rows = await _db.rawQuery(sql, args);
+      // With [shadowSnapshot] the caller checks that nothing was written.
+      if (!shadowSnapshot && !await _SavedOrders.isCurrent(_db, order.stamp)) {
+        return null;
+      }
+      return rows;
+    } on DatabaseException catch (error) {
+      // Another list or a write replaced the table in the meantime.
+      if (!error.isNoSuchTableError(order.table)) rethrow;
+      return null;
+    }
+  }
+
+  /// A scan deliberately skips files already in history. A later download
+  /// can also hide a scanned row. Count the two visible sets together, in
+  /// one read, without building a directory tree just to show Settings.
+  Future<LibraryFolderCounts> folderCounts(String sourceId, String path) async {
+    final prefixes = folderPathKeyPrefixes(path);
+    final ranges = <String>[];
+    final args = <Object>[sourceId];
+    for (final prefix in prefixes) {
+      // A half-open index range treats %, _ and other folder characters
+      // literally. Each prefix ends in a slash or a volume separator.
+      final last = prefix.length - 1;
+      final end =
+          prefix.substring(0, last) +
+          String.fromCharCode(prefix.codeUnitAt(last) + 1);
+      ranges.add('(path_key >= ? AND path_key < ?)');
+      args.addAll([prefix, end]);
+    }
+    // A saved offline copy can live outside its original folder. Only
+    // count it there while the source still contains the original track.
+    args.add(sourceId);
+    final rows = await _db.rawQuery('''
+      SELECT
+        (SELECT COUNT(*) FROM ${LibrarySchema.visibleView} l
+         WHERE l.source_id = ? AND ${_notShadowedByHistory('l')}) AS scanned,
+        (SELECT COUNT(*) FROM history_db.history h WHERE h.id IN (
+           SELECT item_id FROM history_db.history_path_keys
+           WHERE ${ranges.isEmpty ? '0' : ranges.join(' OR ')}
+           UNION ALL
+           SELECT offline.id FROM history_db.history offline
+           JOIN ${LibrarySchema.visibleView} origin
+             ON origin.file_path = offline.origin_file_path
+           WHERE origin.source_id = ? AND offline.origin_file_path IS NOT NULL
+        )) AS downloaded
+    ''', args);
+    final row = rows.single;
+    return (
+      scanned: row['scanned'] as int,
+      downloaded: row['downloaded'] as int,
     );
   }
 
@@ -195,8 +688,7 @@ class LibraryQueueStore {
         '''
         SELECT 'downloaded' AS source, song.id, song.file_path,
           song.track_name, song.artist_name, song.album_name, song.genre,
-          song.duration, song.release_date, song.downloaded_at AS added_at,
-          NULL AS file_mod_time
+          song.duration, song.release_date, song.downloaded_at AS added_at
         FROM history_db.history song
         WHERE COALESCE(song.file_path, '') != '' $after
         ''',
@@ -204,7 +696,7 @@ class LibraryQueueStore {
         '''
         SELECT 'local' AS source, song.id, song.file_path, song.track_name,
           song.artist_name, song.album_name, song.genre, song.duration,
-          song.release_date, song.scanned_at AS added_at, song.file_mod_time
+          song.release_date, song.sort_added AS added_at
         FROM ${LibrarySchema.visibleView} song
         WHERE COALESCE(song.file_path, '') != ''
           AND ${_notShadowedByHistory('song')} $after
@@ -214,13 +706,51 @@ class LibraryQueueStore {
     return _db.rawQuery('$sql ORDER BY song.id LIMIT ?', [?afterId, limit]);
   }
 
+  /// One page of what the system's search shows of songs, over the same set
+  /// and in the same order as [mixSongs].
+  Future<List<Map<String, Object?>>> systemSearchSongs({
+    required String source,
+    String? afterId,
+    required int limit,
+  }) {
+    final local = source == 'local';
+    return _db.rawQuery(
+      '''
+      SELECT '$source' AS source, song.id, song.track_name, song.artist_name,
+        song.album_name, song.duration,
+        ${local ? 'song.cover_path' : 'song.cover_url'} AS cover
+      FROM ${local ? LibrarySchema.visibleView : 'history_db.history'} song
+      WHERE COALESCE(song.file_path, '') != ''
+        ${local ? 'AND ${_notShadowedByHistory('song')}' : ''}
+        ${afterId == null ? '' : 'AND song.id > ?'}
+      ORDER BY song.id LIMIT ?
+      ''',
+      [?afterId, limit],
+    );
+  }
+
+  /// Changes when songs were added, removed or written anew, without reading
+  /// them: the row counts and the sums of their row numbers.
+  Future<String> songsStamp({required bool includeLocal}) async {
+    final rows = await _db.rawQuery('''
+      SELECT COUNT(*) AS songs, COALESCE(SUM(rowid), 0) AS numbers
+      FROM history_db.history
+      ${includeLocal ? '''
+      UNION ALL SELECT COUNT(*), 0 FROM ${LibrarySchema.visibleView}
+      UNION ALL SELECT 0, COALESCE(SUM(rowid), 0) FROM library
+      ''' : ''}
+    ''');
+    return [for (final row in rows) '${row['songs']}:${row['numbers']}'].join();
+  }
+
   Future<QueueLibraryCounts> counts(QueueLibraryDbQuery request) async {
+    await _resolveAlbumArtistOwners(request);
     if (_combinesAlbums(request)) {
       final args = <Object?>[];
       final history = <String>[];
       final local = <String>[];
-      _appendQueueHistoryFilters(history, args, request);
-      _appendQueueLocalFilters(local, args, request);
+      _appendQueueFilters(_QueueTable.history, history, args, request);
+      _appendQueueFilters(_QueueTable.local, local, args, request);
       final filtered = history.isNotEmpty || local.isNotEmpty;
       final matches = filtered ? 'matches.total' : 'inventory.total';
       final minimum = isAlbumCompletenessFilter(request.metadata) ? 0 : 1;
@@ -238,52 +768,56 @@ class LibraryQueueStore {
         args,
       );
     }
-    final fastCounts = await _getUnfilteredQueueCounts(request);
-    if (fastCounts != null) return fastCounts;
+    final fastCounts =
+        _unfiltered(request) &&
+        (request.source == null ||
+            request.source == LibrarySource.downloaded ||
+            request.source == LibrarySource.local);
     final parts = <String>[];
     final args = <Object?>[];
-
-    if (request.source != 'local') {
-      final where = <String>[];
-      _appendQueueHistoryFilters(where, args, request);
+    final minimum = isAlbumCompletenessFilter(request.metadata) ? 0 : 1;
+    for (final table in _QueueTable.values) {
+      if (!table.includedIn(request)) continue;
+      final alias = table.alias;
+      final local = table == _QueueTable.local;
+      // The default Library badges only need the covering album-key indexes.
+      // Join the counts back to individual songs only for filtered reads.
+      final key = fastCounts && local ? '$alias.album_key' : 'album_key';
+      final grouped =
+          '''
+        SELECT $key, COUNT(*) AS track_count
+        FROM ${_albumCandidates(table, alias: fastCounts ? alias : 'candidate')}
+        GROUP BY $key
+      ''';
+      if (fastCounts) {
+        parts.add('''
+          SELECT
+            COALESCE(SUM(track_count), 0) AS all_count,
+            COALESCE(SUM(CASE WHEN track_count > 1 THEN 1 ELSE 0 END), 0) AS album_count,
+            COALESCE(SUM(CASE WHEN track_count = 1 THEN 1 ELSE 0 END), 0) AS single_count
+          FROM ( $grouped )
+        ''');
+        continue;
+      }
+      final where = <String>[if (local) _notShadowedByHistory(alias)];
+      _appendQueueFilters(table, where, args, request);
       parts.add('''
         SELECT
           COUNT(*) AS all_count,
-          COUNT(DISTINCT CASE WHEN grouped.track_count > ${isAlbumCompletenessFilter(request.metadata) ? 0 : 1} THEN h.album_key END) AS album_count,
+          COUNT(DISTINCT CASE WHEN grouped.track_count > $minimum THEN $alias.album_key END) AS album_count,
           COALESCE(SUM(CASE WHEN grouped.track_count = 1 THEN 1 ELSE 0 END), 0) AS single_count
-        FROM history_db.history h
-        JOIN (
-          SELECT album_key, COUNT(*) AS track_count
-          FROM history_db.history
-          GROUP BY album_key
-        ) grouped ON grouped.album_key = h.album_key
+        FROM ${table.sqlName} $alias
+        JOIN ( $grouped ) grouped ON grouped.album_key = $alias.album_key
         ${where.isEmpty ? '' : 'WHERE ${where.join(' AND ')}'}
       ''');
     }
-
-    if (request.includeLocal && request.source != 'downloaded') {
-      final where = <String>[_notShadowedByHistory('l')];
-      _appendQueueLocalFilters(where, args, request);
-      parts.add('''
-        SELECT
-          COUNT(*) AS all_count,
-          COUNT(DISTINCT CASE WHEN grouped.track_count > ${isAlbumCompletenessFilter(request.metadata) ? 0 : 1} THEN l.album_key END) AS album_count,
-          COALESCE(SUM(CASE WHEN grouped.track_count = 1 THEN 1 ELSE 0 END), 0) AS single_count
-        FROM ${LibrarySchema.visibleView} l
-        JOIN (
-          SELECT album_key, COUNT(*) AS track_count
-          FROM ${LibrarySchema.visibleView} candidate
-          WHERE ${_notShadowedByHistory('candidate')}
-          GROUP BY album_key
-        ) grouped ON grouped.album_key = l.album_key
-        WHERE ${where.join(' AND ')}
-      ''');
-    }
-    return _sumQueueCounts(parts, const [
-      'all_count',
-      'single_count',
-      'album_count',
-    ], args);
+    return _sumQueueCounts(
+      parts,
+      fastCounts
+          ? const ['all_count', 'album_count', 'single_count']
+          : const ['all_count', 'single_count', 'album_count'],
+      fastCounts ? null : args,
+    );
   }
 
   /// Sums per-source count rows. [columns] only sets the SELECT order; the
@@ -312,117 +846,81 @@ class LibraryQueueStore {
     );
   }
 
-  /// The default Library badges do not need a row-by-row join against album
-  /// counts. Aggregate the covering album-key indexes directly and reserve the
-  /// more expensive filtered query for active search/quality/metadata filters.
-  Future<QueueLibraryCounts?> _getUnfilteredQueueCounts(
-    QueueLibraryDbQuery request,
-  ) async {
-    if (sqlite.normalizeLookupText(request.searchQuery).isNotEmpty ||
-        request.excludeNetwork ||
-        request.albumKey != null ||
-        request.albumArtist != null ||
-        request.genreTags != null ||
-        request.creditedArtist != null ||
-        request.quality != null ||
-        request.format != null ||
-        request.metadata != null) {
-      return null;
-    }
-    final source = request.source;
-    if (source != null && source != 'downloaded' && source != 'local') {
-      return null;
-    }
+  String _artistSource(QueueLibraryDbQuery request) =>
+      '${request.source}|${request.sourceId}|${request.includeLocal}|$shadowSnapshot';
 
-    final parts = <String>[];
-    if (source != 'local') {
-      parts.add('''
-        SELECT
-          COALESCE(SUM(track_count), 0) AS all_count,
-          COALESCE(SUM(CASE WHEN track_count > 1 THEN 1 ELSE 0 END), 0) AS album_count,
-          COALESCE(SUM(CASE WHEN track_count = 1 THEN 1 ELSE 0 END), 0) AS single_count
-        FROM (
-          SELECT album_key, COUNT(*) AS track_count
-          FROM history_db.history
-          GROUP BY album_key
-        )
-      ''');
-    }
-    if (request.includeLocal && source != 'downloaded') {
-      parts.add('''
-        SELECT
-          COALESCE(SUM(track_count), 0) AS all_count,
-          COALESCE(SUM(CASE WHEN track_count > 1 THEN 1 ELSE 0 END), 0) AS album_count,
-          COALESCE(SUM(CASE WHEN track_count = 1 THEN 1 ELSE 0 END), 0) AS single_count
-        FROM (
-          SELECT l.album_key, COUNT(*) AS track_count
-          FROM ${LibrarySchema.visibleView} l
-          WHERE ${_notShadowedByHistory('l')}
-          GROUP BY l.album_key
-        )
-      ''');
-    }
-    return _sumQueueCounts(parts, const [
-      'all_count',
-      'album_count',
-      'single_count',
-    ]);
-  }
-
-  /// Album artists across downloaded and scanned music, without loading tracks
-  /// into Dart. Scanned paths already represented by downloads are excluded.
+  /// Artists credited by albums or tracks across downloaded and scanned
+  /// music. The list is built once per Library change and source.
   Future<List<Map<String, dynamic>>> artistPage(
     QueueLibraryDbQuery request,
   ) async {
+    final local = request.includeLocal && request.source != 'downloaded';
+    final credits = await _currentArtistCredits();
+    final listKey = '${_artistSource(request)}|${request.artistGrouping}';
+    final artists = credits.lists[listKey] ??= await _readArtistList(
+      request,
+      local: local,
+    );
+    final search = libraryArtistKey(request.searchQuery);
+    final found = search.isEmpty
+        ? artists
+        : [
+            for (final artist in artists)
+              if ((artist['artist_key']! as String).contains(search)) artist,
+          ];
+    return found.skip(request.offset).take(request.limit).toList();
+  }
+
+  /// Every Library artist of [request]'s source, sorted by key.
+  Future<List<Map<String, Object?>>> _readArtistList(
+    QueueLibraryDbQuery request, {
+    required bool local,
+  }) async {
+    final onDevice = request.source == 'on-device';
+    final folder = request.sourceId;
     final parts = <String>[
-      '''
-        SELECT sort_album_artist AS artist_key,
-          ${sqlite.libraryArtistLabelSql('h')} AS artist_name,
-          cover_url, NULL AS cover_path, file_path AS sample_file_path
-        FROM history_db.history h
-      ''',
-      if (request.includeLocal)
+      if (request.source != 'local')
         '''
-          SELECT album_artist_norm AS artist_key,
-            ${sqlite.libraryArtistLabelSql('l')} AS artist_name,
-            NULL AS cover_url, cover_path, file_path AS sample_file_path
+        SELECT ${LibraryArtistCounts.columns('h', local: false, albums: true)}
+        FROM history_db.history h
+        ${onDevice ? "WHERE h.file_path NOT LIKE 'network://%'" : ''}
+      ''',
+      if (local)
+        '''
+          SELECT ${LibraryArtistCounts.columns('l', local: true, albums: true)}
           FROM ${LibrarySchema.visibleView} l
           WHERE ${_notShadowedByHistory('l')}
+            ${onDevice ? "AND l.file_path NOT LIKE 'network://%'" : ''}
+            ${folder == null ? '' : 'AND l.source_id = ?'}
         ''',
     ];
-    final search = libraryArtistKey(request.searchQuery);
-    final rows = await _db.rawQuery(
-      '''
-      SELECT artist_key, MIN(artist_name) AS artist_name,
-        MAX(NULLIF(cover_url, '')) AS cover_url,
-        MAX(NULLIF(cover_path, '')) AS cover_path,
-        MAX(sample_file_path) AS sample_file_path,
-        COUNT(*) AS track_count
-      FROM (${parts.join(' UNION ALL ')})
-      WHERE artist_key != '' ${search.isEmpty ? '' : "AND artist_key LIKE ? ESCAPE '\\'"}
-      GROUP BY artist_key
-      ORDER BY artist_key
-      LIMIT ? OFFSET ?
-    ''',
-      [
-        if (search.isNotEmpty) '%${_escapeLikePattern(search)}%',
-        request.limit,
-        request.offset,
-      ],
+    // A folder without scanning turned on has nothing to list.
+    if (parts.isEmpty) return const [];
+    final groups = await _db.rawQuery(
+      LibraryArtistCounts.groupedSql(
+        parts.join(' UNION ALL '),
+        albumOnly: request.artistGrouping == LibraryArtistGrouping.album,
+        albums: true,
+      ),
+      [if (local) ?folder],
     );
-    return [
-      for (final row in rows)
-        {
-          ...row,
-          'artist_name': libraryArtistName(row['artist_name'] as String?),
-        },
-    ];
+    final artists = LibraryArtistCounts(
+      grouping: request.artistGrouping ?? LibraryArtistGrouping.all,
+    );
+    for (final group in groups) {
+      artists.add(group);
+    }
+    return List.unmodifiable(artists.sorted());
   }
 
   /// Genre tags across downloaded and scanned music, one row for each
-  /// spelling of a tag with its song count and a cover, without loading
-  /// songs into Dart. Tags compare trimmed and case-folded, as the genre
-  /// sort does, and a tag listing several genres is still one tag here.
+  /// spelling of a tag with its song count and up to two covers of each
+  /// source, without loading songs into Dart. `bare_song` and
+  /// `other_bare_song` name songs without a stored cover, of two albums when
+  /// there are two: an album key, [genreSongSeparator] and a file path. Tags
+  /// compare trimmed and
+  /// case-folded, as the genre sort does, and a tag listing several genres
+  /// is still one tag here.
   /// Songs without a genre and scanned paths already represented by
   /// downloads are left out. Within a tag the most common spelling comes
   /// first.
@@ -432,22 +930,33 @@ class LibraryQueueStore {
     final parts = <String>[
       '''
         SELECT sort_genre AS genre_key, TRIM(genre) AS genre_name,
-          cover_url, NULL AS cover_path, file_path AS sample_file_path
+          cover_url, NULL AS cover_path, file_path AS sample_file_path,
+          album_key
         FROM history_db.history
         WHERE sort_genre != ''
       ''',
       if (includeLocal)
         '''
           SELECT l.sort_genre AS genre_key, TRIM(l.genre) AS genre_name,
-            NULL AS cover_url, l.cover_path, l.file_path AS sample_file_path
+            NULL AS cover_url, l.cover_path, l.file_path AS sample_file_path,
+            l.album_key
           FROM ${LibrarySchema.visibleView} l
           WHERE l.sort_genre != '' AND ${_notShadowedByHistory('l')}
         ''',
     ];
+    const bareSong =
+        "CASE WHEN COALESCE(cover_url, '') = '' "
+        "AND COALESCE(cover_path, '') = '' "
+        "THEN COALESCE(album_key, '') || '$genreSongSeparator' || "
+        'sample_file_path END';
     return _db.rawQuery('''
       SELECT genre_key, genre_name, COUNT(*) AS track_count,
         MAX(NULLIF(cover_url, '')) AS cover_url,
         MAX(NULLIF(cover_path, '')) AS cover_path,
+        MIN(NULLIF(cover_url, '')) AS other_cover_url,
+        MIN(NULLIF(cover_path, '')) AS other_cover_path,
+        MAX($bareSong) AS bare_song,
+        MIN($bareSong) AS other_bare_song,
         MAX(sample_file_path) AS sample_file_path
       FROM (${parts.join(' UNION ALL ')})
       GROUP BY genre_key, genre_name
@@ -534,6 +1043,124 @@ class LibraryQueueStore {
     return rows;
   }
 
+  /// Finds the album-artist keys that credit [QueueLibraryDbQuery.albumArtist]
+  /// for this query, so an artist's albums include the albums credited to
+  /// them with others ("A & B"). The page query still applies the source.
+  Future<void> _resolveAlbumArtistOwners(QueueLibraryDbQuery request) async {
+    final artist = libraryArtistKey(request.albumArtist);
+    // Read on every call: a const query object is shared between reads.
+    if (artist.isEmpty) return;
+    final credits = await _currentArtistCredits();
+    if (request.artistGrouping != null &&
+        request.artistGrouping != LibraryArtistGrouping.album) {
+      final source = _artistSource(request);
+      final cached = credits.releases;
+      final keys =
+          cached != null && cached.artist == artist && cached.source == source
+          ? cached.keys
+          : await _artistAlbumKeys(request, artist);
+      credits.releases = (artist: artist, source: source, keys: keys);
+      _creditedAlbumKeys[request] = keys;
+      if (request.artistGrouping == LibraryArtistGrouping.track) return;
+    }
+    final owners = credits.owners ??= await _readAlbumArtistOwners();
+    _albumArtistOwnerKeys[request] = [artist, ...?owners[artist]];
+  }
+
+  /// Match a guest's releases, not every compilation with the same owner.
+  /// Filtering by release key keeps the album card's full track count.
+  /// The keys come back as the values of an SQL list.
+  Future<String> _artistAlbumKeys(
+    QueueLibraryDbQuery request,
+    String artist,
+  ) async {
+    final folder = request.sourceId;
+    final onDevice = request.source == 'on-device';
+    final local = request.includeLocal && request.source != 'downloaded';
+    final like = '%${_escapeLikePattern(artist)}%';
+    final parts = [
+      if (request.source != 'local')
+        '''
+          SELECT DISTINCT h.album_key, h.artist_name, h.album_artist
+          FROM history_db.history h
+          WHERE (h.sort_artist LIKE ? ESCAPE '\\' OR COALESCE(h.sort_artist, '') = '')
+            ${onDevice ? "AND h.file_path NOT LIKE 'network://%'" : ''}
+        ''',
+      if (local)
+        '''
+          SELECT DISTINCT l.album_key, l.artist_name, l.album_artist
+          FROM ${LibrarySchema.visibleView} l
+          WHERE (l.artist_name_norm LIKE ? ESCAPE '\\' OR COALESCE(l.artist_name_norm, '') = '')
+            AND ${_notShadowedByHistory('l')}
+            ${onDevice ? "AND l.file_path NOT LIKE 'network://%'" : ''}
+            ${folder == null ? '' : 'AND l.source_id = ?'}
+        ''',
+    ];
+    if (parts.isEmpty) return '';
+    final rows = await _db.rawQuery(parts.join(' UNION ALL '), [
+      if (request.source != 'local') like,
+      if (local) like,
+      if (local) ?folder,
+    ]);
+    return sqlite.sqlTextList({
+      for (final row in rows)
+        if (row['album_key'] case final String key)
+          if (libraryArtistCredits(
+            row['album_artist'] as String?,
+            row['artist_name'] as String?,
+            grouping: LibraryArtistGrouping.track,
+          ).containsKey(artist))
+            key,
+    });
+  }
+
+  /// Every album-artist key that credits someone other than itself, under
+  /// each artist it credits. Only the album-artist indexes are read.
+  Future<Map<String, List<String>>> _readAlbumArtistOwners() async {
+    final rows = await _db.rawQuery('''
+      SELECT DISTINCT sort_album_artist AS owner FROM history_db.history
+      UNION
+      SELECT DISTINCT album_artist_norm AS owner FROM library
+    ''');
+    final owners = <String, List<String>>{};
+    for (final row in rows) {
+      if (row['owner'] case final String owner when owner.isNotEmpty) {
+        for (final artist in libraryCreditedArtistKeys(owner)) {
+          if (artist != owner) owners.putIfAbsent(artist, () => []).add(owner);
+        }
+      }
+    }
+    return owners;
+  }
+
+  void _appendAlbumArtistFilter(
+    List<String> where,
+    List<Object?> args,
+    QueueLibraryDbQuery request,
+    String alias,
+  ) {
+    final column = alias == 'h' ? 'h.sort_album_artist' : 'l.album_artist_norm';
+    if (_creditedAlbumKeys[request] case final keys?) {
+      final match = '$alias.album_key IN ($keys)';
+      if (request.artistGrouping == LibraryArtistGrouping.track) {
+        where.add(match);
+        return;
+      }
+      final owners = _albumArtistOwnerKeys[request]!;
+      where.add('($match OR $column IN (${sqlite.sqlTextList(owners)}))');
+      return;
+    }
+    final owners =
+        _albumArtistOwnerKeys[request] ??
+        [libraryArtistKey(request.albumArtist)];
+    if (owners.length == 1) {
+      where.add('$column = ?');
+    } else {
+      where.add('$column IN (${List.filled(owners.length, '?').join(', ')})');
+    }
+    args.addAll(owners);
+  }
+
   String _escapeLikePattern(String value) {
     return value
         .replaceAll('\\', r'\\')
@@ -546,25 +1173,51 @@ class LibraryQueueStore {
     List<Object?> args, {
     required List<_QueueOrderTerm> orderTerms,
     required bool usesCursor,
+    bool wholeList = false,
+    _SavedPage? saved,
   }) {
     final parts = <String>[];
-    if (request.source != 'local') {
-      final where = <String>[];
-      _appendQueueHistoryFilters(where, args, request);
-      if (request.filterMode == 'singles' && _combinesAlbums(request)) {
+    void addSource(String sql) {
+      parts.add(
+        wholeList || saved != null
+            ? sql
+            : _boundedQueuePart(
+                sql,
+                request,
+                args,
+                orderTerms,
+                usesCursor: usesCursor,
+              ),
+      );
+    }
+
+    late final inventory = _albumInventory();
+    String trackFilters(_QueueTable table) {
+      final alias = table.alias;
+      final where = <String>[
+        ?saved?.filter('$alias.id', source: table.source),
+        if (table == _QueueTable.local) _notShadowedByHistory(alias),
+      ];
+      _appendQueueFilters(table, where, args, request);
+      if (request.filterMode == 'singles') {
         where.add(
-          'h.album_key IN (SELECT album_key FROM (${_albumInventory()}) WHERE total = 1)',
+          _combinesAlbums(request)
+              ? '$alias.album_key IN (SELECT album_key FROM ($inventory) WHERE total = 1)'
+              : '''
+              $alias.album_key IN (
+                SELECT album_key
+                FROM ${_albumCandidates(table)}
+                GROUP BY album_key
+                HAVING COUNT(*) = 1
+              )
+            ''',
         );
-      } else if (request.filterMode == 'singles') {
-        where.add('''
-          h.album_key IN (
-            SELECT album_key
-            FROM history_db.history
-            GROUP BY album_key
-            HAVING COUNT(*) = 1
-          )
-          ''');
       }
+      return where.isEmpty ? '' : 'WHERE ${where.join(' AND ')}';
+    }
+
+    if (_QueueTable.history.includedIn(request)) {
+      final songOrder = _songOrderColumns(request, 'h', args);
       final selectSql =
           '''
         SELECT
@@ -602,6 +1255,7 @@ class LibraryQueueStore {
           h.composer,
           h.label,
           h.copyright,
+          NULL AS source_id,
           NULL AS cover_path,
           NULL AS scanned_at,
           NULL AS file_mod_time,
@@ -614,42 +1268,20 @@ class LibraryQueueStore {
           h.sort_album,
           h.sort_genre,
           ${_releaseSortColumn(request.sortMode, 'h')},
-          h.sort_added
+          h.sort_added${wholeList ? ', h.explicit' : ''}
+          $songOrder
           ${_trackSizeColumns(request.sortMode)}
+          ${_modifiedColumn(request.sortMode, 'h')}
           ${_albumOrderColumns(request.sortMode, 'h')}
         FROM history_db.history h
-        ${_sizeJoin(request.sortMode, 'history_db', 'h')}
-        ${where.isEmpty ? '' : 'WHERE ${where.join(' AND ')}'}
+        ${_fileJoin(request.sortMode, 'history_db', 'h')}
+        ${trackFilters(_QueueTable.history)}
         ''';
-      parts.add(
-        _boundedQueuePart(
-          selectSql,
-          request,
-          args,
-          orderTerms,
-          usesCursor: usesCursor,
-        ),
-      );
+      addSource(selectSql);
     }
 
-    if (request.includeLocal && request.source != 'downloaded') {
-      final where = <String>[_notShadowedByHistory('l')];
-      _appendQueueLocalFilters(where, args, request);
-      if (request.filterMode == 'singles' && _combinesAlbums(request)) {
-        where.add(
-          'l.album_key IN (SELECT album_key FROM (${_albumInventory()}) WHERE total = 1)',
-        );
-      } else if (request.filterMode == 'singles') {
-        where.add('''
-          l.album_key IN (
-            SELECT album_key
-            FROM ${LibrarySchema.visibleView} candidate
-            WHERE ${_notShadowedByHistory('candidate')}
-            GROUP BY album_key
-            HAVING COUNT(*) = 1
-          )
-          ''');
-      }
+    if (_QueueTable.local.includedIn(request)) {
+      final songOrder = _songOrderColumns(request, 'l', args);
       final selectSql =
           '''
         SELECT
@@ -686,6 +1318,7 @@ class LibraryQueueStore {
           l.composer,
           l.label,
           l.copyright,
+          l.source_id,
           l.cover_path,
           l.scanned_at,
           l.file_mod_time,
@@ -699,22 +1332,16 @@ class LibraryQueueStore {
           l.album_name_norm AS sort_album,
           l.sort_genre,
           ${_releaseSortColumn(request.sortMode, 'l')},
-          l.sort_added
+          l.sort_added${wholeList ? ', l.explicit' : ''}
+          $songOrder
           ${_trackSizeColumns(request.sortMode)}
+          ${_modifiedColumn(request.sortMode, 'l')}
           ${_albumOrderColumns(request.sortMode, 'l')}
         FROM ${LibrarySchema.visibleView} l
-        ${_sizeJoin(request.sortMode, 'main', 'l')}
-        ${where.isEmpty ? '' : 'WHERE ${where.join(' AND ')}'}
+        ${_fileJoin(request.sortMode, 'main', 'l')}
+        ${trackFilters(_QueueTable.local)}
         ''';
-      parts.add(
-        _boundedQueuePart(
-          selectSql,
-          request,
-          args,
-          orderTerms,
-          usesCursor: usesCursor,
-        ),
-      );
+      addSource(selectSql);
     }
 
     if (parts.isEmpty) {
@@ -753,6 +1380,7 @@ class LibraryQueueStore {
           NULL AS composer,
           NULL AS label,
           NULL AS copyright,
+          NULL AS source_id,
           NULL AS cover_path,
           NULL AS scanned_at,
           NULL AS file_mod_time,
@@ -765,8 +1393,10 @@ class LibraryQueueStore {
           NULL AS sort_album,
           NULL AS sort_genre,
           NULL AS sort_release,
-          NULL AS sort_added
+          NULL AS sort_added${wholeList ? ', NULL AS explicit' : ''}
+          ${_songOrderColumns(request, null, args)}
           ${isLibrarySizeSort(request.sortMode) ? ', NULL AS file_size_bytes, 1 AS sort_size_unknown, 0 AS sort_size' : ''}
+          ${isLibraryModifiedSort(request.sortMode) ? ', 0 AS sort_modified' : ''}
           ${isAlbumOrderSort(request.sortMode) ? ', 0 AS sort_disc, 999 AS sort_track_number' : ''}
         WHERE 0
       ''';
@@ -779,20 +1409,13 @@ class LibraryQueueStore {
     List<Object?> args, {
     required List<_QueueOrderTerm> orderTerms,
     required bool usesCursor,
+    bool wholeList = false,
+    _SavedPage? saved,
   }) {
-    final unfiltered =
-        sqlite.normalizeLookupText(request.searchQuery).isEmpty &&
-        !request.excludeNetwork &&
-        request.source != 'on-device' &&
-        request.albumKey == null &&
-        request.albumArtist == null &&
-        request.genreTags == null &&
-        request.creditedArtist == null &&
-        request.quality == null &&
-        request.format == null &&
-        request.metadata == null;
+    final unfiltered = _unfiltered(request);
     final assessesCompleteness = isAlbumCompletenessFilter(request.metadata);
     final combined = _combinesAlbums(request);
+    final bounded = !combined && !wholeList && saved == null;
     final minimumTracks =
         request.includeSingleTrackAlbums || assessesCompleteness ? 0 : 1;
     final branchMinimum = combined ? 0 : minimumTracks;
@@ -808,137 +1431,79 @@ class LibraryQueueStore {
         ? 'ac.album_completeness, ac.album_present_tracks, ac.album_expected_tracks,'
         : 'NULL AS album_completeness, NULL AS album_present_tracks, NULL AS album_expected_tracks,';
     final parts = <String>[];
-    if (request.source != 'local') {
-      final albumKey = unfiltered ? 'h.album_key' : 'c.album_key';
-      final albums = <String>[];
+    for (final table in _QueueTable.values) {
+      if (!table.includedIn(request)) continue;
+      final alias = table.alias;
+      final local = table == _QueueTable.local;
+      final albumKey = unfiltered ? '$alias.album_key' : 'c.album_key';
+      final page = saved?.filter(
+        '$alias.album_key',
+        source: combined ? null : table.source,
+      );
+      final albums = <String>[?page];
+      final where = <String>[?page, if (local) _notShadowedByHistory(alias)];
       if (!unfiltered) {
-        _appendQueueHistoryFilters(
-          albums,
+        _appendQueueFilters(
+          table,
+          where,
           args,
           request,
-          albumCompleteness: false,
+          matchingAlbums: albums,
         );
       }
-      final where = <String>[];
-      _appendQueueHistoryFilters(
-        where,
-        args,
-        request,
-        hasCompletenessJoin: assessesCompleteness,
-      );
+      final cover = local ? 'l.cover_path' : 'h.cover_url';
+      final image =
+          "MAX(CASE WHEN $cover IS NOT NULL AND $cover != '' THEN $cover END)";
+      // The saved order needs only keys. Choose the cover song on page reads.
+      final sample = local || wholeList
+          ? 'MAX($alias.file_path)'
+          : sqlite.downloadedAlbumSampleSql(albumKey);
       final selectSql =
           '''
         SELECT
-          'downloaded' AS queue_source,
+          '${table.source}' AS queue_source,
           $albumKey AS album_key,
-          MIN(h.album_name) AS album_name,
-          MIN(${sqlite.libraryArtistLabelSql('h')}) AS artist_name,
-          MAX(CASE WHEN h.cover_url IS NOT NULL AND h.cover_url != '' THEN h.cover_url END) AS cover_url,
-          NULL AS cover_path,
-          MAX(h.file_path) AS sample_file_path,
+          MIN($alias.album_name) AS album_name,
+          MIN(${sqlite.libraryArtistLabelSql(alias)}) AS artist_name,
+          ${local ? 'NULL' : image} AS cover_url,
+          ${local ? image : 'NULL'} AS cover_path,
+          $sample AS sample_file_path,
           COUNT(*) AS track_count,
           $completenessColumns
-          ${unfiltered ? 'MAX(COALESCE(h.sort_added, 0))' : 'c.latest_added'} AS sort_added,
-          MIN(COALESCE(h.sort_album, '')) AS sort_album,
-          MIN(COALESCE(h.sort_album_artist, '')) AS sort_artist,
-          ${_releaseSortColumn(request.sortMode, 'h', album: true)},
-          COALESCE(MAX(h.sort_genre), '') AS sort_genre
+          ${unfiltered ? 'MAX(COALESCE($alias.sort_added, 0))' : 'c.latest_added'} AS sort_added,
+          MIN(${local ? 'l.album_name_norm' : "COALESCE(h.sort_album, '')"}) AS sort_album,
+          MIN(${local ? 'l.album_artist_norm' : "COALESCE(h.sort_album_artist, '')"}) AS sort_artist,
+          ${_releaseSortColumn(request.sortMode, alias, album: true)},
+          COALESCE(MAX($alias.sort_genre), '') AS sort_genre
           ${_albumSizeColumns(request.sortMode)}
-        FROM history_db.history h
-        ${_sizeJoin(request.sortMode, 'history_db', 'h')}
+          ${_modifiedColumn(request.sortMode, alias, album: true)}
+        FROM ${table.sqlName} $alias
+        ${_fileJoin(request.sortMode, local ? 'main' : 'history_db', alias)}
         ${unfiltered ? '' : '''JOIN (
           SELECT
             album_key,
             COUNT(*) AS track_count,
             MAX(COALESCE(sort_added, 0)) AS latest_added
-          FROM history_db.history
-          ${_albumKeysIn('history_db.history', 'h', albums)}
+          FROM ${_albumCandidates(table)}
+          ${_albumKeysIn(table, albums)}
           GROUP BY album_key
           HAVING COUNT(*) > $branchMinimum
-        ) c
-          ON c.album_key = h.album_key'''}
-        ${assessesCompleteness ? 'JOIN ($completenessSql) ac ON ac.album_key = h.album_key' : ''}
+        ) c ON c.album_key = $alias.album_key'''}
+        ${assessesCompleteness ? 'JOIN ($completenessSql) ac ON ac.album_key = $alias.album_key' : ''}
         ${where.isEmpty ? '' : 'WHERE ${where.join(' AND ')}'}
         GROUP BY $albumKey
         ${unfiltered ? 'HAVING $albumKey IS NOT NULL AND COUNT(*) > $branchMinimum' : ''}
         ''';
       parts.add(
-        combined
-            ? selectSql
-            : _boundedQueuePart(
+        bounded
+            ? _boundedQueuePart(
                 selectSql,
                 request,
                 args,
                 orderTerms,
                 usesCursor: usesCursor,
-              ),
-      );
-    }
-
-    if (request.includeLocal && request.source != 'downloaded') {
-      final albumKey = unfiltered ? 'l.album_key' : 'c.album_key';
-      final albums = <String>[];
-      if (!unfiltered) {
-        _appendQueueLocalFilters(
-          albums,
-          args,
-          request,
-          albumCompleteness: false,
-        );
-      }
-      final where = <String>[_notShadowedByHistory('l')];
-      _appendQueueLocalFilters(
-        where,
-        args,
-        request,
-        hasCompletenessJoin: assessesCompleteness,
-      );
-      final selectSql =
-          '''
-        SELECT
-          'local' AS queue_source,
-          $albumKey AS album_key,
-          MIN(l.album_name) AS album_name,
-          MIN(${sqlite.libraryArtistLabelSql('l')}) AS artist_name,
-          NULL AS cover_url,
-          MAX(CASE WHEN l.cover_path IS NOT NULL AND l.cover_path != '' THEN l.cover_path END) AS cover_path,
-          MAX(l.file_path) AS sample_file_path,
-          COUNT(*) AS track_count,
-          $completenessColumns
-          ${unfiltered ? 'MAX(COALESCE(l.sort_added, 0))' : 'c.latest_added'} AS sort_added,
-          MIN(l.album_name_norm) AS sort_album,
-          MIN(l.album_artist_norm) AS sort_artist,
-          ${_releaseSortColumn(request.sortMode, 'l', album: true)},
-          COALESCE(MAX(l.sort_genre), '') AS sort_genre
-          ${_albumSizeColumns(request.sortMode)}
-        FROM ${LibrarySchema.visibleView} l
-        ${_sizeJoin(request.sortMode, 'main', 'l')}
-        ${unfiltered ? '' : '''JOIN (
-          SELECT
-            album_key,
-            COUNT(*) AS track_count,
-            MAX(COALESCE(sort_added, 0)) AS latest_added
-          FROM ${LibrarySchema.visibleView} candidate
-          WHERE ${_notShadowedByHistory('candidate')}
-          ${_albumKeysIn('library', 'l', albums, and: true)}
-          GROUP BY album_key
-          HAVING COUNT(*) > $branchMinimum
-        ) c ON c.album_key = l.album_key'''}
-        ${assessesCompleteness ? 'JOIN ($completenessSql) ac ON ac.album_key = l.album_key' : ''}
-        ${where.isEmpty ? '' : 'WHERE ${where.join(' AND ')}'}
-        GROUP BY $albumKey
-        ${unfiltered ? 'HAVING $albumKey IS NOT NULL AND COUNT(*) > $branchMinimum' : ''}
-        ''';
-      parts.add(
-        combined
-            ? selectSql
-            : _boundedQueuePart(
-                selectSql,
-                request,
-                args,
-                orderTerms,
-                usesCursor: usesCursor,
-              ),
+              )
+            : selectSql,
       );
     }
 
@@ -946,9 +1511,24 @@ class LibraryQueueStore {
       final cursor = usesCursor
           ? _queueCursorPredicate(request.cursor, orderTerms, args)
           : '';
+      // A filter can hide songs, or a whole source, of an album it keeps.
+      // Count just those albums rather than every album of the Library.
+      const downloads =
+          'FROM history_db.history candidate '
+          'WHERE candidate.album_key = albums.album_key';
+      final scans =
+          'FROM ${LibrarySchema.visibleView} candidate '
+          'WHERE candidate.album_key = albums.album_key '
+          'AND ${_notShadowedByHistory('candidate')}';
+      final inBothSources = unfiltered
+          ? 'COUNT(*) > 1'
+          : 'EXISTS (SELECT 1 $downloads) AND EXISTS (SELECT 1 $scans)';
+      final trackTotal = unfiltered
+          ? 'SUM(track_count)'
+          : '(SELECT COUNT(*) $downloads) + (SELECT COUNT(*) $scans)';
       return '''
         SELECT * FROM (
-          SELECT CASE WHEN ${unfiltered ? 'COUNT(*)' : 'inventory.sources'} > 1 THEN 'mixed' ELSE MIN(queue_source) END AS queue_source,
+          SELECT CASE WHEN $inBothSources THEN 'mixed' ELSE MIN(queue_source) END AS queue_source,
             album_key, MIN(album_name) AS album_name, MIN(artist_name) AS artist_name,
             MAX(cover_url) AS cover_url, MAX(cover_path) AS cover_path,
             MAX(sample_file_path) AS sample_file_path, SUM(track_count) AS track_count,
@@ -963,10 +1543,10 @@ class LibraryQueueStore {
       }} AS sort_release,
             MAX(sort_genre) AS sort_genre
             ${isLibrarySizeSort(request.sortMode) ? ', MAX(sort_size_unknown) AS sort_size_unknown, SUM(sort_size) AS sort_size' : ''}
-          FROM (${parts.join(' UNION ALL ')})
-          ${unfiltered ? '' : 'JOIN (${_albumInventory()}) inventory USING (album_key)'}
+            ${isLibraryModifiedSort(request.sortMode) ? ', MAX(sort_modified) AS sort_modified' : ''}
+          FROM (${parts.join(' UNION ALL ')}) ${unfiltered ? '' : 'albums'}
           GROUP BY album_key
-          HAVING ${unfiltered ? 'SUM(track_count)' : 'inventory.total'} > $minimumTracks
+          HAVING $trackTotal > $minimumTracks
         ) ${cursor.isEmpty ? '' : 'WHERE $cursor'}
       ''';
     }
@@ -990,6 +1570,7 @@ class LibraryQueueStore {
           NULL AS sort_release,
           NULL AS sort_genre
           ${isLibrarySizeSort(request.sortMode) ? ', 1 AS sort_size_unknown, 0 AS sort_size' : ''}
+          ${isLibraryModifiedSort(request.sortMode) ? ', 0 AS sort_modified' : ''}
         WHERE 0
       ''';
     }
@@ -1000,63 +1581,75 @@ class LibraryQueueStore {
   /// so a filtered album page aggregates only those albums. The aggregate
   /// is joined on `album_key`, so any superset of those albums gives the
   /// same rows.
-  String _albumKeysIn(
-    String table,
-    String alias,
-    List<String> where, {
-    bool and = false,
-  }) => where.isEmpty
-      ? ''
-      : '${and ? 'AND' : 'WHERE'} album_key IN ('
-            'SELECT $alias.album_key FROM $table $alias '
-            'WHERE ${where.join(' AND ')})';
+  String _albumKeysIn(_QueueTable table, List<String> where) {
+    if (where.isEmpty) return '';
+    final local = table == _QueueTable.local;
+    return '${local ? 'AND' : 'WHERE'} album_key IN ('
+        'SELECT ${table.alias}.album_key FROM ${local ? 'library' : table.sqlName} ${table.alias} '
+        'WHERE ${where.join(' AND ')})';
+  }
 
-  /// [albumCompleteness] false leaves out the album completeness filter.
-  void _appendQueueHistoryFilters(
+  /// The history and local tables use different indexes for the same filters.
+  /// Album pages also need the terms for the matching album keys, before the
+  /// join that supplies completeness. Build each term once per source.
+  void _appendQueueFilters(
+    _QueueTable table,
     List<String> where,
     List<Object?> args,
     QueueLibraryDbQuery request, {
-    bool hasCompletenessJoin = false,
-    bool albumCompleteness = true,
+    List<String>? matchingAlbums,
   }) {
+    final alias = table.alias;
+    final history = table == _QueueTable.history;
+    final firstArg = args.length;
+    final firstTerm = where.length;
     if (request.albumKey != null) {
-      where.add('h.album_key = ?');
+      where.add('$alias.album_key = ?');
       args.add(request.albumKey);
     }
     if (request.source == 'on-device') {
-      where.add("h.file_path NOT LIKE 'network://%'");
+      where.add("$alias.file_path NOT LIKE 'network://%'");
     }
-    if (albumCompleteness) {
-      _appendAlbumCompletenessFilter(
-        where,
-        request,
-        albumKey: 'h.album_key',
-        hasJoin: hasCompletenessJoin,
-      );
+    if (!history && request.sourceId != null) {
+      where.add('l.source_id = ?');
+      args.add(request.sourceId);
     }
+    matchingAlbums?.addAll(where.skip(firstTerm));
+    _appendAlbumCompletenessFilter(
+      where,
+      request,
+      albumKey: '$alias.album_key',
+      hasJoin: matchingAlbums != null,
+    );
+    final afterCompleteness = where.length;
     if (request.albumArtist != null) {
-      where.add('h.sort_album_artist = ?');
-      args.add(libraryArtistKey(request.albumArtist));
+      _appendAlbumArtistFilter(where, args, request, alias);
     }
     if (request.genreTags case final tags?) {
       where.add(
-        'h.sort_genre IN (${List.filled(tags.length, '?').join(', ')})',
+        '$alias.sort_genre IN (${List.filled(tags.length, '?').join(', ')})',
       );
       args.addAll(tags.map(sqlite.normalizeLookupText));
     }
     if (request.creditedArtist case final artist?) {
       final key = libraryArtistKey(artist);
+      final albumArtist = history
+          ? 'h.sort_album_artist'
+          : 'l.album_artist_norm';
+      final trackArtist = history ? 'h.sort_artist' : 'l.artist_name_norm';
       where.add(
-        "(h.sort_album_artist = ? OR h.sort_artist LIKE ? ESCAPE '\\')",
+        "($albumArtist LIKE ? ESCAPE '\\' OR $trackArtist LIKE ? ESCAPE '\\')",
       );
+      final like = '%${_escapeLikePattern(key)}%';
       args
-        ..add(key)
-        ..add('%${_escapeLikePattern(key)}%');
+        ..add(like)
+        ..add(like);
     }
     final query = sqlite.normalizeLookupText(request.searchQuery);
     if (query.isNotEmpty) {
-      final ftsQuery = sqlite.ftsPhraseSearchQuery(query);
-      if (historyFts && ftsQuery != null) {
+      final indexed = history ? historyFts : localFts;
+      final ftsQuery = indexed ? sqlite.ftsPhraseSearchQuery(query) : null;
+      if (history && ftsQuery != null) {
         where.add('''
           h.rowid IN (
             SELECT rowid
@@ -1065,79 +1658,7 @@ class LibraryQueueStore {
           )
           ''');
         args.add(ftsQuery);
-      } else {
-        final like = '%${_escapeLikePattern(query)}%';
-        where.add("h.search_text LIKE ? ESCAPE '\\'");
-        args.add(like);
-      }
-    }
-    _appendQueueCommonFilters(
-      where,
-      args,
-      request,
-      filePathExpr: 'h.file_path',
-      formatExpr: 'h.format',
-      qualityExpr: 'h.quality',
-      bitDepthExpr: 'h.bit_depth',
-      artistExpr: 'h.artist_name',
-      albumArtistExpr: 'h.album_artist',
-      releaseDateExpr: 'h.release_date',
-      genreExpr: 'h.genre',
-      trackNumberExpr: 'h.track_number',
-      discNumberExpr: 'h.disc_number',
-      isrcExpr: 'h.isrc',
-      labelExpr: 'h.label',
-      hasLyricsExpr: 'h.has_lyrics',
-      lyricsKnownExpr: 'COALESCE(h.lyrics_metadata_scan_version, 0) >= 1',
-      hasReplayGainExpr: 'h.has_replaygain',
-    );
-  }
-
-  void _appendQueueLocalFilters(
-    List<String> where,
-    List<Object?> args,
-    QueueLibraryDbQuery request, {
-    bool hasCompletenessJoin = false,
-    bool albumCompleteness = true,
-  }) {
-    if (request.albumKey != null) {
-      where.add('l.album_key = ?');
-      args.add(request.albumKey);
-    }
-    if (request.source == 'on-device') {
-      where.add("l.file_path NOT LIKE 'network://%'");
-    }
-    if (albumCompleteness) {
-      _appendAlbumCompletenessFilter(
-        where,
-        request,
-        albumKey: 'l.album_key',
-        hasJoin: hasCompletenessJoin,
-      );
-    }
-    if (request.albumArtist != null) {
-      where.add('l.album_artist_norm = ?');
-      args.add(libraryArtistKey(request.albumArtist));
-    }
-    if (request.genreTags case final tags?) {
-      where.add(
-        'l.sort_genre IN (${List.filled(tags.length, '?').join(', ')})',
-      );
-      args.addAll(tags.map(sqlite.normalizeLookupText));
-    }
-    if (request.creditedArtist case final artist?) {
-      final key = libraryArtistKey(artist);
-      where.add(
-        "(l.album_artist_norm = ? OR l.artist_name_norm LIKE ? ESCAPE '\\')",
-      );
-      args
-        ..add(key)
-        ..add('%${_escapeLikePattern(key)}%');
-    }
-    final query = sqlite.normalizeLookupText(request.searchQuery);
-    if (query.isNotEmpty) {
-      final ftsQuery = sqlite.ftsPhraseSearchQuery(query);
-      if (localFts && ftsQuery != null) {
+      } else if (ftsQuery != null) {
         where.add('''
           l.id IN (
             SELECT id FROM library WHERE rowid IN (
@@ -1150,31 +1671,17 @@ class LibraryQueueStore {
         args.add(ftsQuery);
       } else {
         final like = '%${_escapeLikePattern(query)}%';
-        where.add("l.search_text LIKE ? ESCAPE '\\'");
+        where.add("$alias.search_text LIKE ? ESCAPE '\\'");
         args.add(like);
       }
     }
-    _appendQueueCommonFilters(
-      where,
-      args,
-      request,
-      filePathExpr: 'l.file_path',
-      formatExpr: 'l.format',
-      qualityExpr: 'NULL',
-      bitDepthExpr: 'l.bit_depth',
-      artistExpr: 'l.artist_name',
-      albumArtistExpr: 'l.album_artist',
-      releaseDateExpr: 'l.release_date',
-      genreExpr: 'l.genre',
-      trackNumberExpr: 'l.track_number',
-      discNumberExpr: 'l.disc_number',
-      isrcExpr: 'l.isrc',
-      labelExpr: 'l.label',
-      hasLyricsExpr: 'l.has_lyrics',
-      lyricsKnownExpr:
-          'COALESCE(l.audio_metadata_scan_version, 0) >= $libraryLyricsMetadataScanVersion',
-      hasReplayGainExpr: 'l.has_replaygain',
-    );
+    _appendQueueCommonFilters(alias, where, args, request);
+    if (matchingAlbums != null) {
+      matchingAlbums.addAll(where.skip(afterCompleteness));
+      // The completeness predicate has no bind values. Both queries bind
+      // these same values, in the same order, before the next page cursor.
+      if (args.length > firstArg) args.addAll(args.sublist(firstArg));
+    }
   }
 
   void _appendAlbumCompletenessFilter(
@@ -1203,30 +1710,18 @@ class LibraryQueueStore {
   }
 
   void _appendQueueCommonFilters(
+    String alias,
     List<String> where,
     List<Object?> args,
-    QueueLibraryDbQuery request, {
-    required String filePathExpr,
-    required String? formatExpr,
-    required String qualityExpr,
-    required String bitDepthExpr,
-    required String artistExpr,
-    required String albumArtistExpr,
-    required String releaseDateExpr,
-    required String genreExpr,
-    required String trackNumberExpr,
-    required String discNumberExpr,
-    required String isrcExpr,
-    required String labelExpr,
-    required String hasLyricsExpr,
-    required String lyricsKnownExpr,
-    required String hasReplayGainExpr,
-  }) {
+    QueueLibraryDbQuery request,
+  ) {
     if (request.excludeNetwork) {
-      where.add("COALESCE($filePathExpr, '') NOT LIKE 'network://%'");
+      where.add("COALESCE($alias.file_path, '') NOT LIKE 'network://%'");
     }
     final quality = request.quality?.trim().toLowerCase();
     if (quality != null && quality.isNotEmpty) {
+      final qualityExpr = alias == 'h' ? 'h.quality' : 'NULL';
+      final bitDepthExpr = '$alias.bit_depth';
       final isHiRes =
           '(COALESCE($bitDepthExpr, 0) >= 24 OR LOWER(COALESCE($qualityExpr, \'\')) LIKE \'24%\')';
       final isCd =
@@ -1238,6 +1733,9 @@ class LibraryQueueStore {
         case 'cd':
           where.add(isCd);
           break;
+        case 'lossless':
+          where.add('($isHiRes OR $isCd)');
+          break;
         case 'lossy':
           where.add('NOT ($isHiRes OR $isCd)');
           break;
@@ -1247,94 +1745,63 @@ class LibraryQueueStore {
     final format = request.format?.trim().toLowerCase();
     if (format != null && format.isNotEmpty) {
       final aliases = libraryFormatFilterAliases[format] ?? [format];
-      final matches = <String>[];
-      if (formatExpr != null) {
-        matches.add(
-          'LOWER(REPLACE(TRIM(COALESCE($formatExpr, \'\')), \'-\', \'_\')) '
-          'IN (${List.filled(aliases.length, '?').join(', ')})',
-        );
-        args.addAll(aliases);
-      }
-      for (final alias in aliases) {
-        matches.add("LOWER($filePathExpr) LIKE ? ESCAPE '\\'");
-        args.add('%.${_escapeLikePattern(alias)}');
+      final matches = [
+        "LOWER(REPLACE(TRIM(COALESCE($alias.format, '')), '-', '_')) "
+            "IN (${List.filled(aliases.length, '?').join(', ')})",
+      ];
+      args.addAll(aliases);
+      for (final suffix in aliases) {
+        matches.add("LOWER($alias.file_path) LIKE ? ESCAPE '\\'");
+        args.add('%.${_escapeLikePattern(suffix)}');
       }
       where.add('(${matches.join(' OR ')})');
     }
 
     final metadata = request.metadata?.trim();
     if (metadata == null || metadata.isEmpty) return;
-    final hasArtist = 'TRIM(COALESCE($artistExpr, \'\')) != \'\'';
-    final hasAlbumArtist = 'TRIM(COALESCE($albumArtistExpr, \'\')) != \'\'';
-    final hasReleaseDate =
-        'TRIM(COALESCE($releaseDateExpr, \'\')) GLOB \'*[0-9][0-9][0-9][0-9]*\'';
-    final hasGenre = 'TRIM(COALESCE($genreExpr, \'\')) != \'\'';
-    final hasTrackNumber = 'COALESCE($trackNumberExpr, 0) > 0';
-    final hasDiscNumber = 'COALESCE($discNumberExpr, 0) > 0';
-    final hasLabel = 'TRIM(COALESCE($labelExpr, \'\')) != \'\'';
-    final normalizedIsrc =
-        'REPLACE(REPLACE(UPPER(TRIM(COALESCE($isrcExpr, \'\'))), \'-\', \'\'), \' \', \'\')';
-    final hasIncorrectIsrc =
-        'TRIM(COALESCE($isrcExpr, \'\')) != \'\' AND LENGTH($normalizedIsrc) != 12';
-    final isComplete =
+    String present(String column) => "TRIM(COALESCE($alias.$column, '')) != ''";
+    late final hasArtist = present('artist_name');
+    late final hasAlbumArtist = present('album_artist');
+    late final hasReleaseDate =
+        "TRIM(COALESCE($alias.release_date, '')) GLOB '*[0-9][0-9][0-9][0-9]*'";
+    late final hasGenre = present('genre');
+    late final hasTrackNumber = 'COALESCE($alias.track_number, 0) > 0';
+    late final hasDiscNumber = 'COALESCE($alias.disc_number, 0) > 0';
+    late final hasLabel = present('label');
+    late final normalizedIsrc =
+        "REPLACE(REPLACE(UPPER(TRIM(COALESCE($alias.isrc, ''))), '-', ''), ' ', '')";
+    late final hasIncorrectIsrc =
+        "${present('isrc')} AND LENGTH($normalizedIsrc) != 12";
+    late final isComplete =
         '($hasArtist AND $hasAlbumArtist AND $hasReleaseDate AND $hasGenre AND $hasTrackNumber AND $hasDiscNumber AND $hasLabel AND NOT ($hasIncorrectIsrc))';
 
-    switch (metadata) {
-      case 'complete':
-        where.add(isComplete);
-        break;
-      case 'missing-any':
-        where.add('NOT $isComplete');
-        break;
-      case 'missing-year':
-        where.add('NOT ($hasReleaseDate)');
-        break;
-      case 'missing-genre':
-        where.add('NOT ($hasGenre)');
-        break;
-      case 'missing-album-artist':
-        where.add('NOT ($hasAlbumArtist)');
-        break;
-      case 'missing-track-number':
-        where.add('NOT ($hasTrackNumber)');
-        break;
-      case 'missing-disc-number':
-        where.add('NOT ($hasDiscNumber)');
-        break;
-      case 'missing-artist':
-        where.add('NOT ($hasArtist)');
-        break;
-      case 'incorrect-isrc-format':
-        where.add('($hasIncorrectIsrc)');
-        break;
-      case 'missing-isrc':
-        where.add('TRIM(COALESCE($isrcExpr, \'\')) = \'\'');
-        break;
-      case 'missing-label':
-        where.add('NOT ($hasLabel)');
-        break;
-      case 'missing-lyrics':
-        // A default false value on legacy rows means "not scanned yet", not
-        // "confirmed missing". Only show files whose lyrics probe completed.
-        where.add(
-          confirmedMissingLyricsSqlPredicate(
-            hasLyricsExpr: hasLyricsExpr,
-            lyricsKnownExpr: lyricsKnownExpr,
-          ),
-        );
-        break;
-      case 'has-replaygain':
-        where.add('COALESCE($hasReplayGainExpr, 0) != 0');
-        break;
-      case 'missing-replaygain':
-        // Include legacy rows without indexed ReplayGain as candidates until
-        // a metadata refresh confirms their tags. Requiring a new scan version
-        // hides the entire older collection before it has been rescanned.
-        where.add(
-          missingReplayGainSqlPredicate(hasReplayGainExpr: hasReplayGainExpr),
-        );
-        break;
-    }
+    final filter = switch (metadata) {
+      'complete' => isComplete,
+      'missing-any' => 'NOT $isComplete',
+      'missing-year' => 'NOT ($hasReleaseDate)',
+      'missing-genre' => 'NOT ($hasGenre)',
+      'missing-album-artist' => 'NOT ($hasAlbumArtist)',
+      'missing-track-number' => 'NOT ($hasTrackNumber)',
+      'missing-disc-number' => 'NOT ($hasDiscNumber)',
+      'missing-artist' => 'NOT ($hasArtist)',
+      'incorrect-isrc-format' => '($hasIncorrectIsrc)',
+      'missing-isrc' => "TRIM(COALESCE($alias.isrc, '')) = ''",
+      'missing-label' => 'NOT ($hasLabel)',
+      // Only report missing lyrics after a completed scan.
+      'missing-lyrics' => confirmedMissingLyricsSqlPredicate(
+        hasLyricsExpr: '$alias.has_lyrics',
+        lyricsKnownExpr: alias == 'h'
+            ? 'COALESCE(h.lyrics_metadata_scan_version, 0) >= 1'
+            : 'COALESCE(l.audio_metadata_scan_version, 0) >= $libraryLyricsMetadataScanVersion',
+      ),
+      'has-replaygain' => 'COALESCE($alias.has_replaygain, 0) != 0',
+      // Legacy rows remain candidates for ReplayGain until a tag refresh.
+      'missing-replaygain' => missingReplayGainSqlPredicate(
+        hasReplayGainExpr: '$alias.has_replaygain',
+      ),
+      _ => null,
+    };
+    if (filter != null) where.add(filter);
   }
 
   String _boundedQueuePart(
@@ -1365,10 +1832,89 @@ class LibraryQueueStore {
     ''';
   }
 
-  String _sizeJoin(String sortMode, String schema, String alias) =>
-      isLibrarySizeSort(sortMode)
+  /// Project non-null seek keys only for the active Songs column. Bind any
+  /// SELECT parameters before the filters and cursor of this source.
+  String _songOrderColumns(
+    QueueLibraryDbQuery request,
+    String? alias,
+    List<Object?> args,
+  ) {
+    final mode = request.sortMode;
+    String field(String name) => alias == null ? 'NULL' : '$alias.$name';
+    if (mode.startsWith('duration-')) {
+      final seconds = "COALESCE(${field('duration')}, 0)";
+      return ', ($seconds <= 0) AS sort_unknown, $seconds AS sort_duration';
+    }
+    if (mode.startsWith('quality-')) {
+      // Older downloads may only have a display label. Prefer measured
+      // tags, then recover the common leading bit-depth and bitrate labels.
+      final legacyDepth = alias == 'h'
+          ? "CASE WHEN LOWER(TRIM(h.quality)) GLOB '[0-9][0-9][- ]bit*' "
+                "THEN CAST(h.quality AS INTEGER) END"
+          : 'NULL';
+      final legacyBitrate = alias == 'h'
+          ? "CASE WHEN h.quality LIKE '%kbps' AND h.quality NOT LIKE '%bit%' "
+                "THEN CAST(h.quality AS INTEGER) END"
+          : 'NULL';
+      final depth =
+          "COALESCE(NULLIF(${field('bit_depth')}, 0), $legacyDepth, 0)";
+      final rate = "COALESCE(${field('sample_rate')}, 0)";
+      final bitrate =
+          "COALESCE(NULLIF(${field('bitrate')}, 0), $legacyBitrate, 0)";
+      // With no bit depth, rank encoded files by bitrate before sample rate.
+      return '''
+        , ($depth <= 0 AND $rate <= 0 AND $bitrate <= 0) AS sort_unknown,
+          $depth AS sort_depth,
+          CASE WHEN $depth > 0 THEN $rate ELSE $bitrate END AS sort_resolution,
+          CASE WHEN $depth > 0 THEN $bitrate ELSE $rate END AS sort_detail
+      ''';
+    }
+    if (!mode.startsWith('favorite-')) return '';
+    // The star sort is a computer's. A phone can only carry it over in its
+    // settings, and Android before 14 has no JSON functions.
+    if (alias == null ||
+        request.favoriteKeysJson == '[]' ||
+        Platform.isAndroid) {
+      return ', 1 AS sort_favorite';
+    }
+    // Match UnifiedLibraryItem.collectionKey, including offline copies.
+    final fallback = alias == 'l'
+        ? "'local:' || l.id"
+        : '''CASE WHEN h.origin_file_path IS NOT NULL
+                    AND h.service IN ('Network offline', 'Mornye Link')
+                  THEN 'local:' || COALESCE(h.spotify_id, h.id)
+                  ELSE COALESCE(NULLIF(TRIM(h.service), ''), 'builtin') || ':' || h.id
+             END''';
+    final isrc =
+        "REPLACE(REPLACE(UPPER(TRIM(COALESCE($alias.isrc, ''))), '-', ''), ' ', '')";
+    final album = alias == 'l' ? 'l.album_name_norm' : 'h.sort_album';
+    // A song whose key changed since still answers to its name.
+    args.addAll([request.favoriteKeysJson, request.favoriteKeysJson]);
+    return '''
+      , (CASE WHEN $isrc <> '' THEN 'isrc:' || $isrc ELSE $fallback END
+         NOT IN (SELECT value FROM json_each(?))
+         AND CASE WHEN $isrc <> '' THEN 'tagged:' ELSE 'untagged:' END
+           || COALESCE($alias.match_key, '') || '|' || COALESCE($album, '')
+         NOT IN (SELECT value FROM json_each(?))) AS sort_favorite
+    ''';
+  }
+
+  /// Scans keep the dates of their own files, so only downloads join here
+  /// for those.
+  String _fileJoin(String sortMode, String schema, String alias) =>
+      isLibrarySizeSort(sortMode) ||
+          isLibraryModifiedSort(sortMode) && alias == 'h'
       ? 'LEFT JOIN $schema.track_file_sizes file_sizes ON file_sizes.item_id = $alias.id'
       : '';
+
+  /// When a song's file last changed, or came in where that is unknown. An
+  /// album counts its latest song.
+  String _modifiedColumn(String sortMode, String alias, {bool album = false}) {
+    if (!isLibraryModifiedSort(sortMode)) return '';
+    final changed = alias == 'l' ? 'l.file_mod_time' : 'file_sizes.modified_at';
+    final date = 'COALESCE(NULLIF($changed, 0), $alias.sort_added, 0)';
+    return ', ${album ? 'MAX($date)' : date} AS sort_modified';
+  }
 
   String _trackSizeColumns(String sortMode) => isLibrarySizeSort(sortMode)
       ? ', file_sizes.size_bytes AS file_size_bytes, '
@@ -1451,6 +1997,27 @@ class LibraryQueueStore {
     ];
     return [
       ...switch (sortMode) {
+        'duration-asc' || 'duration-desc' when songs => [
+          const _QueueOrderTerm('sort_unknown'),
+          _QueueOrderTerm(
+            'sort_duration',
+            descending: sortMode == 'duration-desc',
+          ),
+          name,
+        ],
+        'quality-asc' || 'quality-desc' when songs => [
+          const _QueueOrderTerm('sort_unknown'),
+          for (final column in ['sort_depth', 'sort_resolution', 'sort_detail'])
+            _QueueOrderTerm(column, descending: sortMode == 'quality-desc'),
+          name,
+        ],
+        'favorite-asc' || 'favorite-desc' when songs => [
+          _QueueOrderTerm(
+            'sort_favorite',
+            descending: sortMode == 'favorite-desc',
+          ),
+          name,
+        ],
         'size-asc' || 'size-desc' => [
           const _QueueOrderTerm('sort_size_unknown'),
           _QueueOrderTerm('sort_size', descending: sortMode == 'size-desc'),
@@ -1475,6 +2042,13 @@ class LibraryQueueStore {
             descending: sortMode == 'release-newest' || sortMode == 'year-desc',
           ),
           ...inAlbumOrder,
+        ],
+        'modified-newest' || 'modified-oldest' => [
+          _QueueOrderTerm(
+            'sort_modified',
+            descending: sortMode == 'modified-newest',
+          ),
+          name,
         ],
         'genre-asc' || 'genre-desc' => [
           _QueueOrderTerm('sort_genre', descending: sortMode == 'genre-desc'),
@@ -1558,9 +2132,11 @@ class LibraryQueueStore {
       'label': row['label'],
       'copyright': row['copyright'],
       if (source == 'local') ...{
+        'sourceId': row['source_id'],
         'coverPath': row['cover_path'],
         'scannedAt': row['scanned_at'],
         'fileModTime': row['file_mod_time'],
+        'addedAt': row['sort_added'],
       } else ...{
         'coverUrl': row['cover_url'],
         'originFilePath': row['origin_file_path'],
@@ -1578,6 +2154,10 @@ class LibraryQueueStore {
             row['replaygain_metadata_scan_version'] ?? 0,
       },
     };
-    return {'source': source, 'item': item};
+    return {
+      'source': source,
+      'item': item,
+      if (source != 'local') 'modifiedAt': row['sort_modified'],
+    };
   }
 }

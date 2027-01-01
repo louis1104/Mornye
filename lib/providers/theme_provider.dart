@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:convert';
 
 import 'package:dynamic_color/dynamic_color.dart';
 import 'package:material_ui/material_ui.dart';
@@ -6,6 +7,7 @@ import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 import 'package:mornye/models/theme_settings.dart';
+import 'package:mornye/services/lyrics_output.dart';
 
 final initialThemeSettingsProvider = Provider<ThemeSettings>(
   (ref) => ThemeSettings(style: defaultAppThemeStyle()),
@@ -94,7 +96,10 @@ ThemeSettings loadBootstrapThemeSettings(SharedPreferences prefs) {
     themeMode: themeModeFromString(prefs.getString(kThemeModeKey)),
     useDynamicColor: prefs.getBool(kUseDynamicColorKey) ?? true,
     seedColorValue: prefs.getInt(kSeedColorKey) ?? kDefaultSeedColor,
+    customSeedColorValue: prefs.getInt(kCustomSeedColorKey) ?? 0,
+    accentPalette: accentPaletteFromString(prefs.getString(kAccentPaletteKey)),
     useAmoled: prefs.getBool(kUseAmoledKey) ?? false,
+    softLightBackground: prefs.getBool(kSoftLightBackgroundKey) ?? false,
     style: themeStyleFromString(prefs.getString(kThemeStyleKey)),
     iconStyle: iconStyleFromString(prefs.getString(kIconStyleKey)),
     mornyeAccent: _loadMornyeAccent(prefs),
@@ -110,6 +115,7 @@ ThemeSettings loadBootstrapThemeSettings(SharedPreferences prefs) {
       prefs.getDouble(kMornyeGlassClarityKey),
     ),
     mornyeGlassOutlines: prefs.getBool(kMornyeGlassOutlinesKey) ?? true,
+    mornyeFullLiquidGlass: prefs.getBool(kMornyeFullLiquidGlassKey) ?? false,
   );
 }
 
@@ -126,6 +132,7 @@ class ThemeNotifier extends Notifier<ThemeSettings> {
   Future<void> _saveChain = Future<void>.value();
   final _loadingEdits = <ThemeSettings Function(ThemeSettings)>[];
   ThemeSettings? _persistedSnapshot;
+  ThemeSettings? _underAccent;
   bool _loaded = false;
 
   @override
@@ -143,7 +150,7 @@ class ThemeNotifier extends Notifier<ThemeSettings> {
       for (final edit in _loadingEdits) {
         loaded = edit(loaded);
       }
-      if (ref.mounted && state != loaded) state = loaded;
+      if (ref.mounted && _confirmed != loaded) _publish(loaded);
     } catch (e) {
       debugPrint('Error loading theme settings: $e');
     } finally {
@@ -152,9 +159,29 @@ class ThemeNotifier extends Notifier<ThemeSettings> {
     }
   }
 
-  void _editState(ThemeSettings Function(ThemeSettings) edit) {
+  // A drag previews the whole app. Loading or saving a different setting
+  // during the gesture must still use the last confirmed color.
+  ThemeSettings get _confirmed => _underAccent ?? state;
+
+  void _publish(ThemeSettings next, {bool finishAccent = false}) {
+    if (finishAccent) _underAccent = null;
+    if (_underAccent != null) {
+      _underAccent = next;
+      final preview = state.seedColorValue;
+      next = next.copyWith(
+        seedColorValue: preview,
+        customSeedColorValue: preview,
+      );
+    }
+    state = next;
+  }
+
+  void _editState(
+    ThemeSettings Function(ThemeSettings) edit, {
+    bool finishAccent = false,
+  }) {
     if (!_loaded) _loadingEdits.add(edit);
-    state = edit(state);
+    _publish(edit(_confirmed), finishAccent: finishAccent);
   }
 
   Future<void> _saveToStorage() => _saveChain = _saveChain.then((_) async {
@@ -162,7 +189,7 @@ class ThemeNotifier extends Notifier<ThemeSettings> {
       await _loadFuture;
       final prefs = await _prefs;
       if (!ref.mounted) return;
-      final snapshot = state;
+      final snapshot = _confirmed;
       final previous = _persistedSnapshot;
       final writes = <Future<bool>>[];
       if (previous == null || previous.themeMode != snapshot.themeMode) {
@@ -178,8 +205,26 @@ class ThemeNotifier extends Notifier<ThemeSettings> {
           previous.seedColorValue != snapshot.seedColorValue) {
         writes.add(prefs.setInt(kSeedColorKey, snapshot.seedColorValue));
       }
+      if (previous == null ||
+          previous.customSeedColorValue != snapshot.customSeedColorValue) {
+        writes.add(
+          prefs.setInt(kCustomSeedColorKey, snapshot.customSeedColorValue),
+        );
+      }
+      if (previous == null ||
+          previous.accentPalette != snapshot.accentPalette) {
+        writes.add(
+          prefs.setString(kAccentPaletteKey, snapshot.accentPalette.name),
+        );
+      }
       if (previous == null || previous.useAmoled != snapshot.useAmoled) {
         writes.add(prefs.setBool(kUseAmoledKey, snapshot.useAmoled));
+      }
+      if (previous == null ||
+          previous.softLightBackground != snapshot.softLightBackground) {
+        writes.add(
+          prefs.setBool(kSoftLightBackgroundKey, snapshot.softLightBackground),
+        );
       }
       if (previous == null || previous.style != snapshot.style) {
         writes.add(prefs.setString(kThemeStyleKey, snapshot.style.name));
@@ -230,14 +275,68 @@ class ThemeNotifier extends Notifier<ThemeSettings> {
           prefs.setBool(kMornyeGlassOutlinesKey, snapshot.mornyeGlassOutlines),
         );
       }
+      if (previous == null ||
+          previous.mornyeFullLiquidGlass != snapshot.mornyeFullLiquidGlass) {
+        writes.add(
+          prefs.setBool(
+            kMornyeFullLiquidGlassKey,
+            snapshot.mornyeFullLiquidGlass,
+          ),
+        );
+      }
       if (writes.isNotEmpty) {
         await Future.wait(writes);
         _persistedSnapshot = snapshot;
+        if (previous?.lyricsOffsetMs != snapshot.lyricsOffsetMs) {
+          lyricsTimingSaves.value++;
+        }
       }
     } catch (e) {
       debugPrint('Error saving theme settings: $e');
     }
   });
+
+  /// The stored theme choices for the app's backup, or null when nothing was
+  /// chosen. The font file is not in a backup, so its name stays out too.
+  static String? exportStored(SharedPreferences prefs) {
+    final chosen = {
+      for (final key in const ThemeSettings().toJson().keys)
+        if (key != kCustomFontIdKey && key != kCustomFontNameKey)
+          key: ?prefs.get(key),
+    };
+    return chosen.isEmpty ? null : jsonEncode(chosen);
+  }
+
+  /// Puts back what [exportStored] saved. A choice the backup lacks, or one
+  /// that is damaged, stays as it is here.
+  Future<void> restoreFromBackup(String saved) async {
+    await _loadFuture;
+    final Object? decoded;
+    try {
+      decoded = jsonDecode(saved);
+    } on FormatException {
+      return;
+    }
+    if (decoded is! Map || !ref.mounted) return;
+    final Map<Object?, Object?> json = decoded;
+    final current = _confirmed.toJson();
+    bool fits(String key) => switch (current[key]) {
+      int() => json[key] is int,
+      num() => json[key] is num,
+      bool() => json[key] is bool,
+      _ => json[key] is String,
+    };
+    _editState(
+      (theme) => ThemeSettings.fromJson({
+        ...current,
+        for (final key in current.keys)
+          if (key != kCustomFontIdKey && key != kCustomFontNameKey && fits(key))
+            key: json[key],
+      }),
+      finishAccent: true,
+    );
+    await _saveToStorage();
+  }
 
   Future<void> setThemeMode(ThemeMode mode) async {
     _editState((current) => current.copyWith(themeMode: mode));
@@ -259,13 +358,55 @@ class ThemeNotifier extends Notifier<ThemeSettings> {
     await _saveToStorage();
   }
 
-  Future<void> setSeedColor(Color color) async {
-    _editState((current) => current.copyWith(seedColorValue: color.toARGB32()));
+  Future<void> setSeedColor(Color color, {bool rememberCurrent = false}) async {
+    _editState(
+      (current) => current.copyWith(
+        seedColorValue: color.toARGB32(),
+        customSeedColorValue: rememberCurrent ? current.seedColorValue : null,
+      ),
+      finishAccent: true,
+    );
+    await _saveToStorage();
+  }
+
+  void cancelAccentPreview() {
+    final confirmed = _underAccent;
+    if (confirmed != null && ref.mounted) {
+      _publish(confirmed, finishAccent: true);
+    }
+  }
+
+  /// The person's own accent color. A drag passes [save] false until it ends.
+  Future<void> setCustomSeedColor(Color color, {bool save = true}) async {
+    final value = color.toARGB32();
+    if (!save) {
+      _underAccent ??= state;
+      state = state.copyWith(
+        seedColorValue: value,
+        customSeedColorValue: value,
+      );
+      return;
+    }
+    _editState(
+      (current) =>
+          current.copyWith(seedColorValue: value, customSeedColorValue: value),
+      finishAccent: true,
+    );
+    await _saveToStorage();
+  }
+
+  Future<void> setAccentPalette(AccentPalette palette) async {
+    _editState((current) => current.copyWith(accentPalette: palette));
     await _saveToStorage();
   }
 
   Future<void> setUseAmoled(bool value) async {
     _editState((current) => current.copyWith(useAmoled: value));
+    await _saveToStorage();
+  }
+
+  Future<void> setSoftLightBackground(bool value) async {
+    _editState((current) => current.copyWith(softLightBackground: value));
     await _saveToStorage();
   }
 
@@ -311,6 +452,11 @@ class ThemeNotifier extends Notifier<ThemeSettings> {
 
   Future<void> setMornyeGlassOutlines(bool value) async {
     _editState((current) => current.copyWith(mornyeGlassOutlines: value));
+    await _saveToStorage();
+  }
+
+  Future<void> setMornyeFullLiquidGlass(bool value) async {
+    _editState((current) => current.copyWith(mornyeFullLiquidGlass: value));
     await _saveToStorage();
   }
 }

@@ -70,6 +70,20 @@ set_target_properties(${BINARY_NAME}
 
 include(flutter/generated_plugins.cmake)
 
+# The plugin's Linux folder only declares ggml binaries. Build its portable
+# C++ wrapper and keep it loaded for the Dart process-wide FFI lookup.
+foreach(feature NATIVE SSE42 AVX AVX2 FMA F16C BMI2)
+  set(GGML_${feature} OFF CACHE BOOL "Keep Whisper compatible with older CPUs")
+endforeach()
+set(CMAKE_POSITION_INDEPENDENT_CODE ON)
+add_subdirectory(
+  flutter/ephemeral/.plugin_symlinks/whisper_ggml_plus/windows
+  plugins/whisper_runtime
+)
+target_link_libraries(${BINARY_NAME} PRIVATE
+  "-Wl,--no-as-needed" whisper_ggml_plus "-Wl,--as-needed")
+list(APPEND PLUGIN_BUNDLED_LIBRARIES ${whisper_ggml_plus_bundled_libraries})
+
 
 # === Installation ===
 # By default, "installing" just makes a relocatable bundle in the build
@@ -155,21 +169,8 @@ install(DIRECTORY "${NATIVE_ASSETS_DIR}"
    DESTINATION "${INSTALL_BUNDLE_LIB_DIR}"
    COMPONENT Runtime)
 
-# Fully re-copy the assets directory on each build to avoid having stale files
-# from a previous install.
-set(FLUTTER_ASSET_DIR_NAME "flutter_assets")
-install(CODE "
-  file(REMOVE_RECURSE \"${INSTALL_BUNDLE_DATA_DIR}/${FLUTTER_ASSET_DIR_NAME}\")
-  " COMPONENT Runtime)
-install(DIRECTORY "${PROJECT_BUILD_DIR}/${FLUTTER_ASSET_DIR_NAME}"
-  DESTINATION "${INSTALL_BUNDLE_DATA_DIR}" COMPONENT Runtime
-  PATTERN "packages/media_kit/assets/web/*" EXCLUDE
-  PATTERN "packages/record_web/*" EXCLUDE
-  PATTERN "packages/flutter_local_notifications_web/*" EXCLUDE
-  PATTERN "assets/licenses/usb.txt" EXCLUDE
-  PATTERN "assets/licenses/oboe.txt" EXCLUDE
-  PATTERN "assets/licenses/wavpack.txt" EXCLUDE
-  PATTERN "assets/licenses/flac.txt" EXCLUDE)
+include("${CMAKE_CURRENT_SOURCE_DIR}/../scripts/install_flutter_assets.cmake")
+mornye_install_flutter_assets()
 
 if(NOT CMAKE_BUILD_TYPE MATCHES "Debug")
   install(FILES "${AOT_LIBRARY}" DESTINATION "${INSTALL_BUNDLE_LIB_DIR}"

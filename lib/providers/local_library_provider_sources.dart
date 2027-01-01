@@ -130,9 +130,8 @@ extension _LocalLibrarySources on LocalLibraryNotifier {
   }
 
   /// Moves the one folder of builds before multiple folders into the folder
-  /// list, once: the old setting is cleared afterwards. Every reload runs
-  /// this, including the one after each metadata save, so a setting left
-  /// behind would bring a removed folder back as offline.
+  /// list once. Clear the old setting so a later reload cannot bring a
+  /// removed folder back as offline.
   Future<void> _migrateLegacySource() async {
     final settings = ref.read(settingsProvider);
     final path = settings.localLibraryPath.trim();
@@ -165,7 +164,7 @@ extension _LocalLibrarySources on LocalLibraryNotifier {
   String _displayNameForPath(String path) {
     if (isContentUri(path)) {
       try {
-        final decoded = Uri.decodeComponent(Uri.parse(path).pathSegments.last);
+        final decoded = Uri.parse(path).pathSegments.last;
         final relative = decoded.contains(':')
             ? decoded.substring(decoded.indexOf(':') + 1)
             : decoded;
@@ -185,7 +184,7 @@ extension _LocalLibrarySources on LocalLibraryNotifier {
   bool _looksLikeRemovablePath(String path) {
     if (isContentUri(path)) {
       try {
-        final decoded = Uri.decodeComponent(Uri.parse(path).pathSegments.last);
+        final decoded = Uri.parse(path).pathSegments.last;
         return !decoded.startsWith('primary:');
       } catch (_) {
         return false;

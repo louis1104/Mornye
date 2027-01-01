@@ -6,9 +6,11 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:mornye/l10n/l10n.dart';
 import 'package:mornye/providers/extension_provider.dart';
 import 'package:mornye/services/extension_storage_service.dart';
+import 'package:mornye/theme/mornye_icons.dart';
 import 'package:mornye/widgets/app_alert_dialog.dart';
 import 'package:mornye/widgets/app_snack_bar.dart';
 import 'package:mornye/widgets/settings_group.dart';
+import 'package:mornye/widgets/settings_reveal_group.dart';
 
 final unsecuredExtensionStorageProvider = FutureProvider.autoDispose<bool>(
   (ref) => ExtensionStorageService.isUnsecuredStorageEnabled(),
@@ -47,19 +49,23 @@ class _ExtensionStorageRecoveryNoticeState
     ) {
       ref.invalidate(extensionStorageRecoveryNoticeProvider);
     });
-    if (ref.watch(extensionStorageRecoveryNoticeProvider).value != true) {
-      return const SizedBox.shrink();
-    }
-    _shown = true;
-    return SettingsGroup(
-      children: [
-        SettingsItem(
-          icon: Icons.info_outline,
-          title: context.l10n.extensionsStorageRecoveredTitle,
-          subtitle: context.l10n.extensionsStorageRecoveredMessage,
-          showDivider: false,
-        ),
-      ],
+    final notice =
+        ref.watch(extensionStorageRecoveryNoticeProvider).value ?? false;
+    if (notice) _shown = true;
+    // It is known only once the page is up, and all below makes room.
+    return SettingsRevealSlot(
+      child: !notice
+          ? null
+          : SettingsGroup(
+              children: [
+                SettingsItem(
+                  icon: Icons.info_outline,
+                  title: context.l10n.extensionsStorageRecoveredTitle,
+                  subtitle: context.l10n.extensionsStorageRecoveredMessage,
+                  showDivider: false,
+                ),
+              ],
+            ),
     );
   }
 }
@@ -244,8 +250,8 @@ class _PanelCheckRow extends StatelessWidget {
                       child: SizedBox.square(
                         dimension: 14,
                         child: value
-                            ? const Icon(
-                                Icons.check_rounded,
+                            ? Icon(
+                                context.adaptiveIcon(Icons.check_rounded),
                                 size: 12,
                                 color: Colors.white,
                               )

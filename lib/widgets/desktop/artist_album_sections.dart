@@ -1,5 +1,6 @@
 import 'package:material_ui/material_ui.dart';
 import 'package:mornye/l10n/l10n.dart';
+import 'package:mornye/models/library_artist_grouping.dart';
 import 'package:mornye/models/unified_library_item.dart';
 import 'package:mornye/providers/library_browse_provider.dart';
 import 'package:mornye/screens/mornye_library_screen.dart'
@@ -48,27 +49,25 @@ class ArtistAlbumGroup {
   ];
 }
 
-/// [songs] by album artist (the artist tag when a song has none), A to Z,
-/// each artist's albums ordered by the album [sort] mode. A song shows
-/// once, under the artist its album credits.
+/// [songs] grouped like the Artists list, each artist's albums in [sort] order.
 List<ArtistAlbumGroup> artistAlbumGroups(
   List<UnifiedLibraryItem> songs, {
   required String sort,
+  LibraryArtistGrouping grouping = LibraryArtistGrouping.album,
 }) {
   final byArtist = <String, List<UnifiedLibraryItem>>{};
   final names = <String, String>{};
+  final creditsOf = <(String?, String), Map<String, String>>{};
   for (final song in songs) {
     final albumArtist =
         song.historyItem?.albumArtist ?? song.localItem?.albumArtist;
-    final key = libraryAlbumArtistKey(albumArtist, song.artistName);
-    if (key.isEmpty) continue;
-    byArtist.putIfAbsent(key, () => []).add(song);
-    names.putIfAbsent(
-      key,
-      () => libraryArtistName(
-        (albumArtist ?? '').trim().isEmpty ? song.artistName : albumArtist,
-      ),
-    );
+    final artists = creditsOf[(albumArtist, song.artistName)] ??=
+        libraryArtistCredits(albumArtist, song.artistName, grouping: grouping);
+    for (final MapEntry(:key, value: name) in artists.entries) {
+      if (key.isEmpty) continue;
+      byArtist.putIfAbsent(key, () => []).add(song);
+      names.putIfAbsent(key, () => name);
+    }
   }
   final keys = byArtist.keys.toList()..sort();
   return [
@@ -90,9 +89,16 @@ List<ArtistAlbumSection> artistAlbumSections(
   for (final song in songs) {
     groups.putIfAbsent(_albumKey(song), () => []).add(song);
   }
-  final sections = [
+  return sortedArtistAlbums([
     for (final MapEntry(:key, :value) in groups.entries) _section(key, value),
-  ];
+  ], sort);
+}
+
+/// [albums] in the Library's album [sort] mode; albums without a year last.
+List<ArtistAlbumSection> sortedArtistAlbums(
+  List<ArtistAlbumSection> albums,
+  String sort,
+) {
   int byTitle(ArtistAlbumSection a, ArtistAlbumSection b) =>
       a.album.name.toLowerCase().compareTo(b.album.name.toLowerCase());
   int byYear(ArtistAlbumSection a, ArtistAlbumSection b, bool ascending) {
@@ -103,16 +109,14 @@ List<ArtistAlbumSection> artistAlbumSections(
     return ascending ? ay.compareTo(by) : by.compareTo(ay);
   }
 
-  sections.sort(switch (sort) {
+  return [...albums]..sort(switch (sort) {
     'latest' => (a, b) => b.latest.compareTo(a.latest),
     'year-asc' => (a, b) => byYear(a, b, true),
     'year-desc' => (a, b) => byYear(a, b, false),
     _ => byTitle,
   });
-  return sections;
 }
 
-/// The album a song belongs to, as the Library's album keys group them.
 String _albumKey(UnifiedLibraryItem song) {
   return LibraryDatabase.albumKeyFor(
     song.albumName,

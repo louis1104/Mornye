@@ -1,19 +1,21 @@
 //! Real-world file shapes that Library scans used to drop as unreadable.
 
 use mornye_core::tags::{
-    extract_cover, read_file_metadata, read_library_metadata, rewrite_audio_tags,
+    extract_cover, read_file_metadata, read_file_metadata_with_cover, read_library_metadata,
+    rewrite_audio_tags,
 };
 use serde_json::Value;
 use std::io::{self, Cursor, Read, Seek, SeekFrom};
 
-fn id3v23(frames: &[(&[u8; 4], &str)]) -> Vec<u8> {
+fn id3v23(frames: &[(&[u8; 4], impl AsRef<[u8]>)]) -> Vec<u8> {
     let mut body = Vec::new();
     for (id, text) in frames {
+        let text = text.as_ref();
         body.extend(*id);
         body.extend(((text.len() + 1) as u32).to_be_bytes());
         // Frame flags, then ISO-8859-1 text.
         body.extend([0, 0, 0]);
-        body.extend(text.as_bytes());
+        body.extend(text);
     }
     let size = body.len() as u32;
     let mut tag = b"ID3\x03\0\0".to_vec();
@@ -144,6 +146,143 @@ fn assert_readable(metadata: &Value) {
 }
 
 #[test]
+fn scan_recognizes_audio_behind_an_alias_or_incorrect_extension() {
+    let comments = ["TITLE=From tags".into()];
+    let mut head = b"\x01vorbis".to_vec();
+    head.extend([0, 0, 0, 0, 2]);
+    head.extend(44_100_u32.to_le_bytes());
+    head.extend([0; 14]);
+    let mut vorbis = ogg_page(2, 0, 0, &[head.len() as u8], &head);
+    let fields = [b"\x03vorbis".as_slice(), &vorbis_comments(&comments)].concat();
+    vorbis.extend(ogg_page(0, 0, 1, &[fields.len() as u8], &fields));
+    for (bytes, hint, expected) in [
+        (flac(&comments), "Name.mp3", "flac"),
+        (
+            [id3v23(&[(b"TIT2", "Prefix")]), flac(&comments)].concat(),
+            "Name.mp3",
+            "flac",
+        ),
+        (opus(Some(&comments), 255), "Name.OGA", "opus"),
+        (opus(Some(&comments), 255), "Name.m4a", "opus"),
+        (vorbis, "Name.opus", "ogg"),
+    ] {
+        let tags = scan(&bytes, hint);
+        assert_readable(&tags);
+        assert_eq!(tags["trackName"], "From tags", "{hint}");
+        assert_eq!(tags["format"], expected, "{hint}");
+        let file =
+            read_file_metadata_with_cover(&mut Cursor::new(bytes), hint, "", None, &|| Ok(()))
+                .unwrap();
+        assert_eq!(file["title"], "From tags", "{hint}");
+        assert_eq!(file["format"], expected, "{hint}");
+        if expected == "ogg" {
+            assert_eq!(file["audio_codec"], "vorbis");
+        }
+    }
+    for hint in ["Name.ADTS", "Name.mp3"] {
+        let tags = scan(&adts(100), hint);
+        assert_readable(&tags);
+        assert_eq!(tags["format"], "aac");
+        assert_eq!(tags["sampleRate"], 44_100);
+    }
+}
+
+#[test]
+fn tagless_pcm_caps_the_scan_at_the_container_boundary() {
+    let mut wav = b"RIFF\x34\0\0\0WAVEfmt \x10\0\0\0".to_vec();
+    wav.extend([1, 0, 2, 0]);
+    wav.extend(48_000_u32.to_le_bytes());
+    wav.extend(192_000_u32.to_le_bytes());
+    wav.extend([4, 0, 16, 0]);
+    wav.extend(b"data\x10\0\0\0");
+    wav.extend([0; 16]);
+    for hint in ["Song.WAVE", "Song.mp3", "Song.wav"] {
+        let tags = scan(&wav, hint);
+        assert_readable(&tags);
+        assert_eq!(tags["format"], "wav");
+        assert_eq!(tags["bitDepth"], 16);
+        assert_eq!(tags["sampleRate"], 48_000);
+    }
+    wav.pop();
+    for hint in ["Song.wave", "Song.mp3", "Song.wav"] {
+        assert_eq!(scan(&wav, hint)["metadataFromFilename"], true, "{hint}");
+        assert!(
+            read_file_metadata_with_cover(&mut Cursor::new(&wav), hint, "", None, &|| Ok(()))
+                .is_err(),
+            "{hint}"
+        );
+    }
+}
+
+#[test]
+fn raw_dolby_needs_three_matching_frames_even_when_it_has_a_title() {
+    for (hint, expected, header, length) in [
+        ("Song.AC3", "ac3", [0x0b, 0x77, 0, 0, 0x14, 0x40], 768),
+        ("Song.ec3", "eac3", [0x0b, 0x77, 1, 0x7f, 0x34, 0x87], 768),
+        ("Song.ac4", "ac4", [0xac, 0x40, 0, 32, 0, 0], 36),
+        ("Song.ac4", "ac4", [0xac, 0x41, 0, 32, 0, 0], 38),
+    ] {
+        let mut frame = header.to_vec();
+        frame.resize(length, 0);
+        let mut audio = frame.repeat(3);
+        let tags = scan(&audio, hint);
+        assert_readable(&tags);
+        assert_eq!(tags["format"], expected);
+        assert_eq!(tags["trackName"], "Song");
+        let mut with_id3 = id3v23(&[(b"TIT2", "Embedded title")]);
+        with_id3.extend(&audio);
+        let tags = scan(&with_id3, hint);
+        assert_eq!(tags["trackName"], "Embedded title");
+        let file =
+            read_file_metadata_with_cover(&mut Cursor::new(&audio), hint, "", None, &|| Ok(()))
+                .unwrap();
+        assert_eq!(file["audio_codec"], expected);
+        with_id3.pop();
+        assert_eq!(scan(&with_id3, hint)["metadataFromFilename"], true);
+        audio[length] = 0;
+        assert_eq!(scan(&audio, hint)["metadataFromFilename"], true);
+        assert!(
+            read_file_metadata_with_cover(&mut Cursor::new(audio), hint, "", None, &|| Ok(()))
+                .is_err()
+        );
+    }
+}
+
+#[test]
+fn wavpack_audio_without_ape_tags_needs_a_complete_pcm_block() {
+    let mut block = b"wvpk\x34\0\0\0\x10\x04\0\0".to_vec();
+    block.extend(96_000_u32.to_le_bytes());
+    block.extend(0_u32.to_le_bytes());
+    block.extend(1024_u32.to_le_bytes());
+    block.extend(0x0500_1801_u32.to_le_bytes());
+    block.resize(60, 0);
+    let tags = scan(&block, "Track.wv");
+    assert_readable(&tags);
+    assert_eq!(tags["format"], "wv");
+    assert_eq!(tags["bitDepth"], 16);
+    assert_eq!(tags["sampleRate"], 48_000);
+    assert_eq!(tags["duration"], 2);
+    block[27] |= 0x80;
+    assert_eq!(scan(&block, "Track.wv")["metadataFromFilename"], true);
+    block[27] &= 0x7f;
+    block.pop();
+    assert_eq!(scan(&block, "Track.wv")["metadataFromFilename"], true);
+}
+
+#[test]
+fn corrupt_flac_comments_do_not_hide_audio_or_excuse_missing_frames() {
+    let mut bytes = flac(&["TITLE=Broken".into()]);
+    // The Vorbis vendor length exceeds the comment block, not the audio.
+    bytes[46..50].copy_from_slice(&u32::MAX.to_le_bytes());
+    let tags = scan(&bytes, "Song.flac");
+    assert_readable(&tags);
+    assert_eq!(tags["trackName"], "Song");
+    assert_eq!(tags["sampleRate"], 44_100);
+    bytes.truncate(bytes.len() - 2);
+    assert_eq!(scan(&bytes, "Song.flac")["metadataFromFilename"], true);
+}
+
+#[test]
 fn untagged_adts_aac_is_read_from_its_frames() {
     let metadata = scan(&adts(431), "Artist - Title.aac");
     assert_readable(&metadata);
@@ -152,6 +291,7 @@ fn untagged_adts_aac_is_read_from_its_frames() {
     assert_eq!(metadata["format"], "aac");
     assert_eq!(metadata["sampleRate"], 44_100);
     assert_eq!(metadata["duration"], 10);
+    assert_eq!(metadata["duration_estimated"], true);
     assert_eq!(metadata["bitrate"], 127);
 }
 
@@ -212,6 +352,32 @@ fn ape_tag(items: usize) -> Vec<u8> {
 
 fn id3v1() -> Vec<u8> {
     [b"TAG".as_slice(), &[0x20; 125]].concat()
+}
+
+#[test]
+fn legacy_mp3_text_survives_library_and_network_metadata_reads() {
+    let ukrainian: &[u8] = b"\xd3\xea\xf0\xe0\xbf\xed\xf1\xfc\xea\xe0 \xef\xb3\xf1\xed\xff";
+    let russian: &[u8] = b"\xd0\xf3\xf1\xf1\xea\xe0\xff \xec\xf3\xe7\xfb\xea\xe0";
+    let mut v1 = id3v1();
+    v1[3..3 + ukrainian.len()].copy_from_slice(ukrainian);
+    v1[33..33 + russian.len()].copy_from_slice(russian);
+    let v2 = id3v23(&[(b"TIT2", ukrainian), (b"TPE1", russian)]);
+    for source in [v1, v2] {
+        let local = scan(&source, "song.mp3");
+        let network =
+            read_file_metadata(&mut Cursor::new(source), "song.mp3", "", &|| Ok(())).unwrap();
+        assert_eq!(local["trackName"], "Українська пісня");
+        assert_eq!(network["title"], "Українська пісня");
+        assert_eq!(network["artist"], "Русская музыка");
+    }
+
+    let western = id3v23(&[
+        (b"TIT2", b"Cr\xe8me br\xfbl\xe9e au caf\xe9".as_slice()),
+        (b"TPE1", "Björk".as_bytes()),
+    ]);
+    let local = scan(&western, "song.mp3");
+    assert_eq!(local["trackName"], "Crème brûlée au café");
+    assert_eq!(local["artistName"], "Björk");
 }
 
 #[test]
@@ -280,6 +446,19 @@ fn mp3_bitrate_leaves_out_tags_after_the_frames() {
     assert_eq!(metadata["bitrate"], expected);
     let details = read_file_metadata(&mut Cursor::new(&data), "song.mp3", "", &|| Ok(())).unwrap();
     assert_eq!(details["bitrate"], expected);
+    assert_eq!(details["duration"], 10);
+    assert!(details.get("duration_estimated").is_none());
+    assert!(metadata.get("duration_estimated").is_none());
+}
+
+#[test]
+fn mp3_without_frame_counts_reports_an_estimate() {
+    let mut data = vec![0; 160_000];
+    data[..4].copy_from_slice(&[0xff, 0xfb, 0x90, 0x00]);
+    let metadata = scan(&data, "song.mp3");
+    let details = read_file_metadata(&mut Cursor::new(&data), "song.mp3", "", &|| Ok(())).unwrap();
+    assert_eq!(metadata["duration_estimated"], true);
+    assert_eq!(details["duration_estimated"], true);
 }
 
 #[test]

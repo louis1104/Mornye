@@ -42,6 +42,47 @@ Map<String, Object> summarizeFrameBudget(
   };
 }
 
+/// How evenly the engine sampled *continuous* motion within one run. A
+/// short build and raster do not rule out a long wait for the next sample.
+/// This does not measure when the compositor presented the frames.
+Map<String, Object> summarizeFrameSpacing(
+  List<ui.FrameTiming> frames, {
+  required double refreshHz,
+}) {
+  final hz = refreshHz.isFinite && refreshHz > 0 ? refreshHz : 60.0;
+  final gaps = <int>[];
+  int? last;
+  for (final frame in frames) {
+    final now = frame.timestampInMicroseconds(ui.FramePhase.vsyncStart);
+    if (last != null && now > last) gaps.add(now - last);
+    last = now;
+  }
+  gaps.sort();
+  // Android can switch cadence while Flutter still reports the maximum
+  // refresh rate. Keep the timestamps for matching compositor traces.
+  // A slow stretch must stay visible even when it fills an entire run.
+  final middle = gaps.length ~/ 2;
+  final median = gaps.isEmpty
+      ? 0.0
+      : (gaps[middle] + gaps[(gaps.length - 1) ~/ 2]) / 2000;
+  int over(num rate) => gaps.where((us) => us > 1500000 / rate).length;
+  return {
+    'refresh_hz': hz,
+    'intervals': gaps.length,
+    'over_1_5_periods': over(hz),
+    'over_1_5_by_hz': {
+      for (final rate in [60, 90, 120]) '$rate': over(rate),
+    },
+    'median_ms': median,
+    'p95_ms': gaps.isEmpty ? 0.0 : gaps[(gaps.length * .95).ceil() - 1] / 1000,
+    'max_ms': gaps.isEmpty ? 0.0 : gaps.last / 1000,
+    'vsync_us': [
+      for (final frame in frames)
+        frame.timestampInMicroseconds(ui.FramePhase.vsyncStart),
+    ],
+  };
+}
+
 /// Live test bindings otherwise request another engine frame after every draw,
 /// even when the app is idle. Service only frames requested by the framework.
 class PerformanceTestBinding extends IntegrationTestWidgetsFlutterBinding {
@@ -104,16 +145,24 @@ class PerformanceProbe {
     String name,
     Future<void> Function() action, {
     Future<void> Function()? warmup,
+    Future<void> Function()? beforeRun,
+    Future<void> Function()? afterRun,
     int repetitions = 3,
     bool allowIdle = false,
+    bool continuous = false,
   }) async {
     assert(repetitions > 0);
     final runs = <Map<String, Object?>>[];
     final allFrames = <ui.FrameTiming>[];
     await tester.runAsync(() async {
+      // Route setup and teardown can themselves be expensive. Keep both
+      // outside the timing window and prepare the warmup the same way.
+      if (beforeRun != null) await beforeRun();
       await (warmup ?? action)();
+      if (afterRun != null) await afterRun();
       await wait(const Duration(milliseconds: 300));
       for (var repetition = 0; repetition < repetitions; repetition++) {
+        if (beforeRun != null) await beforeRun();
         final frames = <ui.FrameTiming>[];
         void collect(List<ui.FrameTiming> batch) => frames.addAll(batch);
         binding.addTimingsCallback(collect);
@@ -132,6 +181,7 @@ class PerformanceProbe {
           await wait(const Duration(milliseconds: 1100));
         } finally {
           binding.removeTimingsCallback(collect);
+          if (afterRun != null) await afterRun();
         }
         frames.removeWhere((frame) {
           final vsync = frame.timestampInMicroseconds(ui.FramePhase.vsyncStart);
@@ -148,6 +198,11 @@ class PerformanceProbe {
           'rss_after_bytes': rssAfter,
           'rss_delta_bytes': rssAfter - rssBefore,
           ..._summarize(frames),
+          if (continuous)
+            'vsync_spacing': summarizeFrameSpacing(
+              frames,
+              refreshHz: tester.view.display.refreshRate,
+            ),
           'samples_us': [
             for (final frame in frames)
               [

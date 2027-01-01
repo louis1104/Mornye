@@ -14,6 +14,7 @@
 		<string>fr</string>
 		<string>hi</string>
 		<string>id</string>
+		<string>it</string>
 		<string>ja</string>
 		<string>ko</string>
 		<string>nl</string>
@@ -44,6 +45,38 @@
 				<string>org.xiph.opus</string>
 			</array>
 		</dict>
+		<dict>
+			<key>CFBundleTypeName</key>
+			<string>Mornye player</string>
+			<key>CFBundleTypeRole</key>
+			<string>Viewer</string>
+			<key>LSHandlerRank</key>
+			<string>Owner</string>
+			<key>LSItemContentTypes</key>
+			<array>
+				<string>com.zarz.mornye.player</string>
+			</array>
+		</dict>
+	</array>
+	<key>UTExportedTypeDeclarations</key>
+	<array>
+		<dict>
+			<key>UTTypeIdentifier</key>
+			<string>com.zarz.mornye.player</string>
+			<key>UTTypeDescription</key>
+			<string>Mornye player</string>
+			<key>UTTypeConformsTo</key>
+			<array>
+				<string>public.data</string>
+			</array>
+			<key>UTTypeTagSpecification</key>
+			<dict>
+				<key>public.filename-extension</key>
+				<array>
+					<string>mornyeplayer</string>
+				</array>
+			</dict>
+		</dict>
 	</array>
 	<key>CFBundleIdentifier</key>
 	<string>$(PRODUCT_BUNDLE_IDENTIFIER)</string>
@@ -60,6 +93,8 @@
 	<key>CFBundleVersion</key>
 	<string>$(FLUTTER_BUILD_NUMBER)</string>
 	<key>LSRequiresIPhoneOS</key>
+	<true/>
+	<key>NSSupportsLiveActivities</key>
 	<true/>
 	<key>PlayerWidgetAppGroup</key>
 	<string>$(PLAYER_WIDGET_APP_GROUP)</string>
@@ -104,6 +139,8 @@
 	
 	<key>NSLocalNetworkUsageDescription</key>
 	<string>Connect to your music servers and network storage, and cast to speakers and TVs, to browse and play your music.</string>
+	<key>NSCameraUsageDescription</key>
+	<string>Scan the code on your computer or another phone to pair it with this device.</string>
 	<key>NSMicrophoneUsageDescription</key>
 	<string>Listen to music playing nearby to identify the song. Only a sound fingerprint leaves your device.</string>
 	<key>NSBonjourServices</key>
@@ -111,6 +148,8 @@
 		<string>_mornye._tcp</string>
 		<string>_googlecast._tcp</string>
 		<string>_fcast._tcp</string>
+		<string>_musc._tcp</string>
+		<string>_musp._tcp</string>
 	</array>
 	<key>NSAppTransportSecurity</key>
 	<dict>
@@ -154,9 +193,14 @@
 		<string>youtube-music</string>
 	</array>
 	
+	<key>BGTaskSchedulerPermittedIdentifiers</key>
+	<array>
+		<string>$(PRODUCT_BUNDLE_IDENTIFIER).batch.*</string>
+	</array>
 	<key>UIBackgroundModes</key>
 	<array>
 		<string>audio</string>
+		<string>processing</string>
 	</array>
 </dict>
 </plist>

@@ -1,11 +1,6 @@
 part of 'queue_tab.dart';
 
 extension _QueueTabNavigation on _QueueTabState {
-  PlaybackRowKey _libraryPlaybackKey(UnifiedLibraryItem item) => (
-    id: item.historyItem?.id ?? item.localItem?.id ?? item.id,
-    path: item.filePath,
-  );
-
   Future<void> _openFile(
     String filePath, {
     String title = '',
@@ -56,37 +51,28 @@ extension _QueueTabNavigation on _QueueTabState {
     UnifiedLibraryItem item,
     List<UnifiedLibraryItem> libraryItems,
   ) async {
-    var played = item;
-    var listed = libraryItems;
-    if (_searchQuery.isNotEmpty) {
-      final mode =
-          widget.librarySection ?? ref.read(settingsProvider).historyFilterMode;
-      // A list that cannot be read leaves the matches to play.
-      final placed = await placeInLibrarySongList(
-        ref,
-        item,
-        _songListFor(mode == 'singles' ? 'singles' : 'all', _sortMode),
-      ).catchError((Object _) => null);
-      if (!mounted) return;
-      if (placed != null) {
-        played = placed.item;
-        listed = placed.songs;
-      }
-    }
-    final playableItems = listed.where(_playsHere).toList();
-    if (playableItems.isEmpty) return;
-
-    var start = playableItems.indexWhere((u) => u.id == played.id);
-    if (start < 0) start = 0;
-
     try {
-      await ref
-          .read(playbackProvider.notifier)
-          .playMediaQueue(
-            playableItems.map(_toPlayableMedia),
-            startIndex: start,
-            externalPath: item.filePath,
-          );
+      final player = ref.read(playbackProvider.notifier);
+      if (_searchQuery.isNotEmpty) {
+        final mode =
+            widget.librarySection ??
+            ref.read(settingsProvider).historyFilterMode;
+        await player.playLibrarySong(
+          item,
+          list: _songListFor(mode == 'singles' ? 'singles' : 'all', _sortMode),
+          fallback: libraryItems,
+        );
+        return;
+      }
+      final playable = _playableSongs(libraryItems);
+      if (playable.isEmpty) return;
+      final start = playable.indexWhere((u) => u.id == item.id);
+      await player.playMappedQueue(
+        playable,
+        playableFromLibrary,
+        startIndex: start < 0 ? 0 : start,
+        externalPath: item.filePath,
+      );
     } catch (e) {
       if (mounted) showCannotOpenFileSnackBar(context, e);
     }
@@ -100,28 +86,36 @@ extension _QueueTabNavigation on _QueueTabState {
     List<UnifiedLibraryItem> loaded, {
     required bool complete,
   }) async {
-    var songs = loaded;
+    List<LibraryPlaybackSong>? songs;
     if (!complete &&
         _searchQuery.isEmpty &&
         ref.read(settingsProvider).playerMode == 'internal') {
       // A list that cannot be read leaves the loaded songs to play.
-      songs = await ref
-          .read(librarySongListProvider(_songListFor('all', _sortMode)).future)
-          .catchError((Object _) => loaded);
+      songs = await readLibrarySongList(
+        ProviderScope.containerOf(context, listen: false),
+        _songListFor('all', _sortMode),
+      ).catchError((Object _) => null);
       if (!mounted) return;
     }
-    final playable = songs.where(_playsHere).toList(growable: false);
-    if (playable.isEmpty) return;
-    final start = Random().nextInt(playable.length);
-    try {
+    Future<void> shuffle<T>(
+      List<T> items,
+      PlayableMedia Function(T) convert,
+    ) async {
+      if (items.isEmpty) return;
+      final start = Random().nextInt(items.length);
       await ref.read(musicPlayerControllerProvider).setShuffle(true);
+      if (!mounted) return;
       await ref
           .read(playbackProvider.notifier)
-          .playMediaQueue(
-            playable.map(_toPlayableMedia),
-            startIndex: start,
-            externalPath: playable[start].filePath,
-          );
+          .playMappedQueue(items, convert, startIndex: start);
+    }
+
+    try {
+      if (songs == null) {
+        await shuffle(_playableSongs(loaded), playableFromLibrary);
+      } else {
+        await shuffle(songs, (song) => song.media);
+      }
     } catch (e) {
       if (mounted) showCannotOpenFileSnackBar(context, e);
     }
@@ -129,35 +123,14 @@ extension _QueueTabNavigation on _QueueTabState {
 
   /// A song with a file; a CUE track only in the built-in player, as another
   /// app would play the sheet's whole audio file.
-  bool _playsHere(UnifiedLibraryItem item) =>
-      item.filePath.trim().isNotEmpty &&
-      (ref.read(settingsProvider).playerMode == 'internal' ||
-          !isCueVirtualPath(item.filePath));
-
-  PlayableMedia _toPlayableMedia(UnifiedLibraryItem item) {
-    final history = item.historyItem;
-    if (history != null) return playableFromHistory(history);
-    final local = item.localItem;
-    if (local != null) return playableFromLocal(local);
-
-    final cover = item.coverUrl ?? item.localCoverPath ?? '';
-    String? art;
-    if (cover.isNotEmpty) {
-      art =
-          (cover.startsWith('http') ||
-              cover.startsWith('content://') ||
-              cover.startsWith('file://'))
-          ? cover
-          : Uri.file(cover).toString();
-    }
-    return PlayableMedia(
-      id: item.id,
-      source: item.filePath,
-      title: item.trackName,
-      artist: item.artistName,
-      album: item.albumName,
-      artUri: art,
-    );
+  List<UnifiedLibraryItem> _playableSongs(List<UnifiedLibraryItem> songs) {
+    final internal = ref.read(settingsProvider).playerMode == 'internal';
+    return [
+      for (final song in songs)
+        if (song.filePath.trim().isNotEmpty &&
+            (internal || !isCueVirtualPath(song.filePath)))
+          song,
+    ];
   }
 
   Future<void> _navigateToMetadataScreen(DownloadItem item) async {
@@ -178,93 +151,26 @@ extension _QueueTabNavigation on _QueueTabState {
           ),
         );
 
-    final navigator = Navigator.of(context);
-    final embeddedCoverPath = context.isMornye
-        ? await trackDetailsEmbeddedCover(historyItem.filePath)
-        : await DownloadedEmbeddedCoverResolver.resolveOrExtract(
-            historyItem.filePath,
-            onChanged: _onEmbeddedCoverChanged,
-          );
-    if (!mounted) return;
-    final artworkSource = embeddedCoverPath ?? historyItem.coverUrl;
-    if (embeddedCoverPath == null && !context.isMornye) {
-      precacheCoverImage(context, historyItem.coverUrl);
-    }
-    final backdropReady = context.isMornye
-        ? Future<void>.value()
-        : precacheMetadataBackdrop(context, artworkSource);
-    _searchFocusNode.unfocus();
-    final beforeModTime = await _readFileModTimeMillis(historyItem.filePath);
-    await backdropReady;
-    if (!mounted) return;
-    final route = slidePageRoute<bool>(
-      page: TrackMetadataScreen(item: historyItem),
-    );
-    final result = await navigator.push(route);
-    if (route is TransitionRoute<bool>) await route.completed;
-    if (!mounted) return;
-    _searchFocusNode.unfocus();
-    if (result == true) {
-      await _scheduleDownloadedEmbeddedCoverRefreshForPath(
-        historyItem.filePath,
-        beforeModTime: beforeModTime,
-        force: true,
-      );
-      return;
-    }
-    await _scheduleDownloadedEmbeddedCoverRefreshForPath(
-      historyItem.filePath,
-      beforeModTime: beforeModTime,
-    );
+    await _navigateToHistoryMetadataScreen(historyItem, libraryRow: false);
   }
 
   Future<void> _navigateToHistoryMetadataScreen(
     DownloadHistoryItem item, {
     List<DownloadHistoryItem>? navigationItems,
     int? navigationIndex,
+    bool libraryRow = true,
   }) async {
-    final navigator = Navigator.of(context);
-    final embeddedCoverPath = context.isMornye
-        ? await trackDetailsEmbeddedCover(item.filePath)
-        : await DownloadedEmbeddedCoverResolver.resolveOrExtract(
-            item.filePath,
-            onChanged: _onEmbeddedCoverChanged,
-          );
-    if (!mounted) return;
-    final artworkSource = embeddedCoverPath ?? item.coverUrl;
-    if (embeddedCoverPath == null && !context.isMornye) {
-      precacheCoverImage(context, item.coverUrl);
-    }
-    final backdropReady = context.isMornye
-        ? Future<void>.value()
-        : precacheMetadataBackdrop(context, artworkSource);
     _searchFocusNode.unfocus();
-    final beforeModTime = await _readFileModTimeMillis(item.filePath);
-    await backdropReady;
-    if (!mounted) return;
-    final route = slidePageRoute<bool>(
-      page: TrackMetadataScreen(
-        item: item,
-        historyNavigationItems: navigationItems,
-        navigationIndex: navigationIndex,
-        coverHeroTag: 'cover_lib_dl_${item.id}',
-      ),
-    );
-    final result = await navigator.push(route);
-    if (route is TransitionRoute<bool>) await route.completed;
-    if (!mounted) return;
-    _searchFocusNode.unfocus();
-    if (result == true) {
-      await _scheduleDownloadedEmbeddedCoverRefreshForPath(
-        item.filePath,
-        beforeModTime: beforeModTime,
-        force: true,
-      );
-      return;
-    }
-    await _scheduleDownloadedEmbeddedCoverRefreshForPath(
-      item.filePath,
-      beforeModTime: beforeModTime,
+    final query = _searchController.text;
+    await openDownloadedTrackDetails(
+      context,
+      item,
+      navigationItems: navigationItems,
+      navigationIndex: navigationIndex,
+      coverHeroTag: libraryRow ? 'cover_lib_dl_${item.id}' : null,
+      onCoverChanged: _embeddedCoverChangedCallback(item.filePath),
+      canOpen: () =>
+          !_searchFocusNode.hasFocus && _searchController.text == query,
     );
   }
 
@@ -274,12 +180,18 @@ extension _QueueTabNavigation on _QueueTabState {
     int? navigationIndex,
   }) async {
     _searchFocusNode.unfocus();
+    final query = _searchController.text;
     await prepareTrackDetailsCover(
       context,
       item.filePath,
       fallback: item.coverPath,
     );
-    if (!mounted) return;
+    if (!mounted ||
+        !(widget.tabActive?.value ?? true) ||
+        _searchFocusNode.hasFocus ||
+        _searchController.text != query) {
+      return;
+    }
     await Navigator.push(
       context,
       slidePageRoute<void>(
@@ -291,7 +203,6 @@ extension _QueueTabNavigation on _QueueTabState {
         ),
       ),
     );
-    if (mounted) _searchFocusNode.unfocus();
   }
 
   void _navigateWithUnfocus(Route<dynamic> route) {
@@ -299,27 +210,35 @@ extension _QueueTabNavigation on _QueueTabState {
     Navigator.of(context).push(route).then((_) => _searchFocusNode.unfocus());
   }
 
+  /// Opens [page] out of the cell just tapped, when one was.
+  void _openFromCell(Widget page) => _navigateWithUnfocus(
+    cardPageRoute<void>(
+      Navigator.of(context),
+      (_) => page,
+      card: takeTappedCard(),
+    ),
+  );
+
   void _navigateToDownloadedAlbum(_GroupedAlbum album) {
-    _navigateWithUnfocus(
-      slidePageRoute(
-        page: album.mixedAlbumKey != null
-            ? LibraryMixScreen.album(
-                album: LibraryBrowseEntry(
-                  source: 'mixed',
-                  key: album.mixedAlbumKey!,
-                  name: album.albumName,
-                  artist: album.artistName,
-                  cover: album.coverUrl,
-                  samplePath: album.sampleFilePath,
-                  trackCount: album.displayTrackCount,
-                ),
-              )
-            : DownloadedAlbumScreen(
-                albumName: album.albumName,
-                artistName: album.artistName,
-                coverUrl: album.coverUrl,
+    _openFromCell(
+      album.mixedAlbumKey != null
+          ? LibraryMixScreen.album(
+              album: LibraryBrowseEntry(
+                source: 'mixed',
+                key: album.mixedAlbumKey!,
+                name: album.albumName,
+                artist: album.artistName,
+                cover: album.coverUrl,
+                samplePath: album.sampleFilePath,
+                trackCount: album.displayTrackCount,
               ),
-      ),
+            )
+          : DownloadedAlbumScreen(
+              albumName: album.albumName,
+              artistName: album.artistName,
+              coverUrl: album.coverUrl,
+              sampleFile: album.sampleFilePath,
+            ),
     );
   }
 
@@ -357,17 +276,15 @@ extension _QueueTabNavigation on _QueueTabState {
   void _navigateToLocalAlbum(_GroupedLocalAlbum album) {
     Future<List<LocalLibraryItem>> loadTracks() => _loadLocalAlbumTracks(album);
 
-    _navigateWithUnfocus(
-      slidePageRoute(
-        page: LocalAlbumScreen(
-          albumName: album.albumName,
-          artistName: album.artistName,
-          coverPath: album.coverPath,
-          tracks: album.tracks,
-          loadTracks: album.tracks.isEmpty && album.displayTrackCount > 0
-              ? loadTracks
-              : null,
-        ),
+    _openFromCell(
+      LocalAlbumScreen(
+        albumName: album.albumName,
+        artistName: album.artistName,
+        coverPath: album.coverPath,
+        tracks: album.tracks,
+        loadTracks: album.tracks.isEmpty && album.displayTrackCount > 0
+            ? loadTracks
+            : null,
       ),
     );
   }
@@ -393,38 +310,26 @@ extension _QueueTabNavigation on _QueueTabState {
   }
 
   void _openWishlistFolder() {
-    _navigateWithUnfocus(
-      SteadyPageRoute(
-        builder: (_) => const LibraryTracksFolderScreen(
-          mode: LibraryTracksFolderMode.wishlist,
-        ),
-      ),
+    _openFromCell(
+      const LibraryTracksFolderScreen(mode: LibraryTracksFolderMode.wishlist),
     );
   }
 
   void _openLovedFolder() {
-    _navigateWithUnfocus(
-      SteadyPageRoute(
-        builder: (_) => const LibraryTracksFolderScreen(
-          mode: LibraryTracksFolderMode.loved,
-        ),
-      ),
+    _openFromCell(
+      const LibraryTracksFolderScreen(mode: LibraryTracksFolderMode.loved),
     );
   }
 
   void _openFavoriteArtistsFolder() {
-    _navigateWithUnfocus(
-      SteadyPageRoute(builder: (_) => const FavoriteArtistsScreen()),
-    );
+    _openFromCell(const FavoriteArtistsScreen());
   }
 
   void _openPlaylistById(String playlistId) {
-    _navigateWithUnfocus(
-      SteadyPageRoute(
-        builder: (_) => LibraryTracksFolderScreen(
-          mode: LibraryTracksFolderMode.playlist,
-          playlistId: playlistId,
-        ),
+    _openFromCell(
+      LibraryTracksFolderScreen(
+        mode: LibraryTracksFolderMode.playlist,
+        playlistId: playlistId,
       ),
     );
   }
@@ -445,20 +350,16 @@ extension _QueueTabNavigation on _QueueTabState {
     final cacheExtent = size != null
         ? (size * dpr).round().clamp(64, 1024)
         : 420;
-    final placeholder = _playlistIconFallback(colorScheme, size);
+    final placeholder = materialRefreshedLayout(context)
+        ? _quietCollectionTile(
+            context,
+            Icons.queue_music,
+            colorScheme.onSurfaceVariant,
+            size,
+          )
+        : _playlistIconFallback(colorScheme, size);
 
     final customCoverPath = playlist.coverImagePath;
-    final cover = customCoverPath != null && customCoverPath.isNotEmpty
-        ? customCoverPath
-        : playlist.tracks
-                  .where(
-                    (e) =>
-                        e.track.coverUrl != null &&
-                        e.track.coverUrl!.isNotEmpty,
-                  )
-                  .map((e) => e.track.coverUrl!)
-                  .firstOrNull ??
-              playlist.previewCover;
 
     // Offline, a web cover not cached shows the art of a song file instead.
     Future<String?> findSongFile() async => firstTrackSongFile(
@@ -471,43 +372,26 @@ extension _QueueTabNavigation on _QueueTabState {
       history: HistoryDatabase.instance,
     );
 
-    Widget image(String? cover) => cover == null
-        ? placeholder
-        : LocalOrNetworkCoverImage(
-            url: cover,
-            width: size,
-            height: size,
-            borderRadius: borderRadius,
-            localCacheWidth: cacheExtent,
-            networkCacheWidth: cacheExtent,
-            fadeInDuration: Duration.zero,
-            placeholder: (_) => placeholder,
-            findSongFile:
-                (customCoverPath == null || customCoverPath.isEmpty) &&
-                    playlist.trackCount > 0
-                ? findSongFile
-                : null,
-          );
+    Widget image(String? cover) => LocalOrNetworkCoverImage(
+      key: ValueKey(playlist.id),
+      url: cover ?? '',
+      width: size,
+      height: size,
+      borderRadius: borderRadius,
+      localCacheWidth: cacheExtent,
+      networkCacheWidth: cacheExtent,
+      placeholder: (_) => placeholder,
+      findSongFile:
+          (customCoverPath == null || customCoverPath.isEmpty) &&
+              playlist.trackCount > 0
+          ? findSongFile
+          : null,
+    );
 
-    if ((customCoverPath != null && customCoverPath.isNotEmpty) ||
-        collectionCoverIsPortable(cover) ||
-        playlist.trackCount == 0) {
-      return image(cover);
-    }
     // The first song's stored cover can name a file this device does not
     // have, such as a playlist another device made: the Library answers.
     return Consumer(
-      builder: (context, ref, _) => image(
-        ref
-            .watch(
-              playlistCoverProvider((
-                id: playlist.id,
-                cover: cover,
-                updatedAt: playlist.updatedAt,
-              )),
-            )
-            .maybeWhen(data: (cover) => cover, orElse: () => cover),
-      ),
+      builder: (context, ref, _) => image(watchPlaylistCover(ref, playlist)),
     );
   }
 
@@ -592,14 +476,79 @@ extension _QueueTabNavigation on _QueueTabState {
     );
   }
 
-  Widget _buildDragFeedback(UnifiedLibraryItem item) {
+  /// Whether songs in hand find the playlists at the foot of the page.
+  bool _playlistShelf(BuildContext context) =>
+      materialWideLayout(context) && !isDesktopPlatform;
+
+  List<Track> _tracksInHand(
+    UnifiedLibraryItem item,
+    List<UnifiedLibraryItem> visibleItems,
+  ) {
+    final selected = _isSelectionMode && _selectedIds.contains(item.id)
+        ? _selectedItemsFromAll(visibleItems)
+        : const <UnifiedLibraryItem>[];
+    return [
+      for (final song in selected.isEmpty ? [item] : selected) song.toTrack(),
+    ];
+  }
+
+  /// Puts the songs let go on the shelf into [playlist]. Its pocket shows
+  /// them; the rest is returned to be said.
+  Future<String?> _dropOnShelf(
+    UnifiedLibraryItem item,
+    UserPlaylistCollection playlist,
+    List<UnifiedLibraryItem> visibleItems,
+  ) async {
+    final l10n = context.l10n;
+    final tracks = _tracksInHand(item, visibleItems);
+    _exitSelectionMode();
+    try {
+      final result = await ref
+          .read(libraryCollectionsProvider.notifier)
+          .addTracksToPlaylist(playlist.id, tracks);
+      final existing = result.alreadyInPlaylistCount;
+      return existing == 0
+          ? null
+          : result.addedCount == 0
+          ? l10n.collectionAlreadyInPlaylist(playlist.name)
+          : l10n.collectionAddedTracksToPlaylistWithExisting(
+              result.addedCount,
+              playlist.name,
+              existing,
+            );
+    } catch (error, stack) {
+      AppLogger(
+        'Library',
+      ).e('Failed to add songs from the shelf', error, stack);
+      return l10n.errorMessage(error);
+    }
+  }
+
+  void _dropOnNewPlaylist(
+    UnifiedLibraryItem item,
+    List<UnifiedLibraryItem> visibleItems,
+  ) {
+    final tracks = _tracksInHand(item, visibleItems);
+    _exitSelectionMode();
+    unawaited(
+      showAddTracksToPlaylistSheet(context, ref, tracks, toNewPlaylist: true),
+    );
+  }
+
+  WidgetBuilder _buildDragFeedback(UnifiedLibraryItem item) => (context) {
     final isDraggingMultiple =
         _isSelectionMode &&
         _selectedIds.contains(item.id) &&
         _selectedIds.length > 1;
-    return LibraryPlaylistDragChip(
-      trackName: item.trackName,
-      count: isDraggingMultiple ? _selectedIds.length : 1,
+    final song = _playlistShelf(context) ? item.toTrack() : null;
+    return ValueListenableBuilder(
+      valueListenable: SongsInHand.named,
+      builder: (context, named, _) => LibraryPlaylistDragChip(
+        trackName: item.trackName,
+        count: isDraggingMultiple ? _selectedIds.length : 1,
+        song: song,
+        folded: named,
+      ),
     );
-  }
+  };
 }

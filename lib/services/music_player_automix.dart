@@ -8,11 +8,8 @@ Stopwatch Function() autoMixStopwatch = Stopwatch.new;
 // Plans, positions and leads are song time, which passes [playbackSpeed]
 // times faster than the clock that times fades and waits. AutoMix and
 // gapless playback run only on decks that apply the speed.
-
-/// Song time that passes in [clock].
 Duration _songTime(Duration clock) => clock * playbackSpeed.value;
 
-/// Clock time [song] takes to play.
 Duration _clockTime(Duration song) => song * (1 / playbackSpeed.value);
 
 /// A lead before a song's end, in song time, that still leaves at least
@@ -118,7 +115,7 @@ class _MusicAutoMix {
   bool get _canMix =>
       !handler._cast.active &&
       handler._settings.autoMix &&
-      !handler._settings.usbBitPerfect &&
+      !handler._songsUnchanged &&
       // A second deck cannot open a device held in exclusive mode.
       !playbackExclusiveOutput.value &&
       !handler._player.isDirect &&
@@ -138,6 +135,17 @@ class _MusicAutoMix {
   /// A crossfade is audible: the incoming song already counts as current.
   bool get crossfading => _fadeTimer != null;
 
+  /// The next song continues the current one's album and albums play
+  /// straight: that boundary is left to gapless or the ordinary transition.
+  bool get playsAlbumStraight {
+    final index = handler._index;
+    final media = handler._media;
+    return handler._settings.autoMixAlbumsStraight &&
+        index >= 0 &&
+        index + 1 < media.length &&
+        continuesAlbum(media[index], media[index + 1]);
+  }
+
   static bool _isUrl(String path) =>
       const {'http', 'https'}.contains(Uri.tryParse(path)?.scheme);
 
@@ -145,7 +153,8 @@ class _MusicAutoMix {
       generation == _generation &&
       _canMix &&
       _playGeneration == handler._playRequestGeneration &&
-      _queueRevision == handler._sessionQueueRevision;
+      _queueRevision == handler._sessionQueueRevision &&
+      !playsAlbumStraight;
 
   /// Whether [onPosition] would act on a position near [estimate]: a planned
   /// mix times its start from every position, and a song not yet planned
@@ -157,7 +166,7 @@ class _MusicAutoMix {
       return false;
     }
     if (_plan != null) return true;
-    if (_preparing) return false;
+    if (_preparing || playsAlbumStraight) return false;
     final duration = handler.mediaItem.value?.duration;
     return duration != null &&
         duration >= const Duration(seconds: 20) &&
@@ -191,7 +200,9 @@ class _MusicAutoMix {
       });
       return;
     }
-    if (_preparing) return;
+    // Decided before any analysis, so the analyzer, renderer and phase lock
+    // never start for this boundary.
+    if (_preparing || playsAlbumStraight) return;
     final duration = handler.mediaItem.value?.duration;
     if (duration == null ||
         duration < const Duration(seconds: 20) ||
@@ -231,6 +242,9 @@ class _MusicAutoMix {
       // Only songs mix: a station has no end, and an episode or audiobook
       // file is heard to its last word.
       if (!current.kind.isSong || !next.kind.isSong) return;
+      // Both decks play at one speed and pitch; a song keeping another
+      // starts on its own after the ordinary transition.
+      if (!handler._sameTempo(current, next)) return;
       final currentPath = await handler._formats.resolve(current);
       if (currentPath == null || !_current(generation)) return;
       pins.add(currentPath);
@@ -279,7 +293,10 @@ class _MusicAutoMix {
       if (plan == null) return;
       await deck.seek(plan.incomingStart);
       await deck.setPlaybackRate(plan.rate);
-      final volume = await handler._normalizationVolumeFor(
+      if (!_current(generation)) return;
+      _next = next;
+      final volume = await handler._volumeFor(
+        next,
         nextPath,
         cacheKey: next.isContentUri ? next.source : null,
       );
@@ -318,7 +335,6 @@ class _MusicAutoMix {
       effectTail = null;
       _prepared = deck;
       deck = null;
-      _next = next;
       _nextIndex = nextIndex;
       _nextPath = nextPath;
       _nextDuration = nextDuration;
@@ -342,7 +358,10 @@ class _MusicAutoMix {
       if (effectDeck != null) await handler._disposeDeck(effectDeck);
       if (effectTail != null) await effectTail.dispose();
       _preparationPins.remove(generation);
-      if (generation == _generation) _setPreparing(false);
+      if (generation == _generation) {
+        if (_prepared == null) _next = null;
+        _setPreparing(false);
+      }
       await handler._cleanupPendingResolvedPaths();
     }
   }
@@ -645,13 +664,20 @@ class _MusicAutoMix {
     Duration tolerance = const Duration(milliseconds: 50),
   }) async {
     for (var attempt = 0; attempt < 3; attempt++) {
+      final readClock = autoMixStopwatch()..start();
       final effectPosition = await effect.getCurrentPosition();
       final livePosition = await live.getCurrentPosition();
       if (!_current(generation)) return false;
       if (effectPosition == null || livePosition == null) return false;
+      // Both decoders keep playing while their native position replies are
+      // in flight. Close readings can still refer to different instants.
+      final uncertainty = _songTime(readClock.elapsed);
+      if (uncertainty >= tolerance) return false;
       final target = livePosition - plan.start;
-      if ((target - effectPosition).abs() <= tolerance) return true;
       if (target.isNegative) return false;
+      if ((target - effectPosition).abs() + uncertainty <= tolerance) {
+        return true;
+      }
       await effect.seek(target);
       if (!_current(generation)) return false;
       if (await _waitForProgress(effect, target, generation) == null) {

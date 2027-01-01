@@ -11,8 +11,11 @@ import 'package:mornye/services/history_database.dart';
 import 'package:mornye/services/library_collections_database.dart';
 import 'package:mornye/services/library_database.dart';
 import 'package:mornye/services/library_search.dart';
+import 'package:mornye/services/listening_statistics.dart';
 import 'package:mornye/services/media_library_browser.dart';
 import 'package:path/path.dart' as p;
+
+import 'support/playback_library_rows.dart';
 
 const _added = '2026-01-01T00:00:00.000Z';
 
@@ -47,7 +50,7 @@ Map<String, dynamic> _scanned(String id, {int? track}) => {
   'trackNumber': ?track,
 };
 
-class _Library implements LibraryDatabase {
+class _Library with PlaybackLibraryRows {
   _Library({
     this.songs = const [],
     this.albums = const [],
@@ -58,6 +61,7 @@ class _Library implements LibraryDatabase {
     this.filesByTitle = const {},
   });
 
+  @override
   final List<Map<String, dynamic>> songs;
   final List<Map<String, dynamic>> albums;
   final List<Map<String, dynamic>> artists;
@@ -66,14 +70,6 @@ class _Library implements LibraryDatabase {
   final Map<String, Map<String, dynamic>> byId;
   final Map<String, String> filesByTitle;
   final albumRequests = <QueueLibraryDbQuery>[];
-
-  @override
-  Future<QueueLibraryDbPage> getQueueTrackPageResult(
-    QueueLibraryDbQuery request,
-  ) async => QueueLibraryDbPage(
-    rows: songs.skip(request.offset).take(request.limit).toList(),
-    nextCursor: null,
-  );
 
   @override
   Future<QueueLibraryDbPage> getQueueAlbumPageResult(
@@ -109,6 +105,8 @@ class _Library implements LibraryDatabase {
     required String query,
     required LibrarySearchKind kind,
     required bool includeLocal,
+    String? source,
+    String? sourceId,
     int limit = 40,
     int offset = 0,
     bool typosOnly = false,
@@ -117,6 +115,14 @@ class _Library implements LibraryDatabase {
 
   @override
   Future<Map<String, dynamic>?> getById(String id) async => byId[id];
+
+  @override
+  Future<Map<String, String>> getPhysicalFileIdsByPath(
+    Iterable<String> paths,
+  ) async => {
+    for (final row in byId.values)
+      if (paths.contains(row['filePath'])) '${row['filePath']}': '${row['id']}',
+  };
 
   @override
   Future<List<Map<String, dynamic>?>> findExistingBatch(
@@ -147,6 +153,14 @@ class _History implements HistoryDatabase {
 
   @override
   Future<Map<String, dynamic>?> getById(String id) async => byId[id];
+
+  @override
+  Future<Map<String, Map<String, dynamic>>> findByFilePaths(
+    Iterable<String> paths,
+  ) async => {
+    for (final row in album)
+      if (paths.contains(row['filePath'])) '${row['filePath']}': row,
+  };
 
   @override
   Future<List<Map<String, dynamic>?>> findExistingTracks(
@@ -231,6 +245,52 @@ void main() {
       MediaLibraryBrowser.rootExtras['android.media.browse.SEARCH_SUPPORTED'],
       isTrue,
     );
+    expect(
+      [for (final tab in tabs) '${tab.artUri}'.split('/').last],
+      [
+        'ic_browse_songs',
+        'ic_browse_albums',
+        'ic_browse_artists',
+        'ic_browse_playlists',
+      ],
+    );
+  });
+
+  test('songs carry an explicit mark and one for downloads', () async {
+    final browser = _browser(
+      library: _Library(
+        songs: [
+          {
+            'source': 'downloaded',
+            'item': {..._download('d'), 'explicit': true},
+          },
+          {'source': 'local', 'item': _scanned('l')},
+        ],
+        hits: {
+          LibrarySearchKind.songs: [
+            const LibrarySearchHit(
+              kind: LibrarySearchKind.songs,
+              id: 'd',
+              title: 'Song d',
+              source: 'downloaded',
+            ),
+          ],
+        },
+      ),
+      history: _History(album: [_download('d')], byId: {'d': _download('d')}),
+    );
+    const explicit = 'android.media.IS_EXPLICIT';
+    const download = 'android.media.extra.DOWNLOAD_STATUS';
+
+    final songs = await browser.children(MediaLibraryBrowser.songsId);
+    expect(_titles(songs), ['Shuffle library', 'Song d', 'Song l']);
+    expect(songs[1].extras?[explicit], 1);
+    expect(songs[1].extras?[download], 2);
+    expect(songs[2].extras, isNot(contains(explicit)));
+    expect(songs[2].extras, isNot(contains(download)));
+
+    final found = await browser.search('song');
+    expect(found.single.extras?[download], 2);
   });
 
   test(
@@ -242,7 +302,8 @@ void main() {
               ? {'source': 'downloaded', 'item': _download('d$i')}
               : {'source': 'local', 'item': _scanned('l$i')},
       ];
-      final browser = _browser(library: _Library(songs: songs));
+      final library = _Library(songs: songs);
+      final browser = _browser(library: library);
 
       final items = await browser.children(MediaLibraryBrowser.songsId);
       expect(items.first.id, MediaLibraryBrowser.shuffleId);
@@ -269,7 +330,9 @@ void main() {
           'Song ${i.isEven ? 'd' : 'l'}$i',
       ]);
 
+      expect(library.playbackRequests, isEmpty);
       final queue = (await browser.queueFor(listed.last.id))!;
+      expect(library.playbackRequests.single.includeLocal, isTrue);
       expect(queue.items, hasLength(MediaLibraryBrowser.listLimit + 1));
       expect(queue.index, MediaLibraryBrowser.listLimit - 1);
       expect(queue.shuffle, isFalse);
@@ -288,6 +351,92 @@ void main() {
       expect(shuffled.items, hasLength(MediaLibraryBrowser.listLimit + 1));
     },
   );
+
+  test('full Library shuffle respects a disabled local Library', () async {
+    final library = _Library(
+      songs: [
+        {'source': 'local', 'item': _scanned('local')},
+        {'source': 'downloaded', 'item': _download('download')},
+      ],
+    );
+    final browser = _browser(library: library, includeLocal: false);
+    final queued = (await browser.queueFor(MediaLibraryBrowser.shuffleId))!;
+    expect(library.playbackRequests.single.includeLocal, isFalse);
+    expect(queued.items.single.id, 'download');
+  });
+
+  test('a result of the system search plays its song or names its page, '
+      'and is null once it is gone', () async {
+    String id(
+      LibrarySearchKind kind,
+      String id, {
+      String source = '',
+      String title = 'Blue & Co',
+    }) => MediaLibraryBrowser.searchId(
+      LibrarySearchHit(
+        kind: kind,
+        id: id,
+        title: title,
+        artist: 'Artist',
+        source: source,
+      ),
+    );
+    final song = id(LibrarySearchKind.songs, 'l1', source: 'local');
+    final download = id(LibrarySearchKind.songs, 'd1', source: 'downloaded');
+    final album = id(
+      LibrarySearchKind.albums,
+      'scanned-album',
+      source: 'local',
+    );
+    final downloads = id(
+      LibrarySearchKind.albums,
+      'key',
+      source: 'downloaded',
+      title: 'Album',
+    );
+    final artist = id(LibrarySearchKind.artists, '');
+    final playlist = id(LibrarySearchKind.playlists, 'mine');
+    final all = [album, downloads, artist, playlist];
+
+    _Library library() => _Library(
+      byId: {'l1': _scanned('l1')},
+      localAlbum: [_scanned('l1')],
+      artists: [
+        {'artist_key': 'blue & co', 'artist_name': 'Blue & Co'},
+      ],
+    );
+    final browser = _browser(
+      library: library(),
+      history: _History(
+        album: [_download('d1')],
+        byId: {'d1': _download('d1')},
+      ),
+      collections: _Collections(playlists: {'mine': const []}),
+    );
+    expect((await browser.queueFor(song))!.items.single.title, 'Song l1');
+    expect((await browser.queueFor(download))!.items.single.title, 'Song d1');
+    final found = [for (final id in all) await browser.found(id)];
+    expect(
+      [for (final hit in found) hit?.title],
+      ['Blue & Co', 'Album', 'Blue & Co', 'Blue & Co'],
+    );
+    expect(found[0]!.cover, '/covers/l1.jpg');
+    expect(found[1]!.cover, 'https://covers.example/d1.jpg');
+    expect(found[3]!.id, 'mine');
+
+    final empty = _browser();
+    for (final id in [song, download]) {
+      expect(await empty.queueFor(id), isNull);
+    }
+    for (final id in all) {
+      expect(await empty.found(id), isNull);
+    }
+    expect(MediaLibraryBrowser.parseSearchId(song)!.title, 'Blue & Co');
+    final folderOff = _browser(library: library(), includeLocal: false);
+    expect(await folderOff.queueFor(song), isNull);
+    expect(await folderOff.found(album), isNull);
+    expect(MediaLibraryBrowser.parseSearchId('elsewhere'), isNull);
+  });
 
   test('an empty Songs tab has no playback action', () async {
     expect(await _browser().children(MediaLibraryBrowser.songsId), isEmpty);
@@ -357,6 +506,40 @@ void main() {
 
     final scanned = await browser.children(albums.last.id);
     expect(_titles(scanned), ['Song a', 'Song b']);
+  });
+
+  test('what was played lately is its albums, each once', () async {
+    final browser = _browser(
+      library: _Library(
+        byId: {
+          'x': {..._scanned('x'), 'albumName': 'Alone'},
+        },
+      ),
+      history: _History(
+        album: [_download('a', track: 1), _download('b', track: 2)],
+      ),
+    );
+    ListeningTrack played(String path) =>
+        ListeningTrack(key: path, title: 'T', artist: 'A', album: 'B');
+    final tracks = [
+      played('/music/b.flac'),
+      played('/gone.flac'),
+      played('/music/a.flac'),
+      played('/scanned/x.flac'),
+    ];
+    final recent = await browser.recentOf(tracks, limit: 6);
+    expect(
+      [for (final entry in recent) (entry.album, entry.title, entry.artist)],
+      [(true, 'Album', 'Artist'), (false, 'Song x', 'Artist')],
+    );
+    expect(recent.first.source, '/music/b.flac');
+    expect(await browser.recentOf(tracks, limit: 1), hasLength(1));
+
+    final album = (await browser.queueFor(recent.first.id))!;
+    expect([for (final media in album.items) media.id], ['a', 'b']);
+    expect(album.index, 0);
+    final song = (await browser.queueFor(recent.last.id))!;
+    expect([for (final media in song.items) media.title], ['Song x']);
   });
 
   test('an artist opens its albums', () async {
@@ -442,6 +625,83 @@ void main() {
     }
   });
 
+  test('the Library shows the newest albums above its lists', () async {
+    const group = 'android.media.browse.CONTENT_STYLE_GROUP_TITLE_HINT';
+    const single = 'android.media.browse.CONTENT_STYLE_SINGLE_ITEM_HINT';
+    Map<String, dynamic> album(int i, {bool cover = true}) => {
+      'queue_source': 'downloaded',
+      'album_key': 'album $i|artist',
+      'album_name': 'Album $i',
+      'artist_name': 'Artist',
+      if (cover) 'cover_url': 'https://covers.example/$i.jpg',
+    };
+    final library = _Library(
+      albums: [for (var i = 9; i > 0; i--) album(i, cover: i != 8)],
+    );
+    final browser = _browser(library: library, includeLocal: false);
+
+    final items = await browser.children(MediaLibraryBrowser.libraryId);
+    final request = library.albumRequests.single;
+    expect(request.sortMode, 'latest');
+    expect(request.limit, 6);
+    expect(request.includeSingleTrackAlbums, isTrue);
+    expect(request.includeLocal, isFalse);
+
+    expect(_titles(items), [
+      for (var i = 9; i > 3; i--) 'Album $i',
+      'Songs',
+      'Albums',
+      'Artists',
+      'Playlists',
+    ]);
+    expect(items.every((item) => item.playable == false), isTrue);
+    expect(items.first.artist, 'Artist');
+    expect(items.first.artUri.toString(), 'https://covers.example/9.jpg');
+    expect(
+      {for (final item in items.take(6)) item.extras?[group]},
+      {'Recently added'},
+    );
+    expect(
+      {for (final item in items.take(6)) item.extras?[single]},
+      {AndroidContentStyle.gridItemHintValue},
+    );
+    final lists = items.skip(6).toList();
+    expect({for (final item in lists) item.extras?[group]}, {'Library'});
+    expect(lists.every((item) => item.extras?[single] == null), isTrue);
+    expect(
+      lists[1].extras?[AndroidContentStyle.browsableHintKey],
+      AndroidContentStyle.gridItemHintValue,
+    );
+
+    // The same album has the same id in both places.
+    final all = await browser.children(MediaLibraryBrowser.albumsId);
+    expect(items.first.id, all.first.id);
+
+    // Without any cover the albums stay a list. One opens and plays.
+    final bare = _browser(
+      library: _Library(
+        albums: [
+          {...album(1, cover: false), 'album_name': 'Album'},
+        ],
+      ),
+      history: _History(
+        album: [_download('a', track: 1), _download('b', track: 2)],
+      ),
+    );
+    final plain = await bare.children(MediaLibraryBrowser.libraryId);
+    expect(plain.first.extras, {group: 'Recently added'});
+    final songs = await bare.children(plain.first.id);
+    final queue = (await bare.queueFor(
+      songs.singleWhere((item) => item.title == 'Song b').id,
+    ))!;
+    expect([for (final song in queue.items) song.title], ['Song a', 'Song b']);
+    expect(queue.index, 1);
+
+    final empty = await _browser().children(MediaLibraryBrowser.libraryId);
+    expect(_titles(empty), ['Songs', 'Albums', 'Artists', 'Playlists']);
+    expect(empty.every((item) => item.extras?[group] == null), isTrue);
+  });
+
   test(
     'a large album browses in folders and keeps the full playback queue',
     () async {
@@ -514,6 +774,10 @@ void main() {
           },
         ),
       );
+
+      final loved = (await browser.queueFor(MediaLibraryBrowser.playLovedId))!;
+      expect(loved.items.single.title, 'Loved');
+      expect(loved.shuffle, isFalse);
 
       final playlists = await browser.children(MediaLibraryBrowser.playlistsId);
       expect(_titles(playlists), ['Loved', 'Road trip']);

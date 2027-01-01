@@ -132,6 +132,33 @@ class _QualityOption extends StatelessWidget {
   }
 }
 
+/// Material sets the hand-built rows on the standard row's padding and
+/// type, so they line up with the rows around them.
+EdgeInsetsGeometry _choiceRowPadding(
+  BuildContext context,
+  EdgeInsetsGeometry elsewhere,
+) => materialRefreshedLayout(context)
+    ? EdgeInsets.symmetric(
+        horizontal: context.tokens.rowPaddingH,
+        vertical: context.tokens.rowPaddingV,
+      )
+    : settingsRowPadding(context, elsewhere);
+
+TextStyle? _choiceRowTitle(BuildContext context) {
+  final textTheme = Theme.of(context).textTheme;
+  return materialRefreshedLayout(context)
+      ? textTheme.bodyLarge
+      : textTheme.titleMedium?.copyWith(fontWeight: FontWeight.w500);
+}
+
+TextStyle? _choiceRowNote(BuildContext context, Color color) {
+  final textTheme = Theme.of(context).textTheme;
+  return (materialRefreshedLayout(context)
+          ? textTheme.bodySmall
+          : textTheme.bodyMedium)
+      ?.copyWith(color: color);
+}
+
 class _ServiceSelector extends ConsumerWidget {
   final String currentService;
   final ValueChanged<String> onChanged;
@@ -145,14 +172,10 @@ class _ServiceSelector extends ConsumerWidget {
     final colorScheme = Theme.of(context).colorScheme;
     final extState = ref.watch(extensionProvider);
 
-    final extensionProviders = extState.extensions
-        .where((e) => e.enabled && e.hasDownloadProvider)
-        .toList();
-
-    final effectiveService =
-        extensionProviders.any((extension) => extension.id == currentService)
-        ? currentService
-        : '';
+    final extensionProviders = extState.downloadProviders();
+    final effectiveService = currentService.isEmpty
+        ? ''
+        : resolveEffectiveDownloadService(currentService, extState);
 
     // The desktop form: a note on its column, or a pop-up of the services
     // that reads Not set until one is chosen.
@@ -184,17 +207,24 @@ class _ServiceSelector extends ConsumerWidget {
       );
     }
 
+    // In Material the note sits where a row's icon and title do.
+    final phone = materialRefreshedLayout(context);
     return Padding(
-      padding: settingsRowPadding(context, const EdgeInsets.all(12)),
+      padding: _choiceRowPadding(
+        context,
+        context.isMornye
+            ? const EdgeInsets.symmetric(horizontal: 16, vertical: 12)
+            : const EdgeInsets.all(12),
+      ),
       child: extensionProviders.isEmpty
           ? Row(
               children: [
                 AppIcon(
                   Icons.info_outline,
-                  size: 18,
+                  size: phone ? 24 : 18,
                   color: colorScheme.onSurfaceVariant,
                 ),
-                const SizedBox(width: 12),
+                SizedBox(width: phone ? context.tokens.rowIconGap : 12),
                 Expanded(
                   child: Text(
                     context.l10n.extensionsNoDownloadProvider,
@@ -265,7 +295,7 @@ class _MetadataSourceSelector extends ConsumerWidget {
     final extState = ref.watch(extensionProvider);
 
     final rawSearchProvider = settings.searchProvider?.trim() ?? '';
-    final primarySearchExtension = defaultSearchExtension(extState.extensions);
+    final primarySearchExtension = resolveSearchExtension(extState.extensions);
     // With no search extension the reason goes under the description: it
     // is too long for the chip.
     final defaultProviderLabel = primarySearchExtension == null
@@ -323,22 +353,46 @@ class _MetadataSourceSelector extends ConsumerWidget {
       );
     }
 
+    if (context.isMornye && !isDesktopPlatform) {
+      final enabled = primarySearchExtension != null;
+      return SettingsDimmed(
+        enabled: enabled,
+        child: SettingsChoiceItem<String>(
+          icon: Icons.travel_explore,
+          title: context.l10n.optionsPrimaryProvider,
+          description: context.l10n.optionsPrimaryProviderSubtitle,
+          // With nothing to pick from, the reason, as the Extensions page.
+          subtitle: enabled ? null : context.l10n.extensionsNoCustomSearch,
+          enabled: enabled,
+          selected: searchProvider,
+          choices: [
+            AppChoice('', Icons.auto_awesome, defaultProviderLabel),
+            for (final ext in extState.extensions.where(
+              (e) => e.enabled && e.hasCustomSearch,
+            ))
+              AppChoice(ext.id, Icons.extension, ext.displayName),
+          ],
+          onSelected: (id) =>
+              ref.read(settingsProvider.notifier).setSearchProvider(id),
+        ),
+      );
+    }
+
     final content = Padding(
-      padding: settingsRowPadding(context, const EdgeInsets.all(16)),
+      padding: _choiceRowPadding(context, const EdgeInsets.all(16)),
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
           Text(
             context.l10n.optionsPrimaryProvider,
-            style: Theme.of(
-              context,
-            ).textTheme.titleMedium?.copyWith(fontWeight: FontWeight.w500),
+            style: _choiceRowTitle(context),
           ),
           const SizedBox(height: 4),
           Text(
             subtitle,
-            style: Theme.of(context).textTheme.bodyMedium?.copyWith(
-              color: hasNonDefaultProvider
+            style: _choiceRowNote(
+              context,
+              hasNonDefaultProvider
                   ? colorScheme.primary
                   : colorScheme.onSurfaceVariant,
             ),
@@ -389,6 +443,14 @@ class _DefaultSearchTabSelector extends ConsumerWidget {
     };
   }
 
+  static IconData _iconForTab(String tab) => switch (tab) {
+    'track' => Icons.music_note,
+    'artist' => Icons.person,
+    'album' => Icons.album,
+    'playlist' => Icons.queue_music,
+    _ => Icons.grid_view,
+  };
+
   @override
   Widget build(BuildContext context, WidgetRef ref) {
     final settings = ref.watch(settingsProvider);
@@ -411,8 +473,22 @@ class _DefaultSearchTabSelector extends ConsumerWidget {
       );
     }
 
+    if (context.isMornye && !isDesktopPlatform) {
+      return SettingsChoiceItem<String>(
+        icon: Icons.manage_search,
+        title: context.l10n.optionsDefaultSearchTab,
+        description: context.l10n.optionsDefaultSearchTabSubtitle,
+        selected: tabs.contains(current) ? current : tabs.first,
+        choices: [
+          for (final tab in tabs)
+            AppChoice(tab, _iconForTab(tab), _labelForTab(context, tab)),
+        ],
+        onSelected: ref.read(settingsProvider.notifier).setDefaultSearchTab,
+      );
+    }
+
     final content = Padding(
-      padding: settingsRowPadding(
+      padding: _choiceRowPadding(
         context,
         const EdgeInsets.fromLTRB(16, 16, 16, 20),
       ),
@@ -421,15 +497,14 @@ class _DefaultSearchTabSelector extends ConsumerWidget {
         children: [
           Text(
             context.l10n.optionsDefaultSearchTab,
-            style: Theme.of(
-              context,
-            ).textTheme.titleMedium?.copyWith(fontWeight: FontWeight.w500),
+            style: _choiceRowTitle(context),
           ),
           const SizedBox(height: 4),
           Text(
             context.l10n.optionsDefaultSearchTabSubtitle,
-            style: Theme.of(context).textTheme.bodyMedium?.copyWith(
-              color: Theme.of(context).colorScheme.onSurfaceVariant,
+            style: _choiceRowNote(
+              context,
+              Theme.of(context).colorScheme.onSurfaceVariant,
             ),
           ),
           const SizedBox(height: 12),
@@ -437,13 +512,7 @@ class _DefaultSearchTabSelector extends ConsumerWidget {
             children: [
               for (final tab in tabs)
                 SettingsChoiceChip(
-                  icon: switch (tab) {
-                    'track' => Icons.music_note,
-                    'artist' => Icons.person,
-                    'album' => Icons.album,
-                    'playlist' => Icons.queue_music,
-                    _ => Icons.grid_view,
-                  },
+                  icon: _iconForTab(tab),
                   label: _labelForTab(context, tab),
                   isSelected: current == tab,
                   onTap: () => ref

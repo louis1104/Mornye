@@ -2,6 +2,7 @@ import 'dart:io';
 
 import 'package:flutter_test/flutter_test.dart';
 import 'package:sqflite/sqflite.dart';
+import 'package:mornye/models/library_artist_grouping.dart';
 import 'package:mornye/models/library_database_models.dart';
 import 'package:mornye/services/library_queue_store.dart';
 import 'package:mornye/services/library_row_mapper.dart';
@@ -154,6 +155,36 @@ void main() {
   tearDown(() => db.close());
 
   test(
+    'downloaded album artwork uses the opening song even when filtered',
+    () async {
+      await addHistory('z', 'Downloaded', 1, title: 'Second disc');
+      await db.rawUpdate(
+        "UPDATE history_db.history SET disc_number = 2 WHERE id = 'z'",
+      );
+      await db.rawUpdate(
+        "UPDATE history_db.history SET disc_number = NULL WHERE id = 'h1'",
+      );
+      for (final query in [
+        const QueueLibraryDbQuery(combineAlbumSources: true),
+        const QueueLibraryDbQuery(
+          searchQuery: 'Downloaded',
+          combineAlbumSources: true,
+        ),
+        const QueueLibraryDbQuery(
+          source: 'downloaded',
+          metadata: 'missing-replaygain',
+        ),
+      ]) {
+        final albums = (await store.albumPage(query)).rows;
+        final album = albums.singleWhere(
+          (row) => row['album_key'] == 'downloaded|artist',
+        );
+        expect(album['sample_file_path'], '/h1.flac');
+      }
+    },
+  );
+
+  test(
     'a folder scan groups 12 standard and 24 deluxe tracks with their own covers',
     () async {
       const standard = 'Born To Die';
@@ -190,6 +221,68 @@ void main() {
       );
     },
   );
+
+  test('an artist counts their albums and their newest song', () async {
+    // The setup has albums of its own under "Artist".
+    await addLocal('m1', 1, album: 'One', artist: 'Mira');
+    await addLocal('m2', 2, album: 'One', artist: 'Mira');
+    await addHistory('m3', 'Two', 1, artist: 'Mira');
+    await addHistory('m4', '', 1, artist: 'Mira');
+    await db.rawUpdate("UPDATE library SET sort_added = 10 WHERE id = 'm1'");
+    await db.rawUpdate("UPDATE library SET sort_added = 90 WHERE id = 'm2'");
+    await db.rawUpdate(
+      "UPDATE history_db.history SET sort_added = 40 WHERE id IN ('m3', 'm4')",
+    );
+    for (final grouping in LibraryArtistGrouping.values) {
+      final mira = (await store.artistPage(
+        QueueLibraryDbQuery(artistGrouping: grouping),
+      )).singleWhere((row) => row['artist_key'] == 'mira');
+      expect(mira['track_count'], 4, reason: '$grouping');
+      // A song without an album title is in none.
+      expect(mira['album_count'], 2, reason: '$grouping');
+      expect(mira['sort_added'], 90, reason: '$grouping');
+    }
+  });
+
+  test('the system search lists the songs the Library shows, and its stamp '
+      'follows what comes and goes', () async {
+    await addLocal('l3', 3, coverPath: '/covers/l3.jpg');
+    Future<List<Map<String, Object?>>> songs(String source, {String? after}) =>
+        store.systemSearchSongs(source: source, afterId: after, limit: 2);
+    List<Object?> ids(List<Map<String, Object?>> rows) => [
+      for (final row in rows) row['id'],
+    ];
+    expect(ids(await songs('downloaded')), ['h1', 'h2']);
+    expect(ids(await songs('downloaded', after: 'h2')), ['single']);
+    // Not the scanned copy of a download, nor a folder that is away.
+    expect(ids(await songs('local')), ['l1', 'l2']);
+    final last = await songs('local', after: 'l2');
+    expect(last.single, {
+      'source': 'local',
+      'id': 'l3',
+      'track_name': 'Song',
+      'artist_name': 'Artist',
+      'album_name': 'Local',
+      'duration': null,
+      'cover': '/covers/l3.jpg',
+    });
+
+    Future<String> stamp({bool local = true}) =>
+        store.songsStamp(includeLocal: local);
+    final downloads = await stamp(local: false);
+    var before = await stamp();
+    expect(await stamp(), before);
+    await db.delete('library', where: "id = 'l3'");
+    expect(await stamp(), isNot(before));
+    before = await stamp();
+    await db.update('library_sources', {
+      'available': 1,
+    }, where: "id = 'offline'");
+    expect(await stamp(), isNot(before));
+    expect(await stamp(local: false), downloads);
+    await db.delete('history_db.history', where: "id = 'single'");
+    expect(await stamp(local: false), isNot(downloads));
+  });
 
   test(
     'offline originals stay indexed, one row plays locally, removal reveals server',
@@ -343,6 +436,116 @@ void main() {
   );
 
   test(
+    'Songs column sorts use numeric legacy quality and offline stars',
+    () async {
+      await db.execute('''
+      UPDATE history_db.history SET bit_depth = NULL,
+        quality = CASE id WHEN 'h1' THEN '24-bit/96kHz'
+                          WHEN 'h2' THEN '96 kbps' ELSE '320 kbps' END,
+        sample_rate = CASE id WHEN 'h2' THEN 48000 ELSE 44100 END
+    ''');
+      await db.execute('''
+      UPDATE history_db.history SET service = 'Mornye Link',
+        origin_file_path = '/offline/file', spotify_id = 'origin'
+      WHERE id = 'single'
+    ''');
+      final quality = await store.trackPage(
+        const QueueLibraryDbQuery(
+          source: 'downloaded',
+          sortMode: 'quality-asc',
+        ),
+      );
+      expect(_tracks(quality), [
+        'downloaded:h2',
+        'downloaded:single',
+        'downloaded:h1',
+      ]);
+      final stars = await store.trackPage(
+        const QueueLibraryDbQuery(
+          source: 'downloaded',
+          sortMode: 'favorite-asc',
+          favoriteKeysJson: '["local:origin","example-provider:h2"]',
+        ),
+      );
+      expect(_tracks(stars), [
+        'downloaded:h2',
+        'downloaded:single',
+        'downloaded:h1',
+      ]);
+    },
+  );
+
+  test('the order by star finds a loved song by its ISRC or name', () async {
+    await addLocal('named', 3, album: 'Named');
+    Future<String> first(String keys) async => _tracks(
+      await store.trackPage(
+        QueueLibraryDbQuery(
+          source: 'local',
+          sortMode: 'favorite-asc',
+          favoriteKeysJson: keys,
+        ),
+      ),
+    ).first;
+    const names = '["untagged:song|artist|named"]';
+    expect(await first('["untagged:song|artist|other"]'), isNot('local:named'));
+    expect(await first(names), 'local:named');
+    await db.execute(
+      "UPDATE library SET isrc = 'us-abc-12-34567' WHERE id = 'named'",
+    );
+    expect(await first('["isrc:USABC1234567"]'), 'local:named');
+    expect(await first('["tagged:song|artist|named"]'), 'local:named');
+    // Loved with an ISRC of its own, that song is another recording.
+    expect(await first(names), isNot('local:named'));
+  });
+
+  test('Songs column sorts agree across pages and playback', () async {
+    await db.execute('''
+      UPDATE history_db.history SET
+        duration = CASE id WHEN 'h1' THEN 90 WHEN 'h2' THEN 300 END,
+        bit_depth = CASE id WHEN 'h1' THEN 24 WHEN 'h2' THEN 16 END,
+        sample_rate = CASE id WHEN 'h1' THEN 96000 WHEN 'h2' THEN 44100 END,
+        isrc = CASE id WHEN 'h1' THEN ' xx123 ' END
+    ''');
+    await db.execute('''
+      UPDATE library SET
+        duration = CASE id WHEN 'l1' THEN 120 ELSE 45 END,
+        bit_depth = CASE id WHEN 'l1' THEN 24 ELSE 0 END,
+        sample_rate = CASE id WHEN 'l1' THEN 48000 ELSE 0 END,
+        bitrate = CASE id WHEN 'l2' THEN 320 ELSE 0 END
+    ''');
+    for (final (mode, ids) in [
+      ('duration-asc', ['l2', 'h1', 'l1', 'h2', 'single']),
+      ('duration-desc', ['h2', 'l1', 'h1', 'l2', 'single']),
+      ('quality-asc', ['l2', 'h2', 'l1', 'h1', 'single']),
+      ('quality-desc', ['h1', 'l1', 'h2', 'l2', 'single']),
+      ('favorite-asc', ['h1', 'l2', 'h2', 'single', 'l1']),
+      ('favorite-desc', ['h2', 'single', 'l1', 'h1', 'l2']),
+    ]) {
+      QueueLibraryDbQuery query([QueueLibraryDbCursor? cursor]) =>
+          QueueLibraryDbQuery(
+            sortMode: mode,
+            favoriteKeysJson: '["isrc:XX123","local:l2"]',
+            searchQuery: 'Song',
+            limit: 2,
+            cursor: cursor,
+          );
+      final paged = <String>[];
+      QueueLibraryDbCursor? cursor;
+      do {
+        final page = await store.trackPage(query(cursor));
+        paged.addAll(_tracks(page).map((key) => key.split(':').last));
+        cursor = page.nextCursor;
+      } while (cursor != null && paged.length <= ids.length);
+      expect(paged, ids, reason: mode);
+      expect(
+        await store.playbackTracks(query(), (row) => row['id'] as String),
+        ids,
+        reason: mode,
+      );
+    }
+  });
+
+  test(
     'track cursors match offset ordering across source ties for every sort',
     () async {
       for (final sort in [
@@ -360,6 +563,12 @@ void main() {
         'year-desc',
         'genre-asc',
         'genre-desc',
+        'duration-asc',
+        'duration-desc',
+        'quality-asc',
+        'quality-desc',
+        'favorite-asc',
+        'favorite-desc',
       ]) {
         final expected = _tracks(
           await store.trackPage(QueueLibraryDbQuery(sortMode: sort)),
@@ -618,9 +827,11 @@ void main() {
       for (final sample in [
         (filter: 'm4a', format: 'MP4', extension: 'MP4'),
         (filter: 'aac', format: 'mp4a', extension: 'AAC'),
+        (filter: 'aac', format: 'adts', extension: 'ADTS'),
         (filter: 'alac', format: 'alac', extension: 'ALAC'),
         (filter: 'opus', format: 'opus', extension: 'OPUS'),
         (filter: 'ogg', format: 'vorbis', extension: 'OGG'),
+        (filter: 'ogg', format: 'oga', extension: 'OGA'),
         (filter: 'wav', format: 'wave', extension: 'WAVE'),
         (filter: 'aiff', format: 'aifc', extension: 'AIF'),
         (filter: 'ape', format: 'ape', extension: 'APE'),
@@ -629,6 +840,7 @@ void main() {
         (filter: 'dff', format: 'dff', extension: 'DFF'),
         (filter: 'mpc', format: 'musepack', extension: 'MPC'),
         (filter: 'eac3', format: 'ec-3', extension: 'EAC3'),
+        (filter: 'eac3', format: 'ec3', extension: 'EC3'),
         (filter: 'ac3', format: 'ac_3', extension: 'AC3'),
         (filter: 'ac4', format: 'ac-4', extension: 'AC4'),
       ]) {
