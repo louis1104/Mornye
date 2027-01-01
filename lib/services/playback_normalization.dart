@@ -82,7 +82,8 @@ class PlaybackNormalizationCache {
       );
       // The album's gain when asked for and tagged, else the track's, and
       // the other when that one is missing; the peak comes from the same tags.
-      final fromAlbum = gains != null &&
+      final fromAlbum =
+          gains != null &&
           (preferAlbumGain ? gains.album != null : gains.track == null);
       gain = gains == null ? null : (fromAlbum ? gains.album : gains.track);
       peak = gains == null
