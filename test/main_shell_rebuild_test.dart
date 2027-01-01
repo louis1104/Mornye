@@ -632,23 +632,25 @@ void main() {
         songs: 3,
         reads: reads,
       );
-      await settle(tester);
-      // PROBE (scratch): who keeps the frames coming.
-      debugPrint(
-        'PROBE transient='
-        '${WidgetsBinding.instance.transientCallbackCount}',
-      );
-      void visit(Element element) {
-        if (element is StatefulElement) {
-          final text = element.state.toString();
-          if (text.contains('ticker') && !text.contains('inactive')) {
-            debugPrint('PROBE ${element.widget.runtimeType}: $text');
+      for (var second = 0; second < 6; second++) {
+        await tester.pump(const Duration(seconds: 1));
+        debugPrint(
+          'PROBE t=$second transient='
+          '${WidgetsBinding.instance.transientCallbackCount}',
+        );
+        if (WidgetsBinding.instance.transientCallbackCount > 0 &&
+            (second == 1 || second == 4)) {
+          try {
+            WidgetsBinding.instance.debugAssertNoTransientCallbacks('probe');
+          } on Object catch (error) {
+            final text = error.toString();
+            debugPrint(
+              'PROBE ${text.substring(0, text.length > 2500 ? 2500 : text.length)}',
+            );
           }
         }
-        element.visitChildren(visit);
       }
-
-      tester.binding.rootElement!.visitChildren(visit);
+      await settle(tester);
       expect(tab, findsOneWidget);
       expect(pills, findsWidgets);
       expect(find.byType(ToolButtonGroup, skipOffstage: false), findsOneWidget);

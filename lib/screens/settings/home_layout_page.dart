@@ -111,7 +111,14 @@ class HomeLayoutPage extends ConsumerWidget {
       radio: radio,
     );
     final computer = home.keepsShortcuts;
-    final shelves = ref.watch(extensionFeedShelvesProvider);
+    // Which shelves there are, not the shelves: these are made again by every
+    // change of the layout, and the rows of Listen should not follow.
+    ref.watch(
+      extensionFeedShelvesProvider.select(
+        (shelves) => [for (final shelf in shelves) shelf.slotName].join(','),
+      ),
+    );
+    final shelves = ref.read(extensionFeedShelvesProvider);
     final extensionNames = {
       for (final extension in ref.watch(homeFeedExtensionsProvider))
         extension.id: extension.displayName,
