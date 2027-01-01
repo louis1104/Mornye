@@ -1,3 +1,19 @@
 # Test files the Fork subset workflow runs, one path per line.
-test/main_shell_rebuild_test.dart
+test/appearance_settings_test.dart
+test/artist_page_states_test.dart
+test/download_menu_flow_test.dart
+test/home_covers_test.dart
+test/home_page_fold_test.dart
+test/home_pins_test.dart
 test/home_recommended_test.dart
+test/home_search_tabs_test.dart
+test/home_stage_songs_test.dart
+test/home_status_test.dart
+test/main_shell_rebuild_test.dart
+test/mornye_desktop_album_page_test.dart
+test/search_sleeves_test.dart
+test/home_layout_test.dart
+test/home_continue_listening_test.dart
+test/home_top_picks_test.dart
+test/desktop_sheet_contents_test.dart
+test/playlist_screen_states_test.dart

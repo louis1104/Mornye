@@ -1,7 +1,7 @@
 import 'dart:async';
 
 import 'package:audio_service/audio_service.dart';
-import 'package:flutter/foundation.dart' show debugPrint, defaultTargetPlatform;
+import 'package:flutter/foundation.dart' show defaultTargetPlatform;
 import 'package:material_ui/material_ui.dart';
 import 'package:flutter/rendering.dart' show RenderParagraph;
 import 'package:flutter/scheduler.dart';
@@ -632,24 +632,6 @@ void main() {
         songs: 3,
         reads: reads,
       );
-      for (var second = 0; second < 6; second++) {
-        await tester.pump(const Duration(seconds: 1));
-        debugPrint(
-          'PROBE t=$second transient='
-          '${WidgetsBinding.instance.transientCallbackCount}',
-        );
-        if (WidgetsBinding.instance.transientCallbackCount > 0 &&
-            (second == 1 || second == 4)) {
-          try {
-            WidgetsBinding.instance.debugAssertNoTransientCallbacks('probe');
-          } on Object catch (error) {
-            final text = error.toString();
-            debugPrint(
-              'PROBE ${text.substring(0, text.length > 2500 ? 2500 : text.length)}',
-            );
-          }
-        }
-      }
       await settle(tester);
       expect(tab, findsOneWidget);
       expect(pills, findsWidgets);
