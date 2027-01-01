@@ -114,7 +114,6 @@ import 'package:mornye/providers/playback_provider.dart';
 import 'package:mornye/providers/played_songs_provider.dart';
 import 'package:mornye/providers/playing_pick_provider.dart';
 import 'package:mornye/providers/playing_playlist_provider.dart';
-import 'package:mornye/providers/preview_player_provider.dart';
 import 'package:mornye/providers/theme_provider.dart';
 import 'package:mornye/providers/audiobook_provider.dart';
 import 'package:mornye/providers/podcast_provider.dart';

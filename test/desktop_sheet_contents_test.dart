@@ -1,6 +1,5 @@
 import 'dart:async';
 
-import 'package:cupertino_ui/cupertino_ui.dart' show CupertinoButton;
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:material_ui/material_ui.dart';
@@ -123,26 +122,6 @@ Future<void> _pump(
   for (var i = 0; i < 20; i++) {
     await tester.pump(const Duration(milliseconds: 50));
   }
-}
-
-/// No filled tonal box may sit behind the sheet's contents. The panel's own
-/// push buttons are the only filled capsules.
-void _expectNoFilledButtons(WidgetTester tester, Finder within) {
-  final pushed = find.descendant(
-    of: find.byType(DesktopPushButton),
-    matching: find.byType(CupertinoButton),
-  );
-  final filled = tester
-      .widgetList<CupertinoButton>(
-        find.descendant(of: within, matching: find.byType(CupertinoButton)),
-      )
-      .where((button) => button.color != null)
-      .where((button) => !tester.widgetList(pushed).contains(button));
-  expect(filled, isEmpty);
-  expect(
-    find.descendant(of: within, matching: find.byType(ExpressiveButton)),
-    findsNothing,
-  );
 }
 
 void main() {

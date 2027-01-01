@@ -220,8 +220,8 @@ class _DownloadChoiceSheetState extends ConsumerState<DownloadChoiceSheet> {
     final summary = source == null
         ? null
         : chosen == null
-        ? l10n.downloadChoiceSummarySaved(source.displayName)
-        : l10n.downloadChoiceSummary(
+        ? l10n.downloadChooseSummarySaved(source.displayName)
+        : l10n.downloadChooseSummary(
             qualityOptionDisplay(context, chosen).label,
             source.displayName,
           );
