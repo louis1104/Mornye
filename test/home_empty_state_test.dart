@@ -1,7 +1,6 @@
 import 'dart:async';
 
 import 'package:audio_service/audio_service.dart' show MediaItem;
-import 'package:flutter/services.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -17,7 +16,6 @@ import 'package:mornye/providers/extension_provider.dart';
 import 'package:mornye/providers/home_context_provider.dart';
 import 'package:mornye/providers/home_recommendations_provider.dart';
 import 'package:mornye/providers/home_top_picks_provider.dart';
-import 'package:mornye/providers/music_articles_provider.dart';
 import 'package:mornye/providers/home_unfinished_provider.dart';
 import 'package:mornye/providers/library_browse_provider.dart';
 import 'package:mornye/providers/library_mixes_provider.dart';
@@ -30,7 +28,6 @@ import 'package:mornye/providers/settings_provider.dart';
 import 'package:mornye/providers/weekly_releases_provider.dart';
 import 'package:mornye/screens/home_first/home_first_view.dart';
 import 'package:mornye/screens/home_tab.dart';
-import 'package:mornye/services/music_articles_service.dart';
 import 'package:mornye/services/shell_navigation_service.dart';
 import 'package:mornye/services/weekly_releases.dart';
 import 'package:mornye/theme/app_theme.dart';
@@ -80,13 +77,9 @@ Widget _home({
   List<String>? reads,
   Future<List<LibraryBrowseEntry>> Function()? libraryAlbums,
   bool player = true,
-  List<MusicArticle> articles = const [],
-  bool offline = false,
-  // A Scaffold is what shows a SnackBar, as the app's own shell does.
-  bool scaffold = false,
+  List<Extension> extensions = const [],
 }) => ProviderScope(
   overrides: [
-    if (offline) homeOfflineProvider.overrideWith((ref) => Stream.value(true)),
     homeLinkDeviceProvider.overrideWith((ref) {
       reads?.add('link');
       return null;
@@ -124,10 +117,6 @@ Widget _home({
       reads?.add('libraryAlbums');
       return libraryAlbums?.call() ?? Future.value(const []);
     }),
-    homeNewAlbumsProvider.overrideWith((ref) async => const []),
-    homeFinishedAlbumsProvider.overrideWith((ref) async => const []),
-    homeFavoriteArtistAlbumsProvider.overrideWith((ref) async => const []),
-    homeAlbumPadProvider.overrideWith((ref) async => const []),
     homeIncompleteAlbumCountProvider.overrideWith((ref) async {
       reads?.add('unfinished');
       return 0;
@@ -137,8 +126,6 @@ Widget _home({
       return 0;
     }),
     homeQuickSongsProvider.overrideWith((ref) async => const []),
-    // No magazine is read from a test.
-    musicArticlesProvider.overrideWith((ref) async => articles),
     podcastInProgressProvider.overrideWith((ref) async => const []),
     podcastLatestProvider.overrideWith((ref) async => const []),
     audiobooksInProgressProvider.overrideWith((ref) async => const []),
@@ -153,18 +140,12 @@ Widget _home({
     theme: mornye ? MornyeTheme.build(Brightness.dark) : AppTheme.dark(),
     localizationsDelegates: AppLocalizations.localizationsDelegates,
     supportedLocales: AppLocalizations.supportedLocales,
-    home: scaffold
-        ? const Scaffold(body: HomeTab(mode: HomeTabMode.browse))
-        : const HomeTab(mode: HomeTabMode.browse),
+    home: const HomeTab(mode: HomeTabMode.browse),
   ),
 );
 
-Future<void> _open(
-  WidgetTester tester,
-  Widget home, {
-  double height = 900,
-}) async {
-  tester.view.physicalSize = Size(400, height);
+Future<void> _open(WidgetTester tester, Widget home) async {
+  tester.view.physicalSize = const Size(400, 900);
   tester.view.devicePixelRatio = 1;
   addTearDown(tester.view.reset);
   await tester.pumpWidget(home);
@@ -313,11 +294,6 @@ void main() {
         tester,
         _home(
           mornye: mornye,
-          // Recommendations are in the Discover half of Home.
-          settings: const AppSettings(
-            homeFeedProvider: AppSettings.homeFeedProviderOff,
-            homeLayout: HomeLayout(mode: HomeMode.discover),
-          ),
           recommended: const [
             Track(
               id: 'one',
@@ -343,200 +319,21 @@ void main() {
       expect(find.text(_title), findsNothing);
       expect(find.text('Example song'), findsOneWidget);
       expect(find.text('Example artist'), findsOneWidget);
-      // Every song offers a preview: one without a link of its own is
-      // looked up in the extensions when pressed.
-      expect(find.byType(PreviewButton), findsNWidgets(2));
-      expect(
-        find.descendant(
-          of: find.byType(PreviewButton),
-          matching: find.byType(AppIconButton),
-        ),
-        findsNWidgets(2),
-      );
+      // Only a song with a preview offers one.
+      if (mornye) {
+        expect(find.byType(PreviewButton), findsNWidgets(2));
+        expect(
+          find.descendant(
+            of: find.byType(PreviewButton),
+            matching: find.byType(AppIconButton),
+          ),
+          findsOneWidget,
+        );
+      } else {
+        expect(find.byType(FeedPreviewMark), findsOneWidget);
+      }
     });
   }
-
-  group('music reading in Discover', () {
-    const discover = AppSettings(
-      homeFeedProvider: AppSettings.homeFeedProviderOff,
-      homeLayout: HomeLayout(mode: HomeMode.discover),
-    );
-    List<MusicArticle> articles(int count) => [
-      for (var i = 0; i < count; i++)
-        MusicArticle(
-          title: 'Article $i',
-          url: 'https://magazine.example/$i',
-          source: 'The Magazine',
-          published: DateTime.utc(2026, 12, 14, 12),
-        ),
-    ];
-
-    for (final mornye in [false, true]) {
-      final style = mornye ? 'Mornye' : 'Material';
-
-      testWidgets('shows two shelves of articles ($style)', (tester) async {
-        await _open(
-          tester,
-          _home(mornye: mornye, settings: discover, articles: articles(24)),
-          height: 1800,
-        );
-        expect(tester.takeException(), isNull);
-
-        expect(find.text('From the music press'), findsOneWidget);
-        expect(find.text('Worth a read'), findsOneWidget);
-        // The first shelf holds ten articles, the second the next ten.
-        expect(find.text('Article 0'), findsOneWidget);
-        expect(find.text('Article 10'), findsOneWidget);
-        expect(find.text('The Magazine · Dec 14'), findsWidgets);
-        expect(find.text('Nothing to discover yet'), findsNothing);
-      });
-
-      testWidgets('shows one shelf when there are few articles ($style)', (
-        tester,
-      ) async {
-        await _open(
-          tester,
-          _home(mornye: mornye, settings: discover, articles: articles(6)),
-        );
-        expect(tester.takeException(), isNull);
-
-        expect(find.text('From the music press'), findsOneWidget);
-        expect(find.text('Worth a read'), findsNothing);
-        expect(find.text('Article 0'), findsOneWidget);
-      });
-
-      testWidgets('shows none for a handful of articles ($style)', (
-        tester,
-      ) async {
-        await _open(
-          tester,
-          _home(mornye: mornye, settings: discover, articles: articles(2)),
-        );
-        expect(tester.takeException(), isNull);
-
-        expect(find.text('From the music press'), findsNothing);
-        expect(find.text('Worth a read'), findsNothing);
-        expect(find.text('Nothing to discover yet'), findsOneWidget);
-      });
-
-      testWidgets('shows none without a network ($style)', (tester) async {
-        await _open(
-          tester,
-          _home(
-            mornye: mornye,
-            settings: discover,
-            articles: articles(24),
-            offline: true,
-          ),
-        );
-        expect(tester.takeException(), isNull);
-
-        expect(find.text('From the music press'), findsNothing);
-        expect(find.text('Worth a read'), findsNothing);
-      });
-
-      testWidgets('keeps a shelf the person hid away ($style)', (tester) async {
-        await _open(
-          tester,
-          _home(
-            mornye: mornye,
-            settings: AppSettings(
-              homeFeedProvider: AppSettings.homeFeedProviderOff,
-              homeLayout: const HomeLayout(
-                mode: HomeMode.discover,
-              ).withVisible(HomeSection.articles, false),
-            ),
-            articles: articles(24),
-          ),
-          height: 1800,
-        );
-        expect(tester.takeException(), isNull);
-
-        expect(find.text('From the music press'), findsNothing);
-        expect(find.text('Worth a read'), findsOneWidget);
-        expect(find.text('Article 0'), findsNothing);
-        expect(find.text('Article 10'), findsOneWidget);
-      });
-
-      testWidgets('is not part of Listen ($style)', (tester) async {
-        await _open(
-          tester,
-          _home(
-            mornye: mornye,
-            settings: const AppSettings(
-              homeFeedProvider: AppSettings.homeFeedProviderOff,
-            ),
-            articles: articles(24),
-          ),
-        );
-        expect(tester.takeException(), isNull);
-
-        expect(find.text('From the music press'), findsNothing);
-        expect(find.text('Worth a read'), findsNothing);
-      });
-    }
-
-    testWidgets('opens an article in the browser when it is tapped', (
-      tester,
-    ) async {
-      final launched = <Object?>[];
-      final messenger =
-          TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger;
-      const channel = MethodChannel('plugins.flutter.io/url_launcher');
-      messenger.setMockMethodCallHandler(channel, (call) async {
-        if (call.method == 'launch') {
-          launched.add((call.arguments as Map)['url']);
-        }
-        return true;
-      });
-      addTearDown(() => messenger.setMockMethodCallHandler(channel, null));
-
-      await _open(
-        tester,
-        _home(mornye: false, settings: discover, articles: articles(12)),
-      );
-      await tester.tap(find.text('Article 1'));
-      await tester.pump();
-      await tester.pump(const Duration(milliseconds: 100));
-
-      expect(launched, ['https://magazine.example/1']);
-      expect(find.byType(SnackBar), findsNothing);
-    });
-
-    testWidgets('shows the address when no browser opens it', (tester) async {
-      final messenger =
-          TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger;
-      const channel = MethodChannel('plugins.flutter.io/url_launcher');
-      messenger.setMockMethodCallHandler(channel, (call) async => false);
-      addTearDown(() => messenger.setMockMethodCallHandler(channel, null));
-      final copied = <Object?>[];
-      messenger.setMockMethodCallHandler(SystemChannels.platform, (call) async {
-        if (call.method == 'Clipboard.setData') {
-          copied.add((call.arguments as Map)['text']);
-        }
-        return null;
-      });
-      addTearDown(
-        () => messenger.setMockMethodCallHandler(SystemChannels.platform, null),
-      );
-
-      await _open(
-        tester,
-        _home(
-          mornye: false,
-          settings: discover,
-          articles: articles(12),
-          scaffold: true,
-        ),
-      );
-      await tester.tap(find.text('Article 1'));
-      await tester.pump();
-      await tester.pump(const Duration(milliseconds: 100));
-
-      expect(find.text('https://magazine.example/1'), findsOneWidget);
-      expect(copied, ['https://magazine.example/1']);
-    });
-  });
 
   final added = [
     UnifiedLibraryItem.fromLocalLibrary(

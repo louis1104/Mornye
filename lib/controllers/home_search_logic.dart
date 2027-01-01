@@ -188,60 +188,14 @@ class HomeSearchProviderPolicy {
 
   static const _kinds = {'track', 'artist', 'album', 'playlist'};
 
-  static String? resolveProvider(
-    String? explicitSearchProvider,
-    List<Extension> extensions,
-  ) {
-    final explicit = explicitSearchProvider?.trim();
-    if (explicit != null &&
-        explicit.isNotEmpty &&
-        extensions.any(
-          (extension) =>
-              extension.enabled &&
-              extension.hasCustomSearch &&
-              extension.id == explicit,
-        )) {
-      return explicit;
-    }
-    return defaultExtension(extensions)?.id;
-  }
-
-  /// What a search is run against: [allSourcesSearchId] when it asks every
-  /// source at once, otherwise the extension [resolveProvider] picks.
-  static String? resolveSearchTarget(
-    String? explicitSearchProvider,
-    List<Extension> extensions,
-  ) {
-    if (searchesAllSources(explicitSearchProvider, extensions)) {
-      return allSourcesSearchId;
-    }
-    return resolveProvider(explicitSearchProvider, extensions);
-  }
-
-  static bool hasProvider(
-    String? explicitSearchProvider,
-    List<Extension> extensions,
-  ) {
-    return resolveProvider(explicitSearchProvider, extensions) != null;
-  }
-
-  static String? sanitizeFilter(
-    String? filter,
-    String? currentSearchProvider,
-    List<Extension> extensions,
-  ) {
+  static String? sanitizeFilter(String? filter, Extension? extension) {
     if (filter == null || filter.isEmpty) {
       return null;
     }
 
-    final canonicalFilter = canonicalFilterId(filter);
-    if (currentSearchProvider == null ||
-        currentSearchProvider.isEmpty ||
-        currentSearchProvider == allSourcesSearchId) {
-      return switch (canonicalFilter) {
-        'track' || 'artist' || 'album' || 'playlist' => canonicalFilter,
-        _ => null,
-      };
+    if (extension == null || extension.id.isEmpty) {
+      final kind = canonicalExtensionSearchFilterId(filter);
+      return _kinds.contains(kind) ? kind : null;
     }
 
     return extension.searchBehavior?.filterIdForKind(filter);

@@ -1943,29 +1943,6 @@ class _QueueTabState extends ConsumerState<QueueTab> {
                   else if (_songsToolbarSearch(context) == null)
                     _restsWhilePicking(context, _scrollingSearch),
 
-                if (hasQueueItems &&
-                    !searchingLibrary &&
-                    widget.librarySection == null)
-                  SliverToBoxAdapter(
-                    child: Padding(
-                      padding: EdgeInsets.fromLTRB(
-                        16 + listInset,
-                        12,
-                        16 + listInset,
-                        0,
-                      ),
-                      child: _LibraryDownloadsLink(
-                        count: notCompletedItemIds.length,
-                        onTap: () => pushPage<void>(
-                          context,
-                          (_) => const Scaffold(
-                            body: QueueTab(librarySection: 'downloads'),
-                          ),
-                        ),
-                      ),
-                    ),
-                  ),
-
                 // Playlists can contain online tracks or be empty. Navigation
                 // must stay reachable before any songs are downloaded or scanned.
                 if ((!searchingLibrary || covers) &&
@@ -2037,66 +2014,109 @@ class _QueueTabState extends ConsumerState<QueueTab> {
                       notCompletedItemIds: notCompletedItemIds,
                       listeningStatisticsEnabled: listeningStatisticsEnabled,
                     )
-                  : NotificationListener<ScrollEndNotification>(
-                      onNotification: (notification) {
-                        final metrics = notification.metrics;
-                        if (notification.depth != 0 ||
-                            metrics is! PageMetrics) {
-                          return false;
-                        }
-                        final page = metrics.page?.round();
-                        if (page != null && page != _restingPage) {
-                          setState(() => _restingPage = page);
-                        }
-                        return false;
-                      },
-                      child: PageView.builder(
-                        controller: _filterPageController!,
-                        // On a page of song rows that swipe to queue, the
-                        // tabs alone change pages, so the two sideways
-                        // swipes never compete.
-                        physics:
-                            queueSwipeEnabled(ref) &&
-                                _pageHasSongRows(_restingPage, historyViewMode)
-                            ? const NeverScrollableScrollPhysics()
-                            : const ClampingScrollPhysics(),
-                        onPageChanged: _onFilterPageChanged,
-                        itemCount: _filterModes.length,
-                        itemBuilder: (context, index) {
-                          if (_filterModes[index] == 'artists') {
-                            return _buildArtistsPage(context, colorScheme);
-                          }
-                          if (_filterModes[index] == 'genres') {
-                            return _buildGenresPage(context, colorScheme);
-                          }
-                          if (_filterModes[index] == 'folders') {
-                            return const LibraryDirectoryView(
-                              showHeader: false,
-                            );
-                          }
-                          final filterMode = _modeForPage(index);
-                          final filterData = getFilterData(filterMode);
-                          return _buildFilterContent(
-                            context: context,
-                            colorScheme: colorScheme,
-                            filterMode: filterMode,
-                            historyViewMode: historyViewMode,
-                            // The unfinished downloads have a page of their
-                            // own, linked above the pages, and no longer
-                            // sit on top of the titles.
-                            hasQueueItems: false,
-                            notCompletedItemIds: const <String>[],
-                            listeningStatisticsEnabled:
-                                listeningStatisticsEnabled,
-                            filterData: filterData,
-                            collectionState: collectionState,
-                            hasMoreLibrary: filterMode == historyFilterMode
-                                ? hasMoreLibrary
-                                : false,
-                            isPageLoading: isLibraryPageLoading,
-                            inMemoryHistoryItems: inMemoryHistoryItems,
-                          );
-                        },
+                  : QueueSwipePager(
+                      controller: _filterPageController!,
+                      child: CoverRestack(
+                        key: _restack,
+                        child: SharedAxisPageSwitch(
+                          controller: _filterPageController!,
+                          child: PageView.builder(
+                            controller: _filterPageController!,
+                            physics: const ClampingScrollPhysics(),
+                            onPageChanged: _onFilterPageChanged,
+                            itemCount: _filterModes.length,
+                            itemBuilder: (context, index) {
+                              // These two read their own lists.
+                              if (_filterModes[index] == 'artists') {
+                                return _keep(
+                                  'artists',
+                                  colorScheme,
+                                  () => _buildArtistsPage(context, colorScheme),
+                                );
+                              }
+                              if (_filterModes[index] == 'genres') {
+                                return _keep(
+                                  'genres',
+                                  colorScheme,
+                                  () => _buildGenresPage(context, colorScheme),
+                                );
+                              }
+                              if (_filterModes[index] == 'folders') {
+                                return const LibraryDirectoryView(
+                                  showHeader: false,
+                                );
+                              }
+                              final filterMode = _modeForPage(index);
+                              final page = pageData(filterMode);
+                              // Covers already there do not show that a page
+                              // is being read.
+                              final settled =
+                                  covers &&
+                                  !hasQueueItems &&
+                                  _completionBridge.isEmpty &&
+                                  switch (filterMode) {
+                                    'albums' => page.orderedAlbums.isNotEmpty,
+                                    'playlists' =>
+                                      _searchQuery.isEmpty &&
+                                          collectionState.playlistCount > 0,
+                                    'singles' =>
+                                      page.items.isNotEmpty &&
+                                          queueCounts.singleTrackCount > 0,
+                                    _ =>
+                                      page.items.isNotEmpty &&
+                                          queueCounts.allTrackCount > 0,
+                                  };
+                              // A page swiped in for the first time is read
+                              // once it is chosen.
+                              final loading =
+                                  !settled &&
+                                  (isLibraryPageLoading ||
+                                      filterMode != historyFilterMode &&
+                                          page.isEmpty &&
+                                          hasAnyLibraryItems);
+                              // A lazily built page owns its subscriptions. In
+                              // particular, playlist changes stay on Playlists.
+                              Widget content() => Consumer(
+                                builder: (context, pageRef, _) =>
+                                    _buildFilterContent(
+                                      context: context,
+                                      pageRef: pageRef,
+                                      colorScheme: colorScheme,
+                                      filterMode: filterMode,
+                                      historyViewMode: historyViewMode,
+                                      hasQueueItems: hasQueueItems,
+                                      notCompletedItemIds: notCompletedItemIds,
+                                      listeningStatisticsEnabled:
+                                          listeningStatisticsEnabled,
+                                      page: page,
+                                      counts: queueCounts,
+                                      localLibraryEnabled: localLibraryEnabled,
+                                      collectionState: collectionState,
+                                      isPageLoading: loading,
+                                    ),
+                              );
+                              // The page being left keeps its covers while
+                              // the next one is read.
+                              return !settled
+                                  ? content()
+                                  : _keep(filterMode, (
+                                      page,
+                                      colorScheme,
+                                      historyViewMode,
+                                      _sortMode,
+                                      _libraryQualityLabelMode,
+                                      _filterSource,
+                                      listeningStatisticsEnabled,
+                                      queueCounts.allTrackCount,
+                                      queueCounts.albumCount,
+                                      queueCounts.singleTrackCount,
+                                      localLibraryEnabled,
+                                      collectionState,
+                                      DateUtils.dateOnly(DateTime.now()),
+                                    ), content);
+                            },
+                          ),
+                        ),
                       ),
                     ),
             ),

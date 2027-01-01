@@ -2,8 +2,11 @@ part of 'home_tab.dart';
 
 const _homeShelfLimit = 10;
 
-/// Articles on each of the two shelves of music reading.
-const _homeArticlesPerShelf = 10;
+/// Songs a song shelf reads: more on a Material computer, where ten would
+/// not fill the widest window.
+int _homeSongShelfLimit(Ref ref) =>
+    _homeCoversIn(ref) ? 2 * _homeShelfLimit : _homeShelfLimit;
+
 const _homeShelfCoverSize = 120.0;
 const _homeMixCoverSize = 152.0;
 const _homeDesktopShelfCoverSize = 168.0;
@@ -198,13 +201,12 @@ final homeRecentlyPlayedProvider =
 /// Albums read for the day's picks; a larger Library moves the window daily.
 const _homeAlbumPool = 300;
 
-/// Where the day's window of [pool] albums starts among [albumCount] albums.
+/// Where the day's window starts among [albumCount] albums.
 @visibleForTesting
-int homeLibraryAlbumPoolOffset(
-  int albumCount,
-  String day, {
-  int pool = _homeAlbumPool,
-}) => albumCount <= pool ? 0 : stableTextHash(day) % (albumCount - pool + 1);
+int homeLibraryAlbumPoolOffset(int albumCount, String day) =>
+    albumCount <= _homeAlbumPool
+    ? 0
+    : stableTextHash(day) % (albumCount - _homeAlbumPool + 1);
 
 /// The day's albums from [pool]. Each album has its own place in the day's
 /// order, so a Library change swaps a cover instead of the whole shelf.
@@ -491,10 +493,7 @@ class _HomeSectionsState extends ConsumerState<_HomeSections> {
     final recordsListening =
         showPlayer &&
         ref.watch(settingsProvider.select((s) => s.listeningStatisticsEnabled));
-    final fullLayout = ref.watch(settingsProvider.select((s) => s.homeLayout));
-    final mode = fullLayout.mode;
-    // Each half reads only its own sections, as the other half's are off.
-    final layout = fullLayout.only(mode);
+    final layout = ref.watch(settingsProvider.select((s) => s.homeLayout));
     // Read only while shown: the day's picks are a query of their own.
     final hasQuickSongs =
         showPlayer &&
@@ -601,23 +600,10 @@ class _HomeSectionsState extends ConsumerState<_HomeSections> {
           );
       // What was heard and the mixes built from it belong to the built-in
       // player; with another app playing, Home keeps to the Library.
-      final newAlbums = reads(HomeSection.newAlbums)
-          ? shelf(loads, homeNewAlbumsProvider) ?? const <LibraryBrowseEntry>[]
-          : const <LibraryBrowseEntry>[];
-      final finishedAlbums = showPlayer && reads(HomeSection.finishedAlbums)
-          ? shelf(loads, homeFinishedAlbumsProvider) ??
-                const <LibraryBrowseEntry>[]
-          : const <LibraryBrowseEntry>[];
-      final favoriteAlbums = reads(HomeSection.favoriteArtistAlbums)
-          ? shelf(loads, homeFavoriteArtistAlbumsProvider) ??
-                const <LibraryBrowseEntry>[]
-          : const <LibraryBrowseEntry>[];
-      final padPoints = reads(HomeSection.albumPad)
-          ? shelf(loads, homeAlbumPadProvider) ?? const <HomeAlbumPadPoint>[]
-          : const <HomeAlbumPadPoint>[];
-      final onRepeat = showPlayer && reads(HomeSection.onRepeat)
-          ? shelf(loads, homeOnRepeatProvider) ?? const <HomeRepeatTrack>[]
-          : const <HomeRepeatTrack>[];
+      final readsRepeat = showPlayer && reads(HomeSection.onRepeat);
+      // The Material Home's Top Picks are its mixes section.
+      final picks = refreshed ? HomeSection.mixes : HomeSection.topPicks;
+      final takesPicks = mornye || refreshed && showPlayer;
       final dayAlbums =
           takesPicks && reads(picks) ||
               !recordsListening && reads(HomeSection.onRepeat)
@@ -639,20 +625,11 @@ class _HomeSectionsState extends ConsumerState<_HomeSections> {
           showPlayer && !mornye && !refreshed && reads(HomeSection.mixes);
       final readsReleases =
           reads(HomeSection.newReleases) ||
-              mornye && reads(HomeSection.topPicks)
-          ? shelf(loads, homeNewReleasesProvider) ?? const <WeeklyRelease>[]
-          : const <WeeklyRelease>[];
-      final recommended = reads(HomeSection.recommended)
-          ? shelf(loads, homeRecommendationsProvider) ?? const <Track>[]
-          : const <Track>[];
-      // Music reading comes from the internet and only Discover shows it,
-      // so it is not among the loads Home waits for.
-      final readsArticles =
-          reads(HomeSection.articles) || reads(HomeSection.articlesMore);
-      final articles = readsArticles && !offline
-          ? ref.watch(musicArticlesProvider.select((s) => s.value)) ??
-                const <MusicArticle>[]
-          : const <MusicArticle>[];
+          mornye && reads(HomeSection.topPicks);
+      final hasReleases =
+          readsReleases && hasItems(homeNewReleasesProvider) && !offline;
+      final readsRecommendations = reads(HomeSection.recommended);
+
       // Shown or not, played albums keep the Continue listening card away.
       final readsRecentlyPlayed =
           mornye &&
@@ -1005,51 +982,18 @@ class _HomeSectionsState extends ConsumerState<_HomeSections> {
             shelf: true,
             child: _HomeMixesShelf(inset: inset),
           ),
-        if (newAlbums.isNotEmpty)
-          HomeSection.newAlbums: _HomeSection(
-            title: l10n.homeNewAlbums,
-            inset: inset,
-            shelf: true,
-            child: _HomeLibraryAlbumsShelf(
-              albums: newAlbums,
-              inset: mornye ? inset + 8 : inset,
-            ),
-          ),
-        if (finishedAlbums.isNotEmpty)
-          HomeSection.finishedAlbums: _HomeSection(
-            title: l10n.homeFinishedAlbums,
-            inset: inset,
-            shelf: true,
-            child: _HomeLibraryAlbumsShelf(
-              albums: finishedAlbums,
-              inset: mornye ? inset + 8 : inset,
-            ),
-          ),
-        if (favoriteAlbums.isNotEmpty)
-          HomeSection.favoriteArtistAlbums: _HomeSection(
-            title: l10n.homeFavoriteArtistAlbums,
-            inset: inset,
-            shelf: true,
-            child: _HomeLibraryAlbumsShelf(
-              albums: favoriteAlbums,
-              inset: mornye ? inset + 8 : inset,
-            ),
-          ),
-        if (padPoints.isNotEmpty)
-          HomeSection.albumPad: _HomeSection(
-            title: l10n.homeAlbumPad,
-            inset: inset,
-            child: _HomeAlbumPad(points: padPoints),
-          ),
-        if (recentlyAdded != null && recentlyAdded.items.isNotEmpty)
-          HomeSection.recentlyAdded: _HomeSection(
-            title: l10n.homeRecentlyAdded,
-            inset: inset,
-            shelf: true,
-            child: _HomeRecentlyAddedShelf(
-              items: recentlyAdded.items,
-              trackCount: recentlyAdded.trackCount,
-              inset: mornye ? inset + 8 : inset,
+        if (hasRecentlyAdded ||
+            holds(HomeSection.recentlyAdded, [homeRecentlyAddedProvider]))
+          HomeSection.recentlyAdded: _HomeArrivals(
+            builder: (context, day, onLead) => _HomeSection(
+              title: l10n.homeRecentlyAdded,
+              inset: inset,
+              shelf: true,
+              trailing: refreshed ? day : null,
+              child: _HomeRecentlyAddedShelf(
+                inset: mornye ? inset + 8 : inset,
+                onLead: onLead,
+              ),
             ),
           ),
         if (newEpisodes.isNotEmpty)
@@ -1130,31 +1074,7 @@ class _HomeSectionsState extends ConsumerState<_HomeSections> {
             ),
             child: _HomeNewReleasesShelf(inset: mornye ? inset + 8 : inset),
           ),
-        if (reads(HomeSection.articles) && articles.length >= 3)
-          HomeSection.articles: _HomeSection(
-            title: l10n.homeArticlesPress,
-            inset: inset,
-            shelf: true,
-            child: MusicArticlesShelf(
-              articles: articles.take(_homeArticlesPerShelf).toList(),
-              inset: mornye ? inset + 8 : inset,
-            ),
-          ),
-        if (reads(HomeSection.articlesMore) &&
-            articles.length >= _homeArticlesPerShelf + 3)
-          HomeSection.articlesMore: _HomeSection(
-            title: l10n.homeArticlesMore,
-            inset: inset,
-            shelf: true,
-            child: MusicArticlesShelf(
-              articles: articles
-                  .skip(_homeArticlesPerShelf)
-                  .take(_homeArticlesPerShelf)
-                  .toList(),
-              inset: mornye ? inset + 8 : inset,
-            ),
-          ),
-        if (onRepeat.isNotEmpty)
+        if (readsRepeat && hasItems(homeOnRepeatProvider))
           HomeSection.onRepeat: _HomeSection(
             title: l10n.homeOnRepeat,
             inset: inset,
@@ -1182,22 +1102,6 @@ class _HomeSectionsState extends ConsumerState<_HomeSections> {
             ),
           ),
       };
-    }
-
-    if (mode == HomeMode.discover) {
-      return _homeDiscover(
-        context: context,
-        ref: ref,
-        layout: fullLayout,
-        built: shelves(
-          layout.shows,
-          <ProviderListenable<AsyncValue<Object?>>>{},
-        ),
-        offline: offline,
-        inset: inset,
-        shelfInset: mornye ? inset + 8 : inset,
-        sliverMotion: sliverMotion,
-      );
     }
 
     final shownLoads = <ProviderListenable<AsyncValue<Object?>>>{};
@@ -1391,71 +1295,189 @@ class _HomeSectionsState extends ConsumerState<_HomeSections> {
         const _HomeEditButton(),
       ],
     ];
-    final motion = sliverMotion;
-    if (motion != null) {
-      final first = sections.keys.firstOrNull;
-      // Keep each section's slot while its height animates and its horizontal
-      // scroll offset in PageStorage when it leaves the phone's viewport.
-      return SliverList.list(
-        addSemanticIndexes: false,
-        children: [
-          _HomeTabState._resizeSection(
-            motion,
-            key: const ValueKey('home-mode-switch'),
-            _HomeModeSwitch(inset: inset),
-          ),
-          for (final section in order)
-            _HomeTabState._resizeSection(
-              motion,
-              key: PageStorageKey(section),
-              sections[section] == null
-                  ? const SizedBox.shrink()
-                  : Padding(
-                      padding: EdgeInsets.only(top: section == first ? 8 : 28),
-                      child: sections[section],
-                    ),
-            ),
-          _HomeTabState._resizeSection(
-            motion,
-            key: const ValueKey('home-sections-footer'),
-            notice ??
-                Padding(
-                  padding: EdgeInsets.only(
-                    top: first == null ? 8 : 0,
-                    bottom: 24,
-                  ),
-                  child: Column(
-                    crossAxisAlignment: CrossAxisAlignment.stretch,
-                    children: footer,
-                  ),
-                ),
-          ),
-        ],
+    // Mornye desktop keeps its tighter spacing. The refreshed Material Home
+    // keeps 32 to each heading's text, past its press area.
+    final desktopMornye = mornye && isDesktopPlatform;
+    final slack = refreshed ? _homePhoneHeadingSlack(context) : 0.0;
+    final top = desktopMornye
+        ? 2.0
+        : covers
+        ? _homeCoversTop
+        : refreshed
+        ? math.max(0.0, 8 - slack)
+        : 8.0;
+    final shownKeys = sections.keys.toList();
+    // The section that is the stage, with the last session alone on it where
+    // Top Picks are off.
+    final stageSection = resumesInPicks
+        ? HomeSection.mixes
+        : HomeSection.continueListening;
+    // What a stage that leads the page adds to [top].
+    final stageTop = refreshed && !covers ? _homeStageTop - top : 0.0;
+    double gapBefore(HomeSection section, [HomeSection? under]) {
+      if (desktopMornye) return 23;
+      if (!refreshed) return 28;
+      final at = shownKeys.indexOf(section);
+      final above = under ?? (at > 0 ? shownKeys[at - 1] : null);
+      // Play hangs out of the stage into the gap under it.
+      final hang = above == stageSection ? _homeStageHang : 0;
+      if (covers) return _homeCoversSectionGap - hang;
+      const pills = HomeSection.shortcuts;
+      final gap = section == pills || above == pills
+          ? _homePhonePillsGap
+          : _homePhoneSectionGap;
+      return math.max(
+        0,
+        gap - hang - (_homePhoneHeadless.contains(section) ? 0 : slack),
       );
     }
 
-    // Mornye desktop spaces its sections as the reference app does.
-    final desktopMornye = mornye && isDesktopPlatform;
-    return Column(
-      crossAxisAlignment: CrossAxisAlignment.stretch,
-      children: [
-        _HomeModeSwitch(inset: inset),
-        notice ??
-            Padding(
-              padding: EdgeInsets.only(top: desktopMornye ? 2 : 8, bottom: 24),
-              child: Column(
-                crossAxisAlignment: CrossAxisAlignment.stretch,
-                children: [
-                  for (final (index, section) in sections.values.indexed) ...[
-                    if (index > 0) SizedBox(height: desktopMornye ? 23 : 28),
-                    section,
-                  ],
-                  ...footer,
-                ],
+    final motion = widget.sliverMotion;
+    if (motion != null) {
+      // A stage with only the saved session folds with its gap once anything
+      // loads. Keep its slot in the list even while it is closed.
+      final folds = refreshed && layout.shows(stageSection);
+      final topmost = sections.keys
+          .where((id) => !folds || id != stageSection)
+          .firstOrNull;
+      final stageFirst =
+          folds &&
+          (topmost == null ||
+              order.indexOf(stageSection) < order.indexOf(topmost));
+      // Mount the first Mornye shelves at full height. Once anything is
+      // visible, keep the slots so later arrivals move it smoothly.
+      if (sections.isNotEmpty || footer.isNotEmpty) _hasShownContent = true;
+      // When switching players, Downloads takes its full space immediately.
+      // Its entrance must not push down against the closing card.
+      final slots = refreshed
+          ? order.where(
+              (id) =>
+                  id == stageSection ||
+                  id.availableIn(
+                    mornye: false,
+                    player: showPlayer,
+                    desktop: covers,
+                  ),
+            )
+          : mornye && !_hasShownContent
+          ? const <HomeSection>[]
+          : order;
+      // The sections come in one after another when the first Home leaves.
+      final shownOrder = sections.keys.toList();
+      Widget entering(HomeSection? section, Widget child) => first == null
+          ? child
+          : HomeFirstEntrance(
+              delay: section == HomeSection.shortcuts
+                  ? .3
+                  : section == null
+                  ? .8
+                  : math.min(.36 + .08 * shownOrder.indexOf(section), .8),
+              sideways: section == HomeSection.shortcuts,
+              opensItself:
+                  covers &&
+                  section == stageSection &&
+                  section == shownOrder.first,
+              child: child,
+            );
+      // Keep each section's slot while its height animates and its horizontal
+      // scroll offset in PageStorage when it leaves the viewport.
+      final children = [
+        for (final section in slots)
+          if (folds && section == stageSection)
+            _HomeFold(
+              key: ValueKey(section),
+              padding: EdgeInsets.only(
+                top: stageFirst ? stageTop : gapBefore(section),
+                bottom: stageFirst && topmost != null
+                    ? gapBefore(topmost, section)
+                    : 0,
               ),
+              child: sections[section] == null
+                  ? null
+                  : entering(section, sections[section]!),
+            )
+          else
+            _HomeFold(
+              key: PageStorageKey(section),
+              fadesIn: false,
+              padding: EdgeInsets.only(
+                top: section == topmost ? 0 : gapBefore(section),
+              ),
+              child: sections[section] == null
+                  ? null
+                  : _HomeTabState._resizeSection(
+                      motion,
+                      entering(section, sections[section]!),
+                    ),
             ),
-      ],
-    );
+        _HomeTabState._resizeSection(
+          motion,
+          key: const ValueKey('home-sections-footer'),
+          // The message of an empty Home fades as the first shelves open.
+          AnimatedSwitcher(
+            duration: AppMotion.effects(
+              context,
+              const AppMotionSpec(Duration(milliseconds: 180), Curves.easeOut),
+            ).duration,
+            layoutBuilder: (current, previous) => Stack(
+              alignment: Alignment.topCenter,
+              fit: StackFit.passthrough,
+              children: [...previous, ?current],
+            ),
+            child: KeyedSubtree(
+              key: ValueKey(notice == null && nothingYet == null),
+              child:
+                  notice ??
+                  Padding(
+                    padding: const EdgeInsets.only(bottom: 24),
+                    child: entering(
+                      null,
+                      Column(
+                        crossAxisAlignment: CrossAxisAlignment.stretch,
+                        children: footer,
+                      ),
+                    ),
+                  ),
+            ),
+          ),
+        ),
+      ];
+      // A computer's scrollbar needs the page's real height, which a lazy
+      // list only estimates.
+      final list = covers
+          ? SliverMainAxisGroup(
+              slivers: [
+                for (final child in children)
+                  SliverToBoxAdapter(key: child.key, child: child),
+              ],
+            )
+          : SliverList.list(addSemanticIndexes: false, children: children);
+      return top == 0
+          ? list
+          : SliverPadding(
+              padding: EdgeInsets.only(top: notice == null ? top : 0),
+              sliver: list,
+            );
+    }
+
+    return notice ??
+        Padding(
+          padding: EdgeInsets.only(
+            top: shownKeys.firstOrNull == stageSection ? top + stageTop : top,
+            bottom: 24,
+          ),
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            children: [
+              for (final (index, MapEntry(key: id, value: section))
+                  in sections.entries.indexed) ...[
+                if (index > 0) SizedBox(height: gapBefore(id)),
+                section,
+              ],
+              ...footer,
+            ],
+          ),
+        );
   }
 }
 
@@ -1473,7 +1495,6 @@ const _homeStandingSections = {
   HomeSection.link,
   // Episodes, books and stations are no songs in the Library.
   HomeSection.spokenContinue,
-  // Extension feeds do not depend on the Library either.
   HomeSection.newEpisodes,
   HomeSection.stations,
 };

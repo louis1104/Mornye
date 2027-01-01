@@ -13,14 +13,12 @@ import 'package:mornye/providers/download_queue_provider.dart';
 import 'package:mornye/providers/explore_provider.dart';
 import 'package:mornye/providers/extension_provider.dart';
 import 'package:mornye/providers/library_mixes_provider.dart';
-import 'package:mornye/providers/music_articles_provider.dart';
 import 'package:mornye/providers/music_player_provider.dart';
 import 'package:mornye/providers/recent_access_provider.dart';
 import 'package:mornye/providers/settings_provider.dart';
 import 'package:mornye/providers/weekly_releases_provider.dart';
 import 'package:mornye/screens/home_tab.dart';
 import 'package:mornye/screens/weekly_releases_screen.dart';
-import 'package:mornye/services/music_articles_service.dart';
 import 'package:mornye/services/playable_media.dart';
 import 'package:mornye/services/weekly_releases.dart';
 import 'package:mornye/theme/app_theme.dart';
@@ -42,7 +40,6 @@ const _cover = 'network://nas/Album/cover.jpg';
 Widget _home({
   bool saved = true,
   bool card = true,
-  bool discover = false,
   List<WeeklyRelease> releases = const [],
   _GoneSession? gone,
   MediaItem? playing,
@@ -64,10 +61,6 @@ Widget _home({
           homeFeedProvider: AppSettings.homeFeedProviderOff,
           hasSearchedBefore: true,
           homeContinueListening: card,
-          // New releases are in the Discover half of Home.
-          homeLayout: discover
-              ? const HomeLayout(mode: HomeMode.discover)
-              : const HomeLayout(),
         ),
       ),
     ),
@@ -77,8 +70,6 @@ Widget _home({
     downloadQueueProvider.overrideWith(_Queue.new),
     recentAccessProvider.overrideWith(_Recent.new),
     libraryMixesProvider.overrideWith((ref) async => const []),
-    // No magazine is read from a test.
-    musicArticlesProvider.overrideWith((ref) async => const <MusicArticle>[]),
     playerUiEnabledProvider.overrideWithValue(true),
     currentMediaItemProvider.overrideWithBuild(
       (ref, notifier) => items ?? Stream<MediaItem?>.value(playing),
@@ -114,7 +105,6 @@ Future<void> _open(
   double width = 1280,
   bool saved = true,
   bool card = true,
-  bool discover = false,
   List<WeeklyRelease> releases = const [],
   MediaItem? playing,
   Stream<MediaItem?>? items,
@@ -125,7 +115,13 @@ Future<void> _open(
   debugDesktopPlatformOverride = desktop;
   addTearDown(() => debugDesktopPlatformOverride = null);
   await tester.pumpWidget(
-    _home(saved: saved, card: card, discover: discover, releases: releases),
+    _home(
+      saved: saved,
+      card: card,
+      releases: releases,
+      playing: playing,
+      items: items,
+    ),
   );
   await tester.pump();
   await tester.pump();
@@ -689,7 +685,6 @@ void main() {
       tester,
       desktop: false,
       width: 400,
-      discover: true,
       releases: [
         WeeklyRelease(
           id: 'release-1',

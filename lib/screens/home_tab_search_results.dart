@@ -1063,14 +1063,10 @@ extension _HomeTabSearchResultsUI on _HomeTabState {
   }
 
   String _getSearchHint() {
-    final settings = ref.read(settingsProvider);
-    final extState = ref.read(extensionProvider);
-    final searchProvider = HomeSearchProviderPolicy.resolveSearchTarget(
-      settings.searchProvider,
-      extState.extensions,
-    );
-
-    if (!extState.isInitialized) {
+    final extension = ref.read(_searchExtensionProvider);
+    if (!ref.read(extensionProvider).isInitialized ||
+        extension == null ||
+        extension.id.isEmpty) {
       return context.l10n.homeSearchHintDefault;
     }
     return extension.searchBehavior?.placeholder ??

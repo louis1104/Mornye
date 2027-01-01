@@ -77,12 +77,8 @@ import 'package:mornye/providers/app_crash_provider.dart';
 import 'package:mornye/providers/extension_provider.dart';
 import 'package:mornye/providers/recent_access_provider.dart';
 import 'package:mornye/providers/explore_provider.dart';
-import 'package:mornye/providers/extension_feeds_provider.dart';
-import 'package:mornye/providers/preview_player_provider.dart';
 import 'package:mornye/providers/home_context_provider.dart';
-import 'package:mornye/providers/music_articles_provider.dart';
-import 'package:mornye/services/music_articles_service.dart';
-import 'package:mornye/widgets/music_articles_shelf.dart';
+import 'package:mornye/providers/home_first_provider.dart';
 import 'package:mornye/providers/home_recommendations_provider.dart';
 import 'package:mornye/providers/home_status_provider.dart';
 import 'package:mornye/providers/home_top_picks_provider.dart';
@@ -134,7 +130,6 @@ import 'package:mornye/screens/radio/radio_screen.dart';
 import 'package:mornye/screens/radio_tab.dart';
 import 'package:mornye/models/unified_library_item.dart';
 import 'package:mornye/models/home_layout.dart';
-import 'package:mornye/services/platform_bridge.dart';
 import 'package:mornye/models/home_shortcut.dart';
 import 'package:mornye/models/theme_settings.dart' show AppThemeStyle;
 import 'package:mornye/screens/audiobooks/audiobooks_screen.dart';
@@ -200,8 +195,6 @@ import 'package:mornye/services/shell_navigation_service.dart';
 import 'package:mornye/utils/adaptive_layout.dart';
 import 'package:mornye/utils/arrival_day.dart';
 import 'package:mornye/utils/desktop_platform.dart';
-import 'package:mornye/utils/genre_taxonomy.dart' show canonicalGenre;
-import 'package:mornye/utils/name_fold.dart' show foldForMatch;
 import 'package:mornye/utils/nav_bar_inset.dart';
 import 'package:mornye/utils/page_choices.dart';
 import 'package:mornye/utils/spoken_time_left.dart';
@@ -310,14 +303,14 @@ import 'package:mornye/widgets/tv/tv_stage.dart';
 
 export 'package:mornye/screens/extension_collection_screens.dart';
 
-part 'home_tab_albums.dart';
 part 'home_tab_context.dart';
 part 'home_tab_covers.dart';
 part 'home_tab_desktop.dart';
 part 'home_tab_edit.dart';
 part 'home_tab_helpers.dart';
 part 'home_tab_explore.dart';
-part 'home_tab_feeds.dart';
+part 'home_tab_feed.dart';
+part 'home_tab_first.dart';
 part 'home_tab_recent.dart';
 part 'home_tab_import.dart';
 part 'home_tab_intro.dart';
@@ -694,54 +687,6 @@ class _HomeTabState extends ConsumerState<HomeTab>
     return map;
   }
 
-  List<SearchFilter> _resolveSearchFilters(
-    BuildContext context,
-    String? currentSearchProvider,
-    List<Extension> extensions,
-  ) {
-    final resolvedSearchProvider = HomeSearchProviderPolicy.resolveSearchTarget(
-      currentSearchProvider,
-      extensions,
-    );
-    final isUsingExtensionSearch =
-        resolvedSearchProvider != null &&
-        resolvedSearchProvider.isNotEmpty &&
-        extensions.any((e) => e.id == resolvedSearchProvider && e.enabled);
-
-    if (isUsingExtensionSearch) {
-      final currentSearchExtension = extensions
-          .where((e) => e.id == resolvedSearchProvider && e.enabled)
-          .firstOrNull;
-      final filters = currentSearchExtension?.searchBehavior?.filters;
-      if (filters != null && filters.isNotEmpty) {
-        return filters;
-      }
-    }
-
-    return [
-      SearchFilter(
-        id: 'track',
-        label: context.l10n.searchTracks,
-        icon: 'music',
-      ),
-      SearchFilter(
-        id: 'artist',
-        label: context.l10n.searchArtists,
-        icon: 'artist',
-      ),
-      SearchFilter(
-        id: 'album',
-        label: context.l10n.searchAlbums,
-        icon: 'album',
-      ),
-      SearchFilter(
-        id: 'playlist',
-        label: context.l10n.searchPlaylists,
-        icon: 'playlist',
-      ),
-    ];
-  }
-
   HomeSearchResultBuckets _getSearchResultBuckets(List<Track> tracks) {
     if (!identical(tracks, _searchBucketsSourceTracks)) {
       _searchBucketsCache = bucketHomeSearchResults(tracks);
@@ -838,19 +783,7 @@ class _HomeTabState extends ConsumerState<HomeTab>
   bool _isLiveSearchEnabled() {
     final extState = ref.read(extensionProvider);
     if (!extState.isInitialized && extState.error == null) return true;
-
-    final searchProvider = HomeSearchProviderPolicy.resolveSearchTarget(
-      settings.searchProvider,
-      extState.extensions,
-    );
-
-    if (searchProvider == null || searchProvider.isEmpty) return false;
-    if (searchProvider == allSourcesSearchId) return true;
-
-    final extension = extState.extensions
-        .where((e) => e.id == searchProvider && e.enabled)
-        .firstOrNull;
-    return extension != null;
+    return ref.read(_searchExtensionProvider)?.id.isNotEmpty ?? false;
   }
 
   void _onSearchChanged() {
@@ -923,9 +856,12 @@ class _HomeTabState extends ConsumerState<HomeTab>
     if (!mounted || generation != _searchGeneration) return;
 
     final settings = ref.read(settingsProvider);
-    final searchProvider = HomeSearchProviderPolicy.resolveSearchTarget(
-      settings.searchProvider,
-      extState.extensions,
+    final extension = ref.read(_searchExtensionProvider);
+    final searchProvider = extension?.id;
+    final selectedFilter = HomeSearchProviderPolicy.requestFilter(
+      filterOverride ?? ref.read(trackProvider).selectedSearchFilter,
+      settings.defaultSearchTab,
+      extension,
     );
 
     final searchKey =
@@ -944,20 +880,7 @@ class _HomeTabState extends ConsumerState<HomeTab>
     _searchSortOption = HomeSearchSortOption.defaultOrder;
     ref.read(trackProvider.notifier).setSearchText(query.trim().isNotEmpty);
 
-    final isExtensionEnabled =
-        searchProvider != null &&
-        searchProvider.isNotEmpty &&
-        extState.extensions.any((e) => e.id == searchProvider && e.enabled);
-
-    if (searchProvider == allSourcesSearchId) {
-      await ref
-          .read(trackProvider.notifier)
-          .searchAllSources(query, selectedFilter: selectedFilter);
-    } else if (isExtensionEnabled) {
-      Map<String, dynamic>? options;
-      if (selectedFilter != null) {
-        options = {'filter': selectedFilter};
-      }
+    if (searchProvider != null && searchProvider.isNotEmpty) {
       await ref
           .read(trackProvider.notifier)
           .customSearch(
@@ -1581,18 +1504,8 @@ class _HomeTabState extends ConsumerState<HomeTab>
   }
 
   /// Centers the search field with the scope control at the trailing edge.
-  Widget _buildDesktopSearchToolbarSliver() {
-    final extensions = ref.watch(extensionProvider.select((s) => s.extensions));
-    final providerId = HomeSearchProviderPolicy.resolveSearchTarget(
-      ref.watch(settingsProvider.select((s) => s.searchProvider)),
-      extensions,
-    );
-    final online =
-        extensions
-            .where((e) => e.id == providerId && e.enabled)
-            .firstOrNull
-            ?.displayName ??
-        context.l10n.librarySourceOnline;
+  List<Widget> _buildDesktopSearchToolbarSlivers(Extension? extension) {
+    final online = extension?.displayName ?? context.l10n.librarySourceOnline;
     // Equal segments, each hugging the longer label.
     final labelStyle = Theme.of(
       context,

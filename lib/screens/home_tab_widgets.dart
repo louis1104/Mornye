@@ -174,34 +174,13 @@ class _SearchProviderDropdown extends ConsumerWidget {
       );
     }
 
-    final resolvedCurrentProvider =
-        rawCurrentProvider != null &&
-            rawCurrentProvider.isNotEmpty &&
-            searchProviders.any((e) => e.id == rawCurrentProvider)
-        ? rawCurrentProvider
-        : HomeSearchProviderPolicy.defaultExtension(searchProviders)?.id;
-    final currentProvider =
-        resolvedCurrentProvider != null && resolvedCurrentProvider.isNotEmpty
-        ? resolvedCurrentProvider
-        : null;
+    final currentExt = resolveSearchExtension(
+      searchProviders,
+      rawCurrentProvider,
+    );
+    final automatic = currentExt?.id != rawCurrentProvider;
 
-    // With several sources, searching them all at once is the default.
-    final canMerge = mergeableSearchExtensions(extensions).length >= 2;
-    final searchesEverySource =
-        canMerge && searchesAllSources(rawCurrentProvider, extensions);
-
-    Extension? currentExt;
-    if (!searchesEverySource &&
-        currentProvider != null &&
-        currentProvider.isNotEmpty) {
-      currentExt = searchProviders
-          .where((e) => e.id == currentProvider)
-          .firstOrNull;
-    }
-
-    IconData displayIcon = searchesEverySource
-        ? Icons.travel_explore
-        : Icons.search;
+    IconData displayIcon = Icons.search;
     String? iconPath;
     if (currentExt != null) {
       iconPath = currentExt.iconPath;
@@ -291,18 +270,18 @@ class _SearchProviderDropdown extends ConsumerWidget {
           onProviderChanged?.call();
         },
         items: [
-          if (canMerge)
-            AppMenuItem(
-              value: allSourcesSearchId,
-              label: context.l10n.searchAllSources,
-              selected: searchesEverySource,
-              leading: const Icon(Icons.travel_explore, size: 20),
-            ),
+          AppMenuItem(
+            value: '',
+            label:
+                '${context.l10n.extensionsHomeFeedAuto} (${resolveSearchExtension(searchProviders)!.displayName})',
+            selected: automatic,
+            leading: const Icon(Icons.auto_awesome, size: 20),
+          ),
           for (final ext in searchProviders)
             AppMenuItem(
               value: ext.id,
               label: ext.displayName,
-              selected: !searchesEverySource && currentProvider == ext.id,
+              selected: !automatic && currentExt?.id == ext.id,
               leading: ext.iconPath != null && ext.iconPath!.isNotEmpty
                   ? ClipRRect(
                       borderRadius: BorderRadius.circular(4),

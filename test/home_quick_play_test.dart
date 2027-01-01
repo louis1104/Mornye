@@ -324,13 +324,115 @@ void main() {
   });
 
   group('Home', () {
-    testWidgets(
-      'phone shelves build near the viewport and restore their scroll',
-      // Recommended for you and New releases moved to the Discover half of
-      // Home, so one list no longer holds the four shelves this test scrolls
-      // through. It needs a Discover version.
-      skip: true,
-      (tester) async {
+    for (final mornye in [false, true]) {
+      final style = mornye ? 'Mornye' : 'Material';
+      testWidgets('$style keeps a scrolled-away card only while resuming', (
+        tester,
+      ) async {
+        final controller = _PendingPlayer();
+        await _open(
+          tester,
+          ProviderScope(
+            overrides: [
+              musicPlayerControllerProvider.overrideWithValue(controller),
+              homeRecommendationsProvider.overrideWith(
+                (ref) async => [for (final song in _nine) song.toTrack()],
+              ),
+            ],
+            child: _home,
+          ),
+          mornye: mornye,
+          height: 440,
+        );
+        final container = ProviderScope.containerOf(
+          tester.element(find.byType(HomeTab)),
+        );
+        final before = container.read(playbackResumeProvider.future);
+        await tester.tap(findByTooltip('Play').first);
+        await tester.pump();
+        expect(controller.requests, 1);
+        final saved = tester.element(find.text('Saved song'));
+        final vertical = await _scrollToEnd(tester, saved);
+        expect(saved.mounted, isTrue);
+        controller.result.complete(true);
+        await _settle(tester);
+        expect(
+          container.read(playbackResumeProvider.future),
+          isNot(same(before)),
+        );
+        expect(saved.mounted, isFalse);
+        vertical.jumpTo(0);
+        await _settle(tester);
+        expect(find.text('Saved song'), findsOneWidget);
+        expect(tester.takeException(), isNull);
+      });
+    }
+
+    for (final shuffle in [false, true]) {
+      final action = shuffle ? 'Shuffle library' : 'Quick 1';
+      testWidgets('$action reports failure after its row scrolls away', (
+        tester,
+      ) async {
+        final player = _PendingPlayer();
+        final play = Completer<void>();
+        await _open(
+          tester,
+          ProviderScope(
+            overrides: [
+              musicPlayerControllerProvider.overrideWithValue(player),
+              playbackProvider.overrideWith(
+                () => LibraryPlaybackRecorder(pending: play.future),
+              ),
+              homeRecommendationsProvider.overrideWith(
+                (ref) async => [_song('Suggestion').toTrack()],
+              ),
+              homeNewReleasesProvider.overrideWith(
+                (ref) => Stream.value([
+                  WeeklyRelease(
+                    id: 'release',
+                    name: 'Release',
+                    artist: 'Artist',
+                    providerId: 'example',
+                    date: DateTime(2026, 11),
+                  ),
+                ]),
+              ),
+            ],
+            child: _home,
+          ),
+          saved: false,
+          height: 440,
+        );
+        final tile = tester.element(find.text(action));
+        await tester.tap(find.text(action));
+        // The ripple keeps its row until it has gone.
+        await _settle(tester);
+        await _scrollToEnd(tester, tile);
+        expect(tile.mounted, isFalse);
+        if (shuffle) {
+          player.result.complete(false);
+        } else {
+          play.completeError(StateError('File missing'));
+        }
+        await _settle(tester);
+        expect(
+          find.textContaining(
+            shuffle ? 'Your library is empty' : 'Cannot open file',
+          ),
+          findsOneWidget,
+        );
+      });
+    }
+
+    for (final (device, width, mornye) in [
+      ('phone', 393.0, true),
+      ('tablet', 960.0, true),
+      ('Material phone', 393.0, false),
+      ('Material tablet', 960.0, false),
+    ]) {
+      testWidgets('$device builds nearby shelves and restores their scroll', (
+        tester,
+      ) async {
         final firstSections = [
           HomeSection.recentlyAdded,
           HomeSection.quickPlay,
