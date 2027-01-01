@@ -344,8 +344,16 @@ final _searchExtensionProvider = Provider.autoDispose<Extension?>((ref) {
   final extensions = ref.watch(extensionProvider.select((s) => s.extensions));
   final chosen = ref.watch(settingsProvider.select((s) => s.searchProvider));
   // Asking every source at once is no single extension's search.
-  if (searchesAllSources(chosen, extensions)) return null;
+  if (ref.watch(_searchesAllSourcesProvider)) return null;
   return resolveSearchExtension(extensions, chosen);
+});
+
+// Whether a search asks every source at once. Typing reads the answer, not the
+// list of extensions, which changes far less often.
+final _searchesAllSourcesProvider = Provider.autoDispose<bool>((ref) {
+  final extensions = ref.watch(extensionProvider.select((s) => s.extensions));
+  final chosen = ref.watch(settingsProvider.select((s) => s.searchProvider));
+  return searchesAllSources(chosen, extensions);
 });
 
 // The toolbar and wide results agree on the active filter. Show the
@@ -793,12 +801,7 @@ class _HomeTabState extends ConsumerState<HomeTab>
   bool _isLiveSearchEnabled() {
     final extState = ref.read(extensionProvider);
     if (!extState.isInitialized && extState.error == null) return true;
-    if (searchesAllSources(
-      ref.read(settingsProvider).searchProvider,
-      extState.extensions,
-    )) {
-      return true;
-    }
+    if (ref.read(_searchesAllSourcesProvider)) return true;
     return ref.read(_searchExtensionProvider)?.id.isNotEmpty ?? false;
   }
 

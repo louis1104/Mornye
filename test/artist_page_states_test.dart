@@ -302,6 +302,8 @@ void main() {
     await tester.tap(all);
     await tester.pumpAndSettle();
     await tester.tap(full);
+    await tester.pumpAndSettle();
+    await tester.tap(find.byKey(const ValueKey('download-choice-button')));
     await turnPage(tester);
     expect(find.text('Cancel').hitTestable(), findsOneWidget);
     expect(openSurfaces(), 1);

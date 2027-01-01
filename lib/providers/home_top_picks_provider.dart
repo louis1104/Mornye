@@ -133,8 +133,8 @@ final homeTopPicksProvider = FutureProvider<List<ExploreItem>>((ref) async {
   final extensionId = ref.watch(homeTopPicksExtensionProvider);
   if (extensionId == null) return const [];
   ref.watch(homeTodayProvider);
+  final day = homeTopPicksSlot(ref.read(homeStatusClockProvider)());
   final prefs = await SharedPreferences.getInstance();
-  final day = homeTopPicksSlot(DateTime.now());
   final cached = _decode(prefs.getString(_cacheKey));
   final usable = cached?.extensionId == extensionId ? cached : null;
   if (usable != null && usable.day == day) return usable.items;

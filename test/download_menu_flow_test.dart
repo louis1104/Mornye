@@ -65,6 +65,7 @@ Extension _source(String name) =>
     shelfCopy(
       shelfOffer(name, ['download'], installed: '1.4.0'),
       download: true,
+      health: true,
     ).copyWith(
       qualityOptions: const [
         QualityOption(id: 'full', label: 'Full'),
@@ -119,8 +120,11 @@ void main() {
     SharedPreferences.setMockInitialValues({});
   });
 
-  Finder line(String id) =>
-      find.byKey(ValueKey('download-from-$id')).hitTestable();
+  Finder quality(String id) =>
+      find.byKey(ValueKey('quality-$id')).hitTestable();
+  Finder source(String id) =>
+      find.byKey(ValueKey('source-$id')).hitTestable();
+  final download = find.byKey(const ValueKey('download-choice-button'));
 
   for (final form in MenuForm.values) {
     testWidgets('a song asks where from on a page of its menu (${form.name})', (
@@ -142,7 +146,8 @@ void main() {
         ],
         choose: 'Get it',
       );
-      expect(find.text('Download From'), findsOneWidget);
+      expect(find.text('Where from'), findsOneWidget);
+      expect(find.text('How good'), findsOneWidget);
       expect(openSurfaces(), 1);
 
       await tester.tap(backButton());
@@ -152,9 +157,14 @@ void main() {
 
       await tester.tap(find.text('Get it').hitTestable());
       await tester.pumpAndSettle();
-      await tester.tap(find.text('Second').hitTestable());
+      await tester.tap(source('second'));
       await tester.pumpAndSettle();
-      await tester.tap(line('small'));
+      await tester.tap(quality('small'));
+      await tester.pumpAndSettle();
+      // Nothing downloads before the button says so.
+      expect(queue.added, isEmpty);
+      expect(find.text('You get Small from Second.'), findsOneWidget);
+      await tester.tap(download);
       await tester.pumpAndSettle();
       expect(openSurfaces(), 0);
       expect(queue.added, [('Low Tide', 'second', 'small')]);
@@ -182,14 +192,14 @@ void main() {
         ],
         choose: 'Get it',
       );
-      final note = find.text('Second is not answering');
-      expect(note, findsNothing);
-      await tester.tap(find.text('Second').hitTestable());
-      await tester.pumpAndSettle();
-      expect(note, findsOneWidget);
-      await tester.tap(find.text('First').hitTestable());
-      await tester.pumpAndSettle();
-      expect(note, findsNothing);
+      // Each source says in words whether it answers, beside its name.
+      final second = find.descendant(
+        of: find.byKey(const ValueKey('source-second')),
+        matching: find.text('Service offline'),
+      );
+      expect(second, findsOneWidget);
+      expect(find.text('Service offline'), findsOneWidget);
+      expect(find.text('Service status unknown'), findsOneWidget);
     });
 
     testWidgets('missing songs are found, then asked about, in one sheet '
@@ -212,7 +222,7 @@ void main() {
       final get = find.text('Download 2 songs').hitTestable();
       await tester.tap(get);
       await tester.pumpAndSettle();
-      expect(find.text('Download From'), findsOneWidget);
+      expect(find.text('Where from'), findsOneWidget);
       expect(openSurfaces(), 1);
 
       // Back is what was found, and Back again is the menu.
@@ -228,7 +238,9 @@ void main() {
       await tester.pumpAndSettle();
       await tester.tap(get);
       await tester.pumpAndSettle();
-      await tester.tap(line('full'));
+      await tester.tap(quality('full'));
+      await tester.pumpAndSettle();
+      await tester.tap(download);
       await tester.pumpAndSettle();
       expect(openSurfaces(), 0);
       expect(queue.added, [('Low Tide, Ebb', 'first', 'full')]);
@@ -236,7 +248,7 @@ void main() {
     });
   }
 
-  testWidgets('one extension names itself over its qualities', (tester) async {
+  testWidgets('one extension is the answer to where from', (tester) async {
     await openMenuFlow(
       tester,
       overrides: overrides(sources: ['First']),
@@ -251,7 +263,8 @@ void main() {
       ],
       choose: 'Get it',
     );
-    expect(find.text('Download from First'), findsOneWidget);
+    expect(find.byKey(const ValueKey('source-first')), findsOneWidget);
+    expect(find.text('You get Full from First.'), findsOneWidget);
   });
 
   testWidgets('without a question the menu closes and the song is queued', (

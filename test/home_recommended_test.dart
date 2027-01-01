@@ -5,6 +5,7 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:mornye/l10n/app_localizations.dart';
 import 'package:mornye/models/download_item.dart';
+import 'package:mornye/models/home_layout.dart';
 import 'package:mornye/models/settings.dart';
 import 'package:mornye/models/track.dart';
 import 'package:mornye/models/unified_library_item.dart';
@@ -241,6 +242,8 @@ Future<_Home> _open(
               homeFeedProvider: AppSettings.homeFeedProviderOff,
               defaultService: 'example-a',
               askQualityBeforeDownload: false,
+              // The Recommended shelf is on the Discover half.
+              homeLayout: HomeLayout(mode: HomeMode.discover),
             ),
           ),
         ),
