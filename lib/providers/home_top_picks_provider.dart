@@ -139,9 +139,16 @@ final homeTopPicksExtensionProvider = Provider<String?>((ref) {
   final homeFeed = ref.watch(
     settingsProvider.select((settings) => settings.homeFeedProvider),
   );
+  // A feed turned off in Edit Home stays out of Top Picks as well.
+  final layout = ref.watch(settingsProvider.select((s) => s.homeLayout));
   final available = ref
       .watch(extensionProvider.select((state) => state.extensions))
-      .where((extension) => extension.enabled && extension.hasHomeFeed);
+      .where(
+        (extension) =>
+            extension.enabled &&
+            extension.hasHomeFeed &&
+            layout.showsFeed(extension.id),
+      );
   return pickTopPicksExtension([
     for (final extension in available) extension.id,
   ], homeFeed);
