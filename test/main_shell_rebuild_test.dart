@@ -1,7 +1,7 @@
 import 'dart:async';
 
 import 'package:audio_service/audio_service.dart';
-import 'package:flutter/foundation.dart' show defaultTargetPlatform;
+import 'package:flutter/foundation.dart' show debugPrint, defaultTargetPlatform;
 import 'package:material_ui/material_ui.dart';
 import 'package:flutter/rendering.dart' show RenderParagraph;
 import 'package:flutter/scheduler.dart';
@@ -633,6 +633,22 @@ void main() {
         reads: reads,
       );
       await settle(tester);
+      // PROBE (scratch): who keeps the frames coming.
+      debugPrint(
+        'PROBE transient='
+        '${WidgetsBinding.instance.transientCallbackCount}',
+      );
+      void visit(Element element) {
+        if (element is StatefulElement) {
+          final text = element.state.toString();
+          if (text.contains('ticker') && !text.contains('inactive')) {
+            debugPrint('PROBE ${element.widget.runtimeType}: $text');
+          }
+        }
+        element.visitChildren(visit);
+      }
+
+      tester.binding.rootElement!.visitChildren(visit);
       expect(tab, findsOneWidget);
       expect(pills, findsWidgets);
       expect(find.byType(ToolButtonGroup, skipOffstage: false), findsOneWidget);
