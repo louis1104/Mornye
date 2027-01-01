@@ -547,13 +547,12 @@ class _HomeTabState extends ConsumerState<HomeTab>
     if (_showsHome) {
       // The Library is made ready behind Home once the songs of the device
       // are read. Home was their reader when Recommended shared its page.
-      ref.listenManual(
-        settingsProvider.select((s) => s.localLibraryEnabled),
-        (_, enabled) {
-          if (enabled) ref.read(localLibraryProvider);
-        },
-        fireImmediately: true,
-      );
+      ref.listenManual(settingsProvider.select((s) => s.localLibraryEnabled), (
+        _,
+        enabled,
+      ) {
+        if (enabled) ref.read(localLibraryProvider);
+      }, fireImmediately: true);
     }
   }
 

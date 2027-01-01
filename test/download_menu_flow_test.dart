@@ -122,8 +122,7 @@ void main() {
 
   Finder quality(String id) =>
       find.byKey(ValueKey('quality-$id')).hitTestable();
-  Finder source(String id) =>
-      find.byKey(ValueKey('source-$id')).hitTestable();
+  Finder source(String id) => find.byKey(ValueKey('source-$id')).hitTestable();
   final download = find.byKey(const ValueKey('download-choice-button'));
 
   for (final form in MenuForm.values) {
