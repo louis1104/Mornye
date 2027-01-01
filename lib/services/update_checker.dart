@@ -414,7 +414,7 @@ class UpdateChecker {
           ));
         }
       }
-      final releasesBehind = missed.length;
+      var releasesBehind = missed.length;
 
       // A fork publishes a release with every build: being several behind is
       // no reason to stop the app.

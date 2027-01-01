@@ -91,9 +91,6 @@ class _FakeClient implements LinkClientApi {
   final pushed = StreamController<Map<String, dynamic>>.broadcast();
   final posts = <Map<String, dynamic>>[];
   final replies = <Map<String, dynamic>>[];
-
-  /// While set and not completed, a reply waits before it reaches the phone.
-  Completer<void>? hold;
   var _requests = 0;
 
   @override
@@ -138,7 +135,6 @@ class _FakeClient implements LinkClientApi {
             )!
             as Map<String, dynamic>;
     replies.add(reply);
-    await hold?.future;
     return reply;
   }
 

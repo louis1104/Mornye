@@ -74,7 +74,7 @@ class PreviewButton extends ConsumerWidget {
       await ref
           .read(previewPlayerProvider.notifier)
           .toggle(
-            link,
+            track.previewUrl,
             refresh: () => ref.read(previewLinkRefreshProvider)(track),
           );
     } catch (_) {
@@ -125,13 +125,17 @@ class PreviewButton extends ConsumerWidget {
     if (!track.hasPreview || exclusive) return null;
     // A link that did not play is not offered a second time.
     final unavailable = ref.watch(
-      previewUnavailableLinksProvider.select((links) => links.contains(link)),
+      previewUnavailableLinksProvider.select(
+        (links) => links.contains(track.previewUrl?.trim()),
+      ),
     );
     if (unavailable) return null;
 
-    final playerStatus = ref.watch(
+    final status = ref.watch(
       previewPlayerProvider.select(
-        (state) => state.isActiveUrl(link) ? state.status : PreviewStatus.idle,
+        (state) => state.isActiveUrl(track.previewUrl)
+            ? state.status
+            : PreviewStatus.idle,
       ),
     );
     return (

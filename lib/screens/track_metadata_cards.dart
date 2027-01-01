@@ -310,14 +310,7 @@ extension _TrackMetadataCards on _TrackMetadataScreenState {
       if (releaseDate != null && releaseDate!.isNotEmpty)
         _MetadataItem(l10n.trackReleaseDate, releaseDate!),
       if (genre != null && genre!.isNotEmpty)
-        _MetadataItem(
-          l10n.trackGenre,
-          // Each genre with the family and genres above it in the genre list.
-          [
-            for (final label in genreLabelsOfTags([genre])) label.pathLabel,
-          ].join('\n'),
-          rawValue: genre,
-        ),
+        _MetadataItem(l10n.trackGenre, genre!),
       if (edited('mood') case final String mood)
         _MetadataItem(l10n.trackMood, mood),
       if (composer != null && composer!.isNotEmpty)

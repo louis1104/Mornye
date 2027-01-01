@@ -17,7 +17,6 @@ import 'package:mornye/providers/app_backup_provider.dart';
 import 'package:mornye/providers/download_queue_provider.dart';
 import 'package:mornye/providers/explore_provider.dart';
 import 'package:mornye/providers/extension_auto_update_provider.dart';
-import 'package:mornye/providers/extension_feeds_provider.dart';
 import 'package:mornye/providers/extension_provider.dart';
 import 'package:mornye/providers/lock_screen_lyrics_provider.dart';
 import 'package:mornye/providers/music_player_provider.dart';
@@ -208,12 +207,6 @@ class _MainShellState extends ConsumerState<MainShell>
     end: 1,
   ).animate(_tabJumpScaleCurve);
   bool _hasCheckedUpdate = false;
-  bool _updateDialogOpen = false;
-  DateTime? _lastUpdateCheckAt;
-
-  /// The newest version the person was already offered in this run, so a
-  /// later check does not ask again about the same one.
-  String? _offeredUpdateVersion;
   bool _hasCheckedAppAnnouncement = false;
   bool _initialSafRepairComplete = false;
   bool _safRepairDialogVisible = false;
@@ -490,8 +483,6 @@ class _MainShellState extends ConsumerState<MainShell>
       unawaited(
         ref.read(extensionAutoUpdateProvider.notifier).checkAfterStartup(),
       );
-      // Home's Discover side: the feeds are read again when a day old.
-      unawaited(ref.read(extensionFeedsProvider.notifier).refreshIfStale());
       if (ref.read(settingsProvider).usesBuiltInPlayer) {
         unawaited(() async {
           // Feeds wait behind the extensions, and refresh without them too.
@@ -634,8 +625,6 @@ class _MainShellState extends ConsumerState<MainShell>
     if (state == AppLifecycleState.resumed && _initialSafRepairComplete) {
       unawaited(_repairSafAccessIfNeeded());
       unawaited(ref.read(extensionAutoUpdateProvider.notifier).checkOnResume());
-      unawaited(_checkForUpdatesOnResume());
-      unawaited(ref.read(extensionFeedsProvider.notifier).refreshIfStale());
       if (ref.read(settingsProvider).usesBuiltInPlayer) {
         unawaited(ref.read(podcastRefresherProvider).checkOnResume());
       }

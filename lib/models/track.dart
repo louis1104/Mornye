@@ -189,22 +189,6 @@ class Track {
     );
   }
 
-  /// The page link a source sends as `external_urls` (a string), or else the
-  /// first web link in `external_links`. Anything that is not an http(s) URL
-  /// is ignored, so a map-shaped `external_urls` from another payload is too.
-  static String? _externalUrlFrom(Map<String, dynamic> data) {
-    final direct = normalizeRemoteHttpUrl(data['external_urls']?.toString());
-    if (direct != null) return direct;
-    final links = data['external_links'];
-    if (links is Map) {
-      for (final value in links.values) {
-        final url = normalizeRemoteHttpUrl(value?.toString());
-        if (url != null) return url;
-      }
-    }
-    return null;
-  }
-
   Track copyWith({
     String? id,
     String? name,
@@ -217,7 +201,6 @@ class Track {
     String? headerVideoUrl,
     String? isrc,
     String? previewUrl,
-    String? externalUrl,
     int? duration,
     int? trackNumber,
     int? discNumber,

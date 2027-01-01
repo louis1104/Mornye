@@ -480,7 +480,6 @@ class _PlayerStationFavoriteButtonState
               onPressed: _saving ? null : _toggle,
             )
           : ExpressiveIconButton(
-              size: widget.size,
               width: widget.width,
               selected: saved,
               // As a footer segment, a filled pill like its neighbours.
@@ -515,14 +514,10 @@ class PlayerFavoriteSlot extends StatelessWidget {
     this.color,
     this.iconSize,
     this.padding = const EdgeInsets.all(8),
-    this.heart = false,
   });
 
   final MediaItem mediaItem;
   final bool compact;
-
-  /// A heart in place of a song's star.
-  final bool heart;
   final Color? color;
   final double? iconSize;
   final EdgeInsetsGeometry padding;
@@ -531,7 +526,6 @@ class PlayerFavoriteSlot extends StatelessWidget {
   Widget build(BuildContext context) => switch (mediaKindOf(mediaItem)) {
     MediaKind.song => MornyePlayerFavoriteButton(
       mediaItem: mediaItem,
-      heart: heart,
       compact: compact,
       color: color,
       iconSize: iconSize,
@@ -554,7 +548,6 @@ class PlayerSleepButton extends ConsumerWidget {
     super.key,
     required this.colorScheme,
     this.width,
-    this.size = 48,
     this.mornyeColor = Colors.white,
     this.pillScheme,
   });
@@ -605,7 +598,6 @@ class PlayerSleepButton extends ConsumerWidget {
       key: const ValueKey('player-sleep-button'),
       tooltip: tooltip,
       selected: active,
-      size: size,
       width: width,
       foregroundColor: active
           ? pills.onPrimaryContainer

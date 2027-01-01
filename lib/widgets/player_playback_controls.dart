@@ -469,12 +469,7 @@ class PlayerPlaybackControls extends ConsumerWidget {
                 ? 0
                 : compact
                 ? 8
-                : mornye
-                ? transportTopPadding
-                // Material sets the transport a little closer than it was
-                // given, and never closer than 8, so no layout can ask for
-                // a negative gap.
-                : (transportTopPadding - 2).clamp(8.0, 64.0).toDouble(),
+                : transportTopPadding + (mornye ? 0 : 8),
           ),
           // The reference app sets previous and next 87 pt either side of
           // play, whatever the timeline's width, with the modes' glyphs
@@ -684,7 +679,7 @@ class PlayerPlaybackControls extends ConsumerWidget {
                     )
                   else if (skip != null)
                     ExpressiveIconButton(
-                      iconSize: 30,
+                      iconSize: 40,
                       foregroundColor: colorScheme.onSurface,
                       tooltip: l10n.playerSkipBack(skip.back),
                       icon: SkipSecondsIcon(seconds: skip.back, forward: false),
@@ -701,7 +696,7 @@ class PlayerPlaybackControls extends ConsumerWidget {
                     )
                   else
                     ExpressiveIconButton(
-                      iconSize: 26,
+                      iconSize: 44,
                       foregroundColor: colorScheme.onSurface,
                       tooltip: previousTooltip,
                       icon: const Icon(Icons.skip_previous),
@@ -764,7 +759,7 @@ class PlayerPlaybackControls extends ConsumerWidget {
                     )
                   else if (skip != null)
                     ExpressiveIconButton(
-                      iconSize: 30,
+                      iconSize: 40,
                       foregroundColor: colorScheme.onSurface,
                       tooltip: l10n.playerSkipForward(skip.forward),
                       icon: SkipSecondsIcon(
@@ -784,7 +779,7 @@ class PlayerPlaybackControls extends ConsumerWidget {
                     )
                   else
                     ExpressiveIconButton(
-                      iconSize: 26,
+                      iconSize: 44,
                       foregroundColor: colorScheme.onSurface,
                       tooltip: nextTooltip,
                       icon: const Icon(Icons.skip_next),
@@ -1007,10 +1002,7 @@ class PlayerPlaybackModeToolbar extends StatefulWidget {
   });
 
   /// Width of each segment at rest; the footer's lone buttons match it.
-  static const segmentWidth = 48.0;
-
-  /// Height of the footer's pills, the lone buttons' included.
-  static const segmentHeight = 40.0;
+  static const segmentWidth = 56.0;
 
   final ColorScheme colorScheme;
 
@@ -1028,7 +1020,7 @@ class _PlayerPlaybackModeToolbarState extends State<PlayerPlaybackModeToolbar>
   Widget build(BuildContext context) {
     final segmentWidth = widget.width;
     final tokens = context.tokens;
-    const height = PlayerPlaybackModeToolbar.segmentHeight;
+    final height = tokens.minTouchTarget;
     final outer = Radius.circular(height / 2);
     final inner = Radius.circular(tokens.radiusThumb);
     final expressive = materialExpressiveEnabled(context);

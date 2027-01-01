@@ -1,12 +1,10 @@
 import 'dart:math' as math;
 
 import 'package:audio_service/audio_service.dart';
-import 'package:cupertino_ui/cupertino_ui.dart' show CupertinoIcons;
 import 'package:material_ui/material_ui.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:mornye/controllers/clickable_metadata.dart';
 import 'package:mornye/controllers/player_metadata_controller.dart';
-import 'package:mornye/controllers/player_track_navigation.dart';
 import 'package:mornye/providers/music_player_provider.dart';
 import 'package:mornye/providers/runtime_profile_provider.dart';
 import 'package:mornye/providers/settings_provider.dart';
@@ -750,7 +748,7 @@ class MaterialPlayerLayout extends StatelessWidget {
     return [
       if (showMetadata) ...[
         Padding(
-          padding: const EdgeInsets.symmetric(horizontal: 24),
+          padding: const EdgeInsets.symmetric(horizontal: 28),
           child: Column(
             crossAxisAlignment: CrossAxisAlignment.start,
             children: [
@@ -824,24 +822,6 @@ class MaterialPlayerLayout extends StatelessWidget {
                           ],
                         ),
                       ),
-                      // Like: loves the song, as the heart does in a
-                      // streaming player. A station keeps its own star.
-                      // The album the song is on, as a button beside the heart
-                      // so the title block keeps its height.
-                      if (kind.isSong &&
-                          (mediaItem.album ?? '').trim().isNotEmpty)
-                        _AlbumButton(
-                          mediaItem: mediaItem,
-                          color: colorScheme.onSurfaceVariant,
-                          iconSize: compact ? 20 : 22,
-                        ),
-                      PlayerFavoriteSlot(
-                        mediaItem: mediaItem,
-                        heart: true,
-                        color: colorScheme.onSurface,
-                        iconSize: compact ? 20 : 22,
-                        padding: const EdgeInsets.all(5),
-                      ),
                     ],
                   ),
                 ),
@@ -868,7 +848,7 @@ class MaterialPlayerLayout extends StatelessWidget {
             ],
           ),
         ),
-        SizedBox(height: compact ? 8 : 16),
+        SizedBox(height: compact ? 12 : 24),
       ],
       // They rise with a phone's surface as it opens.
       if (showControls)
@@ -1033,50 +1013,6 @@ class _PlayerPanelsState extends State<_PlayerPanels>
           : _lyricsOnTop == widget.lyrics
           ? [leaving, current]
           : [current, leaving],
-    );
-  }
-}
-
-/// A disc button that opens the album the song is on; its tooltip is the
-/// album's name.
-class _AlbumButton extends ConsumerWidget {
-  const _AlbumButton({
-    required this.mediaItem,
-    required this.color,
-    required this.iconSize,
-  });
-
-  final MediaItem mediaItem;
-  final Color color;
-  final double iconSize;
-
-  @override
-  Widget build(BuildContext context, WidgetRef ref) {
-    final album = (mediaItem.album ?? '').trim();
-    return Tooltip(
-      message: album,
-      child: Semantics(
-        button: true,
-        label: album,
-        excludeSemantics: true,
-        child: InkResponse(
-          radius: iconSize,
-          onTap: () => openPlayingAlbum(
-            context,
-            ref,
-            mediaItem: mediaItem,
-            source: mediaItem.extras?['source']?.toString() ?? '',
-          ),
-          child: Padding(
-            padding: const EdgeInsets.all(5),
-            child: Icon(
-              CupertinoIcons.square_stack,
-              size: iconSize,
-              color: color,
-            ),
-          ),
-        ),
-      ),
     );
   }
 }

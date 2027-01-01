@@ -32,7 +32,6 @@ class ExpressivePlaybackTransport extends StatefulWidget {
     this.trailing,
     this.compact = false,
     this.dense = false,
-    this.slim = false,
     this.fill = false,
     this.mini = false,
     this.showNext = true,
@@ -67,11 +66,6 @@ class ExpressivePlaybackTransport extends StatefulWidget {
   /// The computer player's size: the [mini] pair's buttons with previous
   /// beside them, [denseWidth] wide.
   final bool dense;
-
-  /// The phone player's size: 52dp high with 56dp side buttons, centered at
-  /// its own width instead of stretched across the timeline. Ignored by the
-  /// compact, dense and mini sizes.
-  final bool slim;
 
   /// Stretches the group, in its resting proportions, so the row spans the
   /// full width and [leading] and [trailing] line up with its ends.
@@ -110,9 +104,6 @@ class _ExpressivePlaybackTransportState
   static const _sideActionWidth = 48.0;
   static const _minTarget = 48.0;
 
-  bool get _slim =>
-      widget.slim && !widget.compact && !widget.dense && !widget.mini;
-
   @override
   Widget build(BuildContext context) {
     final compact = widget.compact;
@@ -147,7 +138,7 @@ class _ExpressivePlaybackTransportState
             restingWidths.first * available / groupWidth,
           );
           widths = [side, math.max(_minTarget, available - 2 * side), side];
-        } else if (adapts && widget.fill && !slim) {
+        } else if (adapts && widget.fill) {
           final scale = available / groupWidth;
           widths = [for (final width in restingWidths) width * scale];
         }
@@ -177,7 +168,7 @@ class _ExpressivePlaybackTransportState
             : scheme.onSurface;
         final playIcon = widget.loading
             ? AppLoadingIndicator(
-                size: dense ? 20 : (slim ? 28 : 32),
+                size: dense ? 20 : 32,
                 color: scheme.onSurfaceVariant,
               )
             : null;
@@ -203,7 +194,7 @@ class _ExpressivePlaybackTransportState
                   ),
                 ),
             selected: widget.playing,
-            iconSize: mini || dense ? 24 : (compact ? 32 : (slim ? 30 : 40)),
+            iconSize: mini || dense ? 24 : (compact ? 32 : 40),
             round: true,
             background: scheme.primary,
             foreground: scheme.onPrimary,

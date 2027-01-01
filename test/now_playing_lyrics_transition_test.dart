@@ -5014,14 +5014,19 @@ void main() {
           TextDirection.ltr,
         );
     // Round outer ends and small inner corners, selected or not.
-    const outer = Radius.circular(PlayerPlaybackModeToolbar.segmentHeight / 2);
     expect(
       corners(segments.first),
-      const BorderRadius.horizontal(left: outer, right: Radius.circular(8)),
+      const BorderRadius.horizontal(
+        left: Radius.circular(24),
+        right: Radius.circular(8),
+      ),
     );
     expect(
       corners(segments.last),
-      const BorderRadius.horizontal(left: Radius.circular(8), right: outer),
+      const BorderRadius.horizontal(
+        left: Radius.circular(8),
+        right: Radius.circular(24),
+      ),
     );
     // Shuffle is on and repeat is off.
     expect(segments.first.color, isNot(segments.last.color));

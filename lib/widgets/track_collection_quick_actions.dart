@@ -22,7 +22,6 @@ import 'package:mornye/controllers/clickable_metadata.dart';
 import 'package:mornye/controllers/local_playback.dart';
 import 'package:mornye/utils/cover_art_utils.dart';
 import 'package:mornye/utils/desktop_platform.dart';
-import 'package:mornye/utils/external_source_link.dart';
 import 'package:mornye/utils/service_track_link.dart';
 import 'package:mornye/widgets/desktop/context_menu.dart';
 import 'package:mornye/widgets/link/link_actions.dart';
@@ -351,12 +350,6 @@ List<List<ContextMenuAction>> trackOptionMenuGroups(
             linkDownloadTracksOnDesktop(root, ref, [track]);
           },
         ),
-      if (sourceLink != null)
-        ContextMenuAction(
-          icon: Icons.open_in_new,
-          label: l10n.trackOpenInService(sourceLink.serviceName),
-          onSelected: () => openExternalSourceLink(root, sourceLink),
-        ),
     ],
     [
       ContextMenuAction(
@@ -567,12 +560,6 @@ class _TrackOptionsSheet extends ConsumerWidget {
                 icon: CupertinoIcons.desktopcomputer,
                 label: l10n.linkDownloadOnDesktop(linkDesktopName(linkClient)),
                 onPressed: () => _downloadOnDesktop(context, ref),
-              ),
-            if (sourceLink != null)
-              MornyeMenuAction(
-                icon: CupertinoIcons.arrow_up_right_square,
-                label: l10n.trackOpenInService(sourceLink.serviceName),
-                onPressed: () => _openSource(context, sourceLink),
               ),
             MornyeMenuAction(
               icon: CupertinoIcons.square_stack,
@@ -940,12 +927,6 @@ class _TrackOptionsSheet extends ConsumerWidget {
       rootContext,
       content: Text(rootContext.l10n.trackCopiedToClipboard),
     );
-  }
-
-  void _openSource(BuildContext context, ExternalSourceLink link) {
-    final rootContext = Navigator.of(context, rootNavigator: true).context;
-    Navigator.pop(context);
-    openExternalSourceLink(rootContext, link);
   }
 
   Future<void> _goToAlbum(BuildContext context) async {

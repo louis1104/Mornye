@@ -10,7 +10,6 @@ import 'package:mornye/services/platform_bridge.dart';
 import 'package:mornye/services/sqlite_helpers.dart' show normalizeLookupText;
 import 'package:mornye/utils/artist_album_sort.dart';
 import 'package:mornye/utils/genre_tags.dart';
-import 'package:mornye/utils/genre_taxonomy.dart';
 import 'package:mornye/utils/provider_resource_ids.dart';
 import 'package:mornye/utils/string_utils.dart';
 
@@ -247,7 +246,7 @@ final libraryGenreAlbumsProvider = FutureProvider.autoDispose
       final tagsByGenre = await ref.watch(libraryGenreTagsProvider.future);
       final tags = <String>{
         for (final name in splitGenreTag(request.genre, separator: separator))
-          ...?tagsByGenre[canonicalGenre(name).key],
+          ...?tagsByGenre[normalizeLookupText(name)],
       };
       if (tags.isEmpty) return const [];
       final albums = await ref.read(libraryGenreAlbumsLoaderProvider)(
