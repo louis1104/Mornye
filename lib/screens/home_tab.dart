@@ -544,6 +544,17 @@ class _HomeTabState extends ConsumerState<HomeTab>
     super.initState();
     if (_showsSearch) _listenForSearch();
     _first.addListener(_onFirstHome);
+    if (_showsHome) {
+      // The Library is made ready behind Home once the songs of the device
+      // are read. Home was their reader when Recommended shared its page.
+      ref.listenManual(
+        settingsProvider.select((s) => s.localLibraryEnabled),
+        (_, enabled) {
+          if (enabled) ref.read(localLibraryProvider);
+        },
+        fireImmediately: true,
+      );
+    }
   }
 
   /// The page does not scroll while the places stand in for its sections.

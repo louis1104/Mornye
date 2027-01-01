@@ -257,6 +257,8 @@ Future<_Home> _open(
           return runtime;
         }),
         previewPlayerProvider.overrideWith(() => home.preview),
+        // No source has a preview for a song that came without one.
+        previewLinkRefreshProvider.overrideWithValue((track) async => null),
         downloadQueueProvider.overrideWith(() => home.queue),
         downloadHistoryProvider.overrideWith(_History.new),
         downloadHistoryBatchExistsProvider.overrideWith(
@@ -437,16 +439,24 @@ void main() {
     await _leave(tester);
   });
 
-  testWidgets('a song without a preview opens its menu', (tester) async {
+  testWidgets('a song without a preview looks one up, and says if none is', (
+    tester,
+  ) async {
     final home = await _open(tester, [
       _song('Song 1'),
       _song('Quiet', preview: false),
     ]);
-    expect(find.byType(FeedPreviewMark), findsOneWidget);
+    // Every song offers one: the others of the provider priority are asked
+    // for a song that came without.
+    expect(find.byType(FeedPreviewMark), findsNWidgets(2));
     await tester.tap(find.text('Quiet'));
     await _settle(tester);
-    expect(find.text('Wishlist'), findsOneWidget);
+    expect(find.text('Preview unavailable'), findsOneWidget);
     expect(home.preview.state.activeUrl, isNull);
+    // Its menu is on the long press, as for any song.
+    await tester.longPress(find.text('Quiet'));
+    await _settle(tester);
+    expect(find.text('Wishlist'), findsOneWidget);
     await _leave(tester);
   });
 

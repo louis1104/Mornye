@@ -24,3 +24,8 @@ test/home_quick_play_test.dart
 test/library_mixes_test.dart
 test/merged_search_test.dart
 test/app_icon_test.dart
+test/download_menu_flow_test.dart
+test/home_recommended_test.dart
+test/home_pins_test.dart
+test/main_shell_rebuild_test.dart
+test/appearance_settings_test.dart

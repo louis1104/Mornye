@@ -104,6 +104,11 @@ Future<void> _open(
           ],
         ),
         homeLibraryAlbumsProvider.overrideWith((ref) async => const []),
+        // They read the Library's database, which this file opens itself.
+        homeNewAlbumsProvider.overrideWith((ref) async => const []),
+        homeFinishedAlbumsProvider.overrideWith((ref) async => const []),
+        homeFavoriteArtistAlbumsProvider.overrideWith((ref) async => const []),
+        homeAlbumPadProvider.overrideWith((ref) async => const []),
         podcastInProgressProvider.overrideWith((ref) async => const []),
         podcastLatestProvider.overrideWith((ref) async => const []),
         audiobooksInProgressProvider.overrideWith((ref) async => const []),
