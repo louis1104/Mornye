@@ -10,13 +10,7 @@ test/player_quality_badge_test.dart
 test/motion_artwork_immersive_test.dart
 test/app_orientation_test.dart
 test/home_layout_test.dart
-test/home_layout_discover_test.dart
 test/home_empty_state_test.dart
 test/home_context_test.dart
 test/home_continue_listening_test.dart
-test/home_library_albums_test.dart
-test/music_articles_service_test.dart
-test/merged_search_test.dart
-test/song_match_test.dart
-test/public_preview_finder_test.dart
 test/update_checker_test.dart
