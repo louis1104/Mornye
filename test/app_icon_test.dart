@@ -2,15 +2,29 @@ import 'package:cupertino_ui/cupertino_ui.dart' show CupertinoIcons;
 import 'package:material_ui/material_ui.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:mornye_symbols/symbols.dart';
+import 'package:mornye/models/theme_settings.dart' show AppIconStyle;
+import 'package:mornye/theme/app_icon_style.dart';
 import 'package:mornye/theme/material_symbols.dart';
 import 'package:mornye/theme/mornye_theme.dart';
 import 'package:mornye/widgets/app_icon.dart';
 import 'package:mornye/widgets/app_icon_button.dart';
 import 'package:mornye/widgets/motion/glyph_swap.dart';
 
-Widget _host(Widget child, {bool mornye = false, bool reduceMotion = false}) {
+Widget _host(
+  Widget child, {
+  bool mornye = false,
+  bool reduceMotion = false,
+  AppIconStyle? iconStyle,
+}) {
   return MaterialApp(
-    theme: ThemeData(extensions: [if (mornye) const MornyeTheme()]),
+    // A new style shows at once, not after the theme's own animation.
+    themeAnimationDuration: Duration.zero,
+    theme: ThemeData(
+      extensions: [
+        if (mornye) const MornyeTheme(),
+        if (iconStyle != null) AppIconStyleTheme(iconStyle),
+      ],
+    ),
     home: MediaQuery(
       data: MediaQueryData(disableAnimations: reduceMotion),
       child: Scaffold(body: Center(child: child)),
@@ -68,6 +82,82 @@ void main() {
     final filled = _drawnIcon(tester);
     expect(filled.fill, 1);
     expect(filled.opticalSize, 20);
+  });
+
+  testWidgets('the light style draws the finer strokes of a larger size', (
+    tester,
+  ) async {
+    await tester.pumpWidget(
+      _host(
+        const AppIcon(Icons.favorite, size: 24),
+        iconStyle: AppIconStyle.light,
+      ),
+    );
+    final light = _drawnIcon(tester);
+    expect(light.icon, Symbols.favorite_rounded);
+    expect(light.opticalSize, 42);
+
+    await tester.pumpWidget(
+      _host(
+        const AppIcon(Icons.favorite, size: 24),
+        iconStyle: AppIconStyle.rounded,
+      ),
+    );
+    expect(_drawnIcon(tester).opticalSize, 24);
+
+    // The size still bounds it.
+    await tester.pumpWidget(
+      _host(
+        const AppIcon(Icons.favorite, size: 40),
+        iconStyle: AppIconStyle.light,
+      ),
+    );
+    expect(_drawnIcon(tester).opticalSize, 48);
+  });
+
+  testWidgets('the Cupertino style draws Cupertino glyphs where it has them', (
+    tester,
+  ) async {
+    await tester.pumpWidget(
+      _host(const AppIcon(Icons.favorite), iconStyle: AppIconStyle.cupertino),
+    );
+    expect(_drawnIcon(tester).icon, CupertinoIcons.heart_fill);
+
+    await tester.pumpWidget(
+      _host(
+        const AppIcon.adaptive(Icons.favorite_border),
+        iconStyle: AppIconStyle.cupertino,
+      ),
+    );
+    expect(_drawnIcon(tester).icon, CupertinoIcons.heart);
+
+    // An icon with no Cupertino glyph keeps its symbol.
+    await tester.pumpWidget(
+      _host(
+        const AppIcon(Icons.all_inclusive),
+        iconStyle: AppIconStyle.cupertino,
+      ),
+    );
+    expect(_drawnIcon(tester).icon, Symbols.all_inclusive_rounded);
+  });
+
+  testWidgets('a theme without the extension keeps the rounded symbols', (
+    tester,
+  ) async {
+    await tester.pumpWidget(_host(const AppIcon(Icons.favorite, size: 24)));
+    expect(_drawnIcon(tester).opticalSize, 24);
+  });
+
+  test('a theme takes one icon style and keeps its other extensions', () {
+    final theme = ThemeData(
+      extensions: const [MornyeTheme()],
+    ).withIconStyle(AppIconStyle.light).withIconStyle(AppIconStyle.cupertino);
+    expect(theme.extension<AppIconStyleTheme>()?.style, AppIconStyle.cupertino);
+    expect(theme.extension<MornyeTheme>(), isNotNull);
+    expect(
+      const AppIconStyleTheme(AppIconStyle.light),
+      const AppIconStyleTheme(AppIconStyle.light),
+    );
   });
 
   testWidgets('Mornye keeps the original glyph or its Cupertino mapping', (
